@@ -204,3 +204,17 @@ impl<F> fmt::Debug for FnComposedLayout<F> {
 pub fn make_composed_layout_fn<F>(inner: F, offset: impl Into<Coord>, outer: Layout) -> FnComposedLayout<F> {
     FnComposedLayout { inner: Rc::new(inner), name: "fn".into(), offset: offset.into(), outer }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_and_depth_are_those_of_the_outer_layout() {
+        let outer: Layout = "((2,2),3,4):((1,2),4,12)".parse().unwrap();
+        let c = make_composed_layout_fn(|_: &Coord| 0usize, 0, outer);
+        assert_eq!(c.rank(), 3);
+        assert_eq!(c.depth(), 2);
+        assert_eq!(c.mode(0).rank(), 2);
+    }
+}

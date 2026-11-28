@@ -3264,3 +3264,28 @@ tree_from_tuple!(SliceCoord;
     (A, B, C, D, E, F, G), (A, B, C, D, E, F, G, H));
 tree_from_tuple!(Tiler;
     (A), (A, B), (A, B, C), (A, B, C, D), (A, B, C, D, E), (A, B, C, D, E, F));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::ValueId;
+
+    fn dynamic(i: u32) -> IndexExpr {
+        IndexExpr::Dynamic(ValueId(i))
+    }
+
+    #[test]
+    fn shape_step_of_runtime_extents_uses_their_common_factors() {
+        let n = dynamic(0);
+        // A mode of extent 4n holds the 2n still to place, and a mode of
+        // extent n holds an n.
+        assert!(matches!(shape_step(&(n.clone() * 4usize), false, &(n.clone() * 2usize)), Some(ShapeStep::Fits)));
+        assert!(matches!(shape_step(&n, false, &n), Some(ShapeStep::Fits)));
+        // A mode of extent 2n is used whole by 4n, leaving 2.
+        let step = shape_step(&(n.clone() * 2usize), false, &(n.clone() * 4usize));
+        assert!(matches!(step, Some(ShapeStep::Spans(e)) if e == st(2)));
+        // Two runtime values that are not multiples of one another are
+        // compared at run time.
+        assert!(matches!(shape_step(&n, false, &dynamic(1)), Some(ShapeStep::AtRunTime)));
+    }
+}

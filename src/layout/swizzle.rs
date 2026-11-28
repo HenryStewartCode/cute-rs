@@ -640,4 +640,20 @@ mod tests {
         // Bit 6 (the lowest source bit) is XORed into bit 3.
         assert_eq!(sw.apply(64), 64 + 8);
     }
+
+    #[test]
+    fn allocation_size_rounds_the_outer_span_up_to_whole_periods() {
+        // S<1,0,1> permutes within blocks of 4.
+        let sw = Swizzle::new(1, 0, 1);
+        assert_eq!(sw.period(), 4);
+        let outer = Layout::col_major((5, 2));
+        let at = |offset: usize| make_composed_layout(sw, offset, outer.clone()).allocation_size();
+        // Cosize 10 plus the offset, rounded up to a multiple of 4.
+        assert_eq!(at(0), 12);
+        assert_eq!(at(2), 12);
+        assert_eq!(at(3), 16);
+        // A layout inner takes the inner layout's cosize.
+        let inner = make_composed_layout(Layout::col_major((4, 5)), 2, Layout::col_major((2, 3)));
+        assert_eq!(inner.allocation_size(), 20);
+    }
 }

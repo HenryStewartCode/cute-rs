@@ -70,6 +70,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- Tests for the layout code's blind spots that a mutation test showed (`Ratio`, runtime index
+  arithmetic, basis layouts, swizzle parsing): `docs/testing.md` has the numbers.
 - `cutedsl-check atoms`: the same comparison with CuTe DSL for atoms and partitioning, on 9,604
   recorded cases. `docs/testing.md` has the table and what still differs.
 - `cutedsl-check/`: records NVIDIA CuTe DSL's answers to seeded random layout-algebra calls

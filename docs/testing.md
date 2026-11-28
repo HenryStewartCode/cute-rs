@@ -350,6 +350,25 @@ cargo test
   memory order and hint, and copies built by `make_cotiled_copy` run there
   too, and so on the GPU.
 
+## Testing the tests
+
+How much the tests would notice was measured on the layout code with
+[cargo-mutants](https://mutants.rs), which makes one small change to the source at a time (an
+operator swapped, a function body replaced by a constant) and runs the tests. On a
+one-in-twelve sample spread across `src/layout/` (148 changes), run against the unit tests and
+`tests/layout_extras.rs`, 32 did not compile; of the other 116 the tests failed on 83, hung on
+10 and still passed on 23. Tests were then added for 21 of those 23, each checked to fail with
+its change applied; the other two changes cannot alter any result. An earlier block of 178
+changes, all in `src/layout/basis.rs`, left 17 undetected, nearly all in `Ratio`, which had no
+test of its own and now has.
+
+Only the layout code has been sampled this way. The simulator and the atoms have not.
+
+```bash
+cargo install cargo-mutants
+cargo mutants -p cute-rs --file 'src/layout/**/*.rs' --sharding round-robin --shard 0/12 -- --lib --test layout_extras
+```
+
 ## Checking the layout algebra against CuTe DSL
 
 [`cutedsl-check/`](../cutedsl-check) asks NVIDIA's CuTe DSL and cute-rs the same questions.

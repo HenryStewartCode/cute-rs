@@ -889,4 +889,96 @@ mod tests {
             }
         }
     }
+
+    fn panics<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> bool {
+        std::panic::catch_unwind(f).is_err()
+    }
+
+    #[test]
+    fn operations_on_possibly_negative_operands_are_refused() {
+        // Division, remainder, masks, shifts, min and ceil_div need
+        // non-negative operands, on either side.
+        let neg = || IndexExpr::Signed(ValueId(0));
+        assert!(panics(|| IndexExpr::quotient(neg(), S(2))));
+        assert!(panics(|| IndexExpr::quotient(d(1), neg())));
+        assert!(panics(|| IndexExpr::remainder(neg(), S(2))));
+        assert!(panics(|| IndexExpr::ceil_div(neg(), S(2))));
+        assert!(panics(|| IndexExpr::min(neg(), S(2))));
+        assert!(panics(|| IndexExpr::and(neg(), S(3))));
+        assert!(panics(|| IndexExpr::xor(neg(), S(3))));
+        assert!(panics(|| IndexExpr::shift_right(neg(), S(1))));
+        let msg = std::panic::catch_unwind(|| IndexExpr::quotient(IndexExpr::Signed(ValueId(0)), S(2))).unwrap_err();
+        let msg = msg.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(msg.contains("may be negative"), "{msg}");
+    }
+
+    #[test]
+    fn difference_of_a_sum_or_difference_and_a_constant() {
+        // (e + c) - k is e + (c - k) when c >= k, and e - (k - c) otherwise.
+        assert_eq!((d(0) + 5usize) - 2usize, d(0) + 3usize);
+        let diff = (d(0) + 2usize) - 5usize;
+        assert_eq!(diff, IndexExpr::Sub(bx(d(0)), bx(S(3))));
+        assert_eq!(diff.eval(&|_| 10), 7);
+        // (e - c) - k is e - (c + k).
+        let diff = (d(0) - 2usize) - 3usize;
+        assert_eq!(diff, IndexExpr::Sub(bx(d(0)), bx(S(5))));
+        assert_eq!(diff.eval(&|_| 10), 5);
+    }
+
+    #[test]
+    fn product_and_quotient_pull_out_only_static_factors() {
+        // A static coefficient moves to the outside of a product; a runtime
+        // factor stays where it is.
+        let (a, b, c) = (d(0), d(1), d(2));
+        assert_eq!(a.clone() * (b.clone() * 4usize), (a.clone() * b.clone()) * 4usize);
+        assert_eq!(
+            a.clone() * (b.clone() * c.clone()),
+            IndexExpr::Mul(bx(a.clone()), bx(IndexExpr::Mul(bx(b.clone()), bx(c.clone()))))
+        );
+        // A quotient of a product with a runtime factor is left as it is.
+        let q = (a.clone() * b.clone()) / 4usize;
+        assert_eq!(q, IndexExpr::Div(bx(IndexExpr::Mul(bx(a), bx(b))), bx(S(4))));
+        assert_eq!(q.eval(&|v| [7, 9][v.0 as usize]), 63 / 4);
+    }
+
+    #[test]
+    fn remainder_keeps_the_part_of_a_sum_below_the_modulus() {
+        // (4x + 5) % 4 is 5 % 4, and (4x + 3) % 4 is 3.
+        assert_eq!((d(0) * 4usize + 5usize) % 4usize, S(1));
+        assert_eq!((d(0) * 4usize + 3usize) % 4usize, S(3));
+        assert_eq!((d(0) * 4usize + 3usize) / 4usize, d(0));
+    }
+
+    #[test]
+    fn bit_operations_fold_static_operands() {
+        assert_eq!(S(12) & 10usize, S(8));
+        assert_eq!(S(12) ^ 10usize, S(6));
+        assert_eq!(S(20) >> 2usize, S(5));
+    }
+
+    #[test]
+    fn known_divisor_of_masks_xors_and_shifts() {
+        // The bit-and of multiples of 8 and 4 is a multiple of 8, their xor a
+        // multiple of 4, and a shift right by 1 halves the divisor.
+        assert_eq!(((d(0) * 8usize) & (d(1) * 4usize)).known_divisor(), 8);
+        assert_eq!(((d(0) * 8usize) ^ (d(1) * 4usize)).known_divisor(), 4);
+        assert_eq!(((d(0) * 8usize) >> 1usize).known_divisor(), 4);
+        assert_eq!(((d(0) * 8usize) >> 3usize).known_divisor(), 1);
+    }
+
+    #[test]
+    fn bound_of_a_sum_is_one_past_the_largest_value() {
+        // d0 % 8 is at most 7 and d1 % 4 at most 3, so the sum is at most 10.
+        assert_eq!((d(0) % 8usize).bound(), Some(8));
+        assert_eq!(((d(0) % 8usize) + (d(1) % 4usize)).bound(), Some(11));
+        assert_eq!((d(0) % 8usize + 3usize).bound(), Some(11));
+    }
+
+    #[test]
+    fn shift_right_evaluates_as_a_right_shift() {
+        let e = d(0) >> 2usize;
+        assert_eq!(e.eval(&|_| 20), 5);
+        assert_eq!(e.eval_signed(&|_| 20), 5);
+        assert_eq!(e.eval_signed(&|_| 3), 0);
+    }
 }

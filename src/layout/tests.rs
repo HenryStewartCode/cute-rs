@@ -3276,3 +3276,80 @@ fn cutedsl_recorded_vectors() {
         "(1,8,4,5,4):(0,20,160,4,1)"
     );
 }
+
+fn panic_message(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    let payload = std::panic::catch_unwind(f).expect_err("expected a panic");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// A static cosize that cannot be computed names the runtime leaf that
+/// stops it: an extent when a mode's extent is a runtime value.
+#[test]
+fn cosize_of_a_basis_layout_with_a_runtime_extent_names_the_extent() {
+    let msg = panic_message(|| {
+        lay("(?,3):(1@0,1@1)").cosize();
+    });
+    assert!(msg.contains("dynamic extent"), "{msg}");
+    let msg = panic_message(|| {
+        lay("(?,3):(1,?)").cosize();
+    });
+    assert!(msg.contains("dynamic"), "{msg}");
+}
+
+/// A mode with stride 0 takes no part in the complement of a basis layout.
+#[test]
+fn complement_of_a_basis_layout_ignores_stride_0_modes() {
+    shows(&complement(&lay("(3,2):(1@0,0)"), 6), "(2):(3@0)");
+    shows(&complement(&lay("(3,5):(1@0,0)"), 6), "(2):(3@0)");
+    shows(&complement(&lay("(4,2,1):(1@0,0,1@1)"), 8), "(2,8):(4@0,1@1)");
+}
+
+/// The modes of a hierarchical layout that a basis tiler does not pick stay
+/// whole in the rest, each leaf stepping over the leaves before it, so that
+/// the divided layout visits every offset of the original once.
+#[test]
+fn basis_tiler_divide_keeps_unpicked_hierarchical_modes_whole() {
+    let a = lay("((4,2),6):((1@1,4@1),1@0)");
+    // The tile takes the first 2 of the 6 in mode 1; mode 0 is whole, as
+    // (4,2):(1@1,4@1), which coalesces to 8:1@1; the other 3 step by 2.
+    let d = logical_divide(&a, lay("2:1@1"));
+    shows(&d, "(2,(8,3)):(1@0,(1@1,2@0))");
+    // The tile takes positions 0 and 2 of the 8 in mode 0; the rest steps by
+    // 1 over 2 of them and by 4 over the other 2, and mode 1 is whole.
+    let e = logical_divide(&a, lay("2:2@0"));
+    shows(&e, "(2,((2,2),6)):(2@1,((1@1,4@1),1@0))");
+    let offsets = |x: &Layout| {
+        let mut v: Vec<String> =
+            (0..x.size()).map(|i| x.eval(&x.idx2crd(i).map(&mut |&v| IndexExpr::from(v))).to_string()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(offsets(&d), offsets(&a));
+    assert_eq!(offsets(&e), offsets(&a));
+}
+
+/// A slice coordinate in a misuse message prints as CuTe prints it: `_` for
+/// a kept mode.
+#[test]
+fn slice_misuse_message_shows_the_coordinate() {
+    let msg = panic_message(|| {
+        let _ = l((4, 8), (1, 4)).slice(&(.., .., 1).into());
+    });
+    assert!(msg.contains("(_,_,1)"), "{msg}");
+}
+
+/// A swizzle's bits, base and shift must together fit in a word, and the
+/// shift be at least the bits.
+#[test]
+fn swizzle_parameters_are_checked_against_the_word_size() {
+    assert!("S<3,0,60>".parse::<Swizzle>().is_ok());
+    assert!("S<3,0,61>".parse::<Swizzle>().is_err());
+    assert!("S<3,0,-61>".parse::<Swizzle>().is_err());
+    assert!("S<3,30,30>".parse::<Swizzle>().is_ok());
+    assert!("S<3,30,32>".parse::<Swizzle>().is_err());
+    assert!("S<3,3,2>".parse::<Swizzle>().is_err());
+}

@@ -133,3 +133,34 @@ pub fn create_tma_multicast_mask(
     }
     make_layout_image_mask(cta_layout_vmnk, coord, mcast_mode)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kernel, KernelArg, LaunchConfig, if_, param_tensor, thread_idx};
+
+    #[test]
+    fn mask_has_a_bit_for_every_offset_reached_even_when_offsets_coincide() {
+        // (2,2):(0,1): mode 0 maps both its coordinates to the same offset;
+        // (2,3):(1,2) has offsets 0, 2, 4 along mode 1, shifted by mode 0.
+        let cases: [(&str, (i32, i32), usize); 5] = [
+            ("(2,2):(0,1)", (0, 0), 0),
+            ("(2,2):(0,1)", (0, 1), 0),
+            ("(2,2):(0,1)", (0, 0), 1),
+            ("(2,3):(1,2)", (0, 0), 1),
+            ("(2,3):(1,2)", (1, 0), 1),
+        ];
+        let kernel = Kernel::builder("image_mask_bits").block_dim([32, 1, 1]).build(move || {
+            let out = param_tensor::<i16>("out", Layout::col_major(cases.len()));
+            if_(thread_idx().x.eq(0), || {
+                for (i, (lay, coord, mode)) in cases.iter().enumerate() {
+                    let lay: Layout = lay.parse().unwrap();
+                    out.store(i as i32, make_layout_image_mask(&lay, *coord, *mode));
+                }
+            });
+        });
+        let mut args = vec![KernelArg::buffer(&vec![0i16; cases.len()])];
+        kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap();
+        assert_eq!(args[0].to_vec::<i16>(), vec![0b01, 0b10, 0b11, 0b010101, 0b101010]);
+    }
+}

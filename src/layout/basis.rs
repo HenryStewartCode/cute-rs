@@ -765,3 +765,48 @@ impl<T: Into<Stride>, const N: usize> From<[T; N]> for Stride {
 tree_from_tuple!(Stride;
     (A), (A, B), (A, B, C), (A, B, C, D), (A, B, C, D, E), (A, B, C, D, E, F),
     (A, B, C, D, E, F, G), (A, B, C, D, E, F, G, H));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ratio_keeps_its_parts_and_reduces() {
+        let r = Ratio::new(6, -4);
+        assert_eq!((r.numerator(), r.denominator()), (6, -4));
+        assert_eq!(r.reduced(), Ratio::new(-3, 2));
+        assert_eq!(Ratio::new(4, 8).reduced(), Ratio::new(1, 2));
+        assert_eq!(Ratio::new(99, -11).reduced(), Ratio::new(-9, 1));
+        assert_eq!(format!("{:?}", Ratio::new(3, 4)), format!("{}", Ratio::new(3, 4)));
+    }
+
+    #[test]
+    fn ratio_rounds_towards_negative_infinity() {
+        for (n, d, floor) in
+            [(7, 2, 3), (-7, 2, -4), (7, -2, -4), (-7, -2, 3), (6, 3, 2), (-6, 3, -2), (6, -3, -2), (0, 5, 0)]
+        {
+            assert_eq!(Ratio::new(n, d).to_int(), floor, "{n}/{d}");
+        }
+    }
+
+    #[test]
+    fn ratio_as_a_non_negative_integer() {
+        assert_eq!(Ratio::new(8, 2).as_usize(), Some(4));
+        assert_eq!(Ratio::new(-8, -2).as_usize(), Some(4));
+        assert_eq!(Ratio::new(1, 2).as_usize(), None);
+        assert_eq!(Ratio::new(-4, 2).as_usize(), None);
+    }
+
+    #[test]
+    fn ratio_scales_compare_by_value() {
+        let half = BasisScale::Ratio(Ratio::new(1, 2));
+        assert!(half.same_value(&BasisScale::Ratio(Ratio::new(2, 4))));
+        assert!(!half.same_value(&BasisScale::Ratio(Ratio::new(1, 3))));
+    }
+
+    #[test]
+    fn a_slice_is_a_basis_mode() {
+        let mode: &[usize] = &[1, 2];
+        assert_eq!(mode.into_mode(), vec![1, 2]);
+    }
+}
