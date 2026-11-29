@@ -70,6 +70,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check ptx` with `gen_ptx.py` and `cmp_ptx.py`: the special instructions of 50 example
+  kernels compared with CuTe DSL's PTX for the same examples. No fault found; `docs/testing.md`.
 - Tests for the layout code's blind spots that a mutation test showed (`Ratio`, runtime index
   arithmetic, basis layouts, swizzle parsing): `docs/testing.md` has the numbers.
 - Tests for the simulator's: error reports that name their source line and block, failures

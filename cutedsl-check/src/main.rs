@@ -6,6 +6,7 @@
 //! ```text
 //! cutedsl-check layouts LAYOUTS.tsv [--show N]
 //! cutedsl-check atoms ATOMS.tsv [--show N]
+//! cutedsl-check ptx OUT_DIR [NAME...]
 //! ```
 //!
 //! Each line of the file is a call and CuTe DSL's answer as text. The same call is made here
@@ -14,10 +15,13 @@
 //! Calls that CuTe DSL answers but that are ill-posed, and that cute-rs refuses,
 //! have their own column; [`ill_posed`] says how they are recognised. `layouts` replays the
 //! layout algebra (`gen_layouts.py`), `atoms` the MMA and copy atoms, tiled MMAs, tiled copies
-//! and tensor partitions (`gen_atoms.py`, see [`atoms`]).
+//! and tensor partitions (`gen_atoms.py`, see [`atoms`]). `ptx` is different: it writes the PTX
+//! of the example kernels that port CuTe DSL examples (see [`ptx`]), which
+//! `reference/cmp_ptx.py` compares with the PTX `reference/gen_ptx.py` records from them.
 
 mod atoms;
 mod ill_posed;
+mod ptx;
 
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -314,7 +318,21 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]";
+    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]";
+    if args.first().map(String::as_str) == Some("ptx") {
+        let Some(out) = args.get(1) else {
+            eprintln!("{usage}");
+            return ExitCode::from(2);
+        };
+        return match ptx::run(std::path::Path::new(out), &args[2..]) {
+            Ok(0) => ExitCode::SUCCESS,
+            Ok(_) => ExitCode::from(1),
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let (Some(what), Some(path)) = (args.first().map(String::as_str), args.get(1)) else {
         eprintln!("{usage}");
         return ExitCode::from(2);

@@ -40,7 +40,7 @@ exclusive forms the sm_107f family with PTX 9.4.
 | `tcgen05.St..Op(repeat, unpack)`, `tcgen05.Unpack` | `tcgen05::St32x32bOp::new(r).with_unpack(Unpack::Unpack32bIn16b)` and peers (`CopyOp::TmemStore`), `nvvm.tcgen05.st`, from a fragment or `make_rmem_tensor` |
 | `tcgen05.make_tmem_copy(atom, tmem_tensor)` | `tcgen05::make_tmem_copy(&atom, &tmem)`: CuTe C++'s, the atom over the four warps' lane quadrants and the tensor's columns (128 threads) |
 | `cute.arch.fence_view_async_tmem_load()`, `fence_view_async_tmem_store()`, `fence_view_async_tmem_op(kind)` | the same names (`TmemOpKind::Load`/`Store`): `nvvm.tcgen05.wait <load>`/`<store>` |
-| (the compiler's `tcgen05.fence::before/after_thread_sync`) | `tcgen05_fence_before_thread_sync()`, `tcgen05_fence_after_thread_sync()`; in kernels with TMEM loads or stores the backend also puts `before` ahead of every barrier, named-barrier arrive, mbarrier arrive and cluster arrive, and `after` behind every barrier sync, mbarrier wait and cluster wait (PTX ISA 9.7.18.6), so ported code needs none |
+| (none: CuTe DSL 4.8.1's PTX for its examples has no `tcgen05.fence::before/after_thread_sync`) | `tcgen05_fence_before_thread_sync()`, `tcgen05_fence_after_thread_sync()`; in kernels with TMEM loads or stores the backend also puts `before` ahead of every barrier, named-barrier arrive, mbarrier arrive and cluster arrive, and `after` behind every barrier sync, mbarrier wait and cluster wait (PTX ISA 9.7.18.6), so ported code needs none |
 
 The simulator checks warp-collective issue (32 lanes, one address), the lane quadrant of each
 warp, that every cell is in a live allocation and (for loads) was written, by a write ordered

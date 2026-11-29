@@ -477,6 +477,40 @@ memory gave a register fragment instead of the tensor-memory one.
 Not recorded, because CuTe DSL needs real tensors or descriptors to build them: descriptor
 fragments in shared memory, the TMA atoms and `make_tmem_copy`.
 
+## Comparing the examples' instructions with CuTe DSL's
+
+`cutedsl-check/reference/gen_ptx.py` has CuTe DSL 4.8.1 compile NVIDIA's examples for each
+target architecture and keeps the PTX; `cutedsl-check ptx` writes cute-rs's PTX for the ports;
+`cutedsl-check/reference/cmp_ptx.py` compares the special instructions of each pair of
+kernels (the MMAs, `cp.async` and bulk copies, `mbarrier` operations, fences, `ldmatrix` and
+`stmatrix`, barriers, cluster and `griddepcontrol` instructions, `setmaxnreg`): which occur,
+with which modifiers, and in what order within each loop body, after undoing loop unrolling.
+
+50 kernels of 36 examples were compared, on sm_80, sm_89, sm_90, sm_90a and sm_100a:
+
+| | Kernels |
+| --- | ---: |
+| Agree | 18 |
+| Differ in spelling only (`barrier.sync` for `bar.sync`, a default modifier written out) | 6 |
+| Differ in the order of blocks only | 5 |
+| Differ otherwise | 21 |
+
+The 21 were read one by one, not classified mechanically, and none was found to be a fault.
+They are differences the ports make on purpose and say so (three pipeline stages for four in
+`tensorop_gemm`, a wait for the TMA store before the CTA exits, a 2-d TMA where the DSL's has
+a batch mode, a whole-CTA barrier for a named one) or other ways of writing the same thing
+(`ldmatrix.x2` twice for `.x4` once, a plain two-CTA TMA load for a multicast one with a
+one-CTA mask). In every GEMM the MMAs per main-loop iteration are equal, and every fence, wait
+and barrier CuTe DSL emits has a counterpart. Where cute-rs behaves differently it does more:
+it releases a remote `mbarrier` arrive with cluster scope, waits for TMA stores before exit,
+and emits the `tcgen05` thread-sync fences and `tcgen05.wait::ld`, which CuTe DSL 4.8.1's PTX
+for these examples does not contain. Two kernels lack the `.minnctapersm 1` hint.
+[`cutedsl-check/README.md`](../cutedsl-check/README.md) has the kernel-by-kernel table.
+
+Not compared: the multimem all-reduce, the mixed-input GEMM and the `cute_ext` examples (CuTe
+DSL would not produce PTX for them on the machine used), and the examples that port no DSL
+kernel. The PTX CuTe DSL emits is NVIDIA's output and is not in this repository.
+
 ## Checking the simulator against a GPU
 
 On a machine with a GPU, every simulated kernel can also be run on the device and

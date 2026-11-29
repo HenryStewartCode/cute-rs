@@ -1,7 +1,8 @@
 # cutedsl-check
 
 Asks NVIDIA's CuTe DSL and cute-rs the same questions and compares the answers. So far it
-covers the layout algebra, and atoms and partitioning (which thread holds which element).
+covers the layout algebra, atoms and partitioning (which thread holds which element), and the
+special instructions in the PTX of the example kernels.
 
 ## How it works
 
@@ -112,8 +113,71 @@ memory gave a register fragment instead of the tensor-memory one.
 Not recorded, because CuTe DSL needs real tensors or descriptors to build them: descriptor
 fragments in shared memory, the TMA atoms and `make_tmem_copy`.
 
+## Special instructions in the example kernels
+
+`reference/gen_ptx.py` runs NVIDIA's CuTe DSL examples (BSD-3-Clause, from
+`examples/python/CuTeDSL` of CUTLASS v4.8.1) with `CUTE_DSL_ARCH` and `CUTE_DSL_KEEP_PTX`, and
+keeps the PTX of each kernel they compile; `cutedsl-check ptx DIR` builds the cute-rs ports of
+the same examples in the same configuration and writes their PTX; `reference/cmp_ptx.py DIR`
+compares the two. It needs a CUDA GPU of any architecture (the examples put their tensors on
+it); an architecture the GPU lacks only makes the launch fail after the PTX is written.
+
+```bash
+python cutedsl-check/reference/gen_ptx.py --examples cutlass/examples/python/CuTeDSL ptx/
+cargo run --release -p cute-rs-cutedsl-check -- ptx ptx/
+python cutedsl-check/reference/cmp_ptx.py ptx/ --details ptx/details.txt
+```
+
+Only the special instructions are compared (MMA, TMA and other asynchronous copies, mbarrier,
+fences, `ldmatrix`/`stmatrix`, barriers, cluster instructions, `griddepcontrol`, `setmaxnreg`,
+`redux`, atomics), with equivalent spellings made the same. CuTe DSL unrolls runtime loops and
+peels iterations where cute-rs emits each loop once, so each kernel is compared as its list of
+outermost loops and straight-line runs, with unrolled copies, peeled iterations and spin-wait
+loops normalised away; `cmp_ptx.py`'s docstring has the rules. Its verdicts: `agree`, `form`
+(same instructions, other spellings or immediates), `layout` (same instructions, blocks
+duplicated or nested differently), `differs` (read by hand). The recorded PTX is NVIDIA's
+output and is not kept in this repository.
+
+With CuTe DSL 4.8.1 (sm_80, sm_89, sm_90, sm_90a and sm_100a; no ported example targets
+sm_120a), 50 kernels of 36 examples: 18 agree, 6 differ in form only and 5 in layout only.
+The 21 the tool marks `differs` were read by hand. Instructions differ only where the port
+or the library is documented to differ, or where one side spells the same operation another
+way. Every fence, wait and barrier of the DSL kernels has its counterpart in cute-rs (in three
+kernels a whole-CTA barrier for a named or cluster one), and the MMAs per main-loop iteration
+are the same in every GEMM.
+
+| Kernel | Arch | Class | Why |
+| --- | --- | --- | --- |
+| elementwise_add, elementwise_apply, elementwise_add_autotune, export_to_c (2), fp4_x2_tensor, ts_copy_grid_stride, ts_copy_persistent_skip_tile | sm_80, sm_89 | agree | no special instructions on either side |
+| ampere_sgemm, red, redux_sync (4), cta_norm, programmatic_dependent_launch (2), async_pipeline.synced | sm_80 - sm_100a | agree | |
+| block_reduce, cp_async_mbarrier_arrive.cta, pipeline_software_fill, async_pipeline (2), rmsnorm_cluster | sm_80 - sm_100a | form | `barrier.sync`/`bar.sync`, the default `.acquire.cta`; rmsnorm's `cp.async` source size is a register (predicated) in cute-rs |
+| warp_named_barrier, cp_async_mbarrier_arrive.cluster, ts_copy_tma, blackwell_fp16_gemm.0, .1 | sm_90 - sm_100a | layout | warp roles' blocks duplicated or ordered differently; `setmaxnreg` set once per warpgroup |
+| tensorop_gemm, runtime_gemm | sm_80 | by design | 3 stages for 4, no register pipelining, no predication, no shared-memory epilogue (THIRD-PARTY-NOTICES.md); B is read with `ldmatrix.x2` (two per DSL `x4`) |
+| call_bypass_dlpack | sm_80 | by design | a one-element-per-thread GEMM stands in for `TensorOpGemm` (docs/examples.md) |
+| cooperative_launch | sm_80 | by design | the port counts arrivals with a relaxed atomic where the DSL prints; `atom.add` on a generic address in the DSL, `.global` in cute-rs |
+| tma_copy, tma_transpose | sm_90 | by design | cute-rs commits and waits for the TMA store before the CTA exits (commented in the examples); the DSL does not wait |
+| hopper_gemm | sm_90a | form | the remote `mbarrier.arrive` is `.release.cluster` in cute-rs, the default `.release.cta` in the DSL |
+| hopper_persistent_gemm | sm_90a | by design | `setmaxnreg.inc` 248 for 232 with one MMA warpgroup (examples/hopper_persistent_gemm.rs); the arrive scope as hopper_gemm |
+| hopper_fmha | sm_90a | by design | the DSL's spin-limited waits are left out (examples/hopper_fmha.rs); Q and O are 4-d tensors (5-d in the DSL); cute-rs drains the TMA stores before exit |
+| ts_merge_copy | sm_90a | form | B's TMA box is 1-d (2-d `(1, 128)` in the DSL); a CTA barrier for the 1-CTA cluster barrier at the end |
+| blackwell_dense_gemm.1cta, .2cta, blackwell_nvfp4_gemm, synthetic/activation/custom_epilogue_dense_gemm | sm_100a | by design | no batch mode `L`: 2-d TMA for 3-d; named barrier 2 and per-warp accumulator release (examples' headers); `.scale_vec::4X` for `.block16`; the EFC ports sync the CTA once (`bar.sync 0`) where the DSL syncs per pipeline and with named barrier 1 over all 224 threads |
+| blackwell_fp16_gemm.2, .3, .3_1, .4 | sm_100a | form | with a `(2, 1)` cluster the 2-CTA TMA load is the plain one (`cluster_shape_to_tma_atom`), the DSL's the multicast one with a one-CTA mask; CLC also reads the z coordinate; the arrive scope as hopper_gemm |
+| ts_gemm_simple | sm_100a | by design | the TaskManager's TMEM allocator publishes with `bar.sync 0` where the tutorial uses named barriers 2 and 3 (examples/ts_gemm_simple.rs) |
+
+On every Blackwell kernel cute-rs also has `tcgen05.fence::before/after_thread_sync` around
+barriers and `tcgen05.wait::ld` after TMEM loads, and `elect_one` is not `elect.sync`
+(docs/blackwell.md, docs/limitations.md); the CuTe DSL 4.8.1 PTX of these examples has
+neither fence, and `tcgen05.wait::ld` only in ts_gemm_simple.
+
+Not compared: `all_reduce_two_shot_multimem` (the DSL example needs `cuda.core` and several
+GPUs), `blackwell_mixed_input_gemm` (the DSL example launches a conversion kernel built for the
+target before compiling the GEMM), and `cute_ext_memcpy`, `cute_ext_sgemm` and
+`cute_ext_dense_gemm_persistent` (`cute_ext.compile` builds for the GPU present and keeps no
+PTX); `gen_ptx.py`'s `NOT_COMPARED` lists the examples with no DSL kernel to compare.
+
 ## What it does not cover
 
-The generator draws static layouts with non-negative integer strides. Runtime extents,
-negative strides and scaled-basis strides are not compared. Beyond the layout algebra and
-the atoms, nothing is compared: not what kernels compute, and not the code generated.
+The layout generator draws static layouts with non-negative integer strides. Runtime extents,
+negative strides and scaled-basis strides are not compared. Beyond the layout algebra, the
+atoms and the special instructions of the example kernels, nothing is compared: not what the
+kernels compute, and not the rest of the code generated.
