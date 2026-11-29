@@ -30,6 +30,8 @@ pub struct Gen<'a> {
     /// lane of the warp converged, so their kernels have none).
     pub control: bool,
     pub probe: Option<&'static str>,
+    /// Whether the kernel is for sm_90 and may use what sm_90 adds.
+    pub sm90: bool,
 }
 
 fn v(x: ValueId) -> String {
@@ -50,7 +52,7 @@ fn castable(from: DType, to: DType) -> bool {
 
 impl<'a> Gen<'a> {
     pub fn new(p: Prog, rng: &'a mut Rng) -> Gen<'a> {
-        Gen { p, rng, scopes: vec![Vec::new()], types: Vec::new(), left: 0, control: true, probe: None }
+        Gen { p, rng, scopes: vec![Vec::new()], types: Vec::new(), left: 0, control: true, probe: None, sm90: false }
     }
 
     pub fn add(&mut self, x: ValueId) {
@@ -491,9 +493,10 @@ impl<'a> Gen<'a> {
     fn half_inst(&mut self) {
         let ty = self.rng.pick(&[HalfType::F16, HalfType::F16x2, HalfType::Bf16, HalfType::Bf16x2]);
         let bf16 = ty.elem() == DType::BF16;
-        // Add, sub and ex2 on BFloat16 need sm_90.
-        // The scalar forms are fma only.
-        let func = if bf16 || !ty.is_packed() {
+        // Add, sub and ex2 on BFloat16 need sm_90. The scalar forms are fma only.
+        let func = if ty == HalfType::Bf16x2 && self.sm90 {
+            self.rng.pick(&[HalfFn::Add, HalfFn::Sub, HalfFn::Fma, HalfFn::Ex2])
+        } else if bf16 || !ty.is_packed() {
             HalfFn::Fma
         } else {
             self.rng.pick(&[HalfFn::Add, HalfFn::Sub, HalfFn::Fma, HalfFn::Ex2])
@@ -519,7 +522,9 @@ impl<'a> Gen<'a> {
 
     fn cvt(&mut self) {
         let fp8 = |rng: &mut Rng| rng.pick(&[Fp8Kind::E4M3, Fp8Kind::E5M2]);
-        let func = match self.rng.below(5) {
+        // `cvt.rn.bf16.s8` needs sm_90.
+        let func = match self.rng.below(if self.sm90 { 6 } else { 5 }) {
+            5 => CvtFn::S8ToBf16,
             0 => CvtFn::F32x2ToBf16x2,
             1 => CvtFn::F32ToTf32,
             2 => CvtFn::F32x2ToF8x2 { to: fp8(self.rng), relu: self.rng.chance(30) },

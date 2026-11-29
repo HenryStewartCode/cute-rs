@@ -33,8 +33,26 @@ impl Case {
     }
 }
 
-/// Kernel `index` of the run with seed `seed`.
+/// The architecture the kernels are generated for: `CUTE_RS_RANDOM_ARCH` (`sm_89`, the
+/// default, or `sm_90`). For sm_90 the generator also uses what sm_90 adds (BFloat16 add,
+/// sub and ex2, `cvt.rn.bf16.s8`, `stmatrix`, `mbarrier.try_wait`, arrival counts and
+/// transaction counts), with `elect`, `activemask` and named barriers, which are older but
+/// were not in the sm_89 runs; an sm_89 run is unchanged.
+pub fn target() -> Arch {
+    match std::env::var("CUTE_RS_RANDOM_ARCH").as_deref() {
+        Ok("sm_90" | "90") => Arch::Sm90,
+        Ok("" | "sm_89" | "89") | Err(_) => Arch::Sm89,
+        Ok(other) => panic!("CUTE_RS_RANDOM_ARCH={other}: the generator knows sm_89 and sm_90"),
+    }
+}
+
+/// Kernel `index` of the run with seed `seed`, for [`target`].
 pub fn generate(seed: u64, index: u64) -> Case {
+    generate_for(seed, index, target())
+}
+
+/// Kernel `index` of the run with seed `seed`, for `arch`.
+pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
     let mut rng = Rng::for_kernel(seed, index);
     let name = format!("rk_{seed}_{index}");
     let grid = rng.range(1, 2) as u32;
@@ -42,6 +60,7 @@ pub fn generate(seed: u64, index: u64) -> Case {
     let p = Prog::new(&name, grid, block);
     let roll = rng.below(100);
     let mut g = scalar::Gen::new(p, &mut rng);
+    g.sm90 = arch.sm() >= 90;
     let family = match roll {
         0..50 => {
             let n = g.rng.range(20, 60);
@@ -60,10 +79,12 @@ pub fn generate(seed: u64, index: u64) -> Case {
             let n = g.rng.range(4, 16);
             g.run(n, false);
             for _ in 0..g.rng.range(1, 3) {
-                match g.rng.below(3) {
+                match g.rng.below(if g.sm90 { 5 } else { 3 }) {
                     0 => g.smem_exchange(),
                     1 => g.cp_async(),
-                    _ => g.atomics(),
+                    2 => g.atomics(),
+                    3 => g.named_barrier_exchange(),
+                    _ => g.mbarrier(),
                 }
             }
             "memory"
@@ -73,7 +94,17 @@ pub fn generate(seed: u64, index: u64) -> Case {
             let n = g.rng.range(2, 6);
             g.run(n, false);
             for _ in 0..g.rng.range(1, 2) {
-                if g.rng.chance(75) { g.mma() } else { g.ldmatrix() }
+                if g.sm90 {
+                    match g.rng.below(8) {
+                        0..5 => g.mma(),
+                        5 => g.ldmatrix(),
+                        _ => g.stmatrix(),
+                    }
+                } else if g.rng.chance(75) {
+                    g.mma()
+                } else {
+                    g.ldmatrix()
+                }
             }
             "tensor core"
         }
@@ -87,8 +118,8 @@ pub fn generate(seed: u64, index: u64) -> Case {
         Ok(k) => k,
         Err(e) => panic!("the generator built an invalid kernel {name}: {e}\n{}", lines.join("\n")),
     };
-    if let Err(e) = cute::validate::check_target(kernel.ir(), Arch::Sm89) {
-        panic!("the generator built a kernel {name} that sm_89 cannot run: {e}\n{}", lines.join("\n"));
+    if let Err(e) = cute::validate::check_target(kernel.ir(), arch) {
+        panic!("the generator built a kernel {name} that {arch} cannot run: {e}\n{}", lines.join("\n"));
     }
     Case {
         family,
@@ -119,7 +150,7 @@ pub fn run_refused_on_device(case: &Case, args: &[KernelArg], probe: &str) {
     };
     let name = case.kernel.name();
     let Some(tc) = Toolchain::discover() else { return };
-    let options = CompileOptions::new().gpu_arch(Arch::Sm89).fp_contract(false);
+    let options = CompileOptions::new().gpu_arch(target()).fp_contract(false);
     let compiled = match case.kernel.compile_with(&tc, &options) {
         Ok(c) => c,
         Err(e) => return log(format!("REFUSED {name} ({probe}): the device compile failed: {e}")),

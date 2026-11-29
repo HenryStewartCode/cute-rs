@@ -715,8 +715,28 @@ the driver of CUDA 12.8 and with LLVM 22:
   conversion, skipping Float16's overflow to infinity (65536 stays 65536).
 
 Not generated: CuTe layouts and the typed copy and MMA atoms (the kernels are raw IR), masked
-loads with pass-through values, warp operations under a partial mask, and everything that
-needs sm_90 or later.
+loads with pass-through values, warp operations under a partial mask, clusters, TMA and
+`wgmma`, and what needs sm_100.
+
+**On an H100.** The same generator, compiled for the device, gives the same picture: of seed
+4's 3,000 kernels 1,928 differ somewhere, every value attributed, and the approximate
+instructions return the Ada's values bit for bit. The tensor cores are not the same on the two
+GPUs. The H100's `mma.sync` with a Float16 accumulator gives the simulator's results where the
+Ada's differed, and where a sum of TF32 products overflows part-way the H100 returns the exact
+sum (0 for max * 2 + max * -2) and the Ada an infinity; the simulator follows the Ada.
+
+With `CUTE_RS_RANDOM_ARCH=sm_90` the generator adds what sm_90 has: BFloat16 `add`, `sub` and
+`ex2`, `s8` to BFloat16, `stmatrix`, `mbarrier` initialisation, arrivals, `expect_tx` and
+waits, BFloat16 atomics, and `elect`, `activemask` and named barriers. Two seeds of 3,000
+kernels each leave nothing unexplained, and of the added instructions only `ex2.approx`
+differs. No fault was found in the simulator on the H100.
+
+Three more patterns of the tools turned up there. For an sm_90 target, ptxas uses the result
+of a `cvt.rzi.s16` or `.s8` without its sign extension in a following `setp` or `mul.wide`
+(the same PTX for sm_89 is right). It folds `abs.f32` into a following `cvt.f64.f32`, so a NaN
+keeps its sign and payload. And in one generated kernel a `bfe.u32` of a constant with a
+position past the width gave 1, where the instruction alone gives 0; that one has not been
+reduced.
 
 ## Checking the FlashInfer ports against FlashInfer
 
@@ -862,6 +882,15 @@ multicast kernels on one GPU; 1 above the device's shared-memory limit) and 2,04
 skipped (built for another architecture, or using an instruction this GPU lacks). Of the
 kernels that are Hopper's own (WGMMA, the GEMMs, the FMHA), 597 runs were identical and 49
 differed.
+
+On 2026-11-29 the core package's suite was cross-checked again on an H100, with the simulator
+as corrected since: 18,924 runs identical, 707 different, 142 failed to launch and 1,724
+skipped (for the same package on the 26th: 18,261, 470, 133 and 2,037). The 447 differences
+in tests that existed then are the same ones, test for test. The rest are the random-kernel
+batch (187, all attributed as above), kernels whose result depends on the order threads run
+in (54), `cta_norm`, which now takes the approximate `rsqrt` (15), FP8 `mma.sync` kernels
+that were skipped then and run now (3), and the TF32 sum above (1). Nothing that agreed then
+differs now for another reason, and the 46 FP8 kernels that were skipped then all agree.
 
 None of the differences is an error. They are of these kinds:
 

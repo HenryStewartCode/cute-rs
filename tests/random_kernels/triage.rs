@@ -100,8 +100,12 @@ pub fn verdict(key: &str) -> &'static str {
         "allowed: hardware approximation"
     } else if has("(tensor core)") {
         "allowed: tensor-core arithmetic"
+    } else if has("[trip count after lop3]") {
+        "toolchain: ptxas merges a lop3 with a repeated operand"
     } else if has("unclamped") && has("operand out of range or NaN") {
         "allowed: float to integer out of range (poison)"
+    } else if has("(a widening of abs.f32)") {
+        "toolchain: ptxas folds abs.f32 into cvt.f64.f32 (a NaN keeps its sign and payload)"
     } else if key.starts_with("probe") {
         "allowed: undefined (MIN / -1, the probe)"
     } else if has("i32 of Abs") || has("i32 of Neg") {
@@ -122,6 +126,10 @@ pub fn verdict(key: &str) -> &'static str {
         "toolchain: ptxas merges a lop3 with a repeated operand"
     } else if has("[compare of sin/cos.approx]") {
         "toolchain: ptxas takes sin/cos.approx of inf or NaN to be in [-1, 1]"
+    } else if has("[bfe of a constant]") {
+        "toolchain: ptxas expands bfe.u32 of a constant with a position past the width wrongly"
+    } else if has("[narrow integer converted from a float]") {
+        "toolchain: ptxas (sm_90) uses a cvt.rzi.s8/s16 result without its sign extension"
     } else if key.starts_with("HalfInst")
         && !has("[NaN payload]")
         && (has("(operands computed from constants)")
@@ -162,6 +170,8 @@ impl Deps {
                         add(*buffer, inst.op.operands())
                     }
                     Op::CpAsync { dst, .. } => add(*dst, inst.op.operands()),
+                    // Each lane's registers go to rows other lanes give the addresses of.
+                    Op::StMatrix { buffer, .. } => add(*buffer, inst.op.operands()),
                     Op::If { cond, then_region, else_region, .. } => {
                         let c: Vec<ValueId> = ctrl.iter().copied().chain([*cond]).collect();
                         collect(then_region, &c, w);
@@ -324,15 +334,21 @@ fn root_key(
     };
     let ir = case.kernel.ir();
     let nan_result = ty.is_float() && is_nan(ty, g) && is_nan(ty, s);
+    // A loop's carried value that the loop never changes is its initial value.
+    let unchanged = loop_invariants(ir);
     let constant_nan = |x: &ValueId| {
-        let t = ir.dtype(*x);
-        case.constants.get(x).is_some_and(|c| t.is_float() && is_nan(t, c.bits128()))
+        let x = resolve(&unchanged, *x);
+        let t = ir.dtype(x);
+        case.constants.get(&x).is_some_and(|c| t.is_float() && is_nan(t, c.bits128()))
     };
     let duplicate = slot.operands.iter().enumerate().any(|(i, x)| slot.operands[..i].contains(x));
     let defs = definitions(ir);
     // A float conversion of a float conversion, looking through an absolute value or negation
-    // (LLVM merges the two conversions).
-    let float_cast = |x: &ValueId| matches!(defs.get(x), Some(Op::Cast { x: y, .. }) if ir.dtype(*y).is_float() && ir.dtype(*x).is_float());
+    // (LLVM merges the two conversions) and through a loop that leaves the value unchanged.
+    let float_cast = |x: &ValueId| {
+        let x = resolve(&unchanged, *x);
+        matches!(defs.get(&x), Some(Op::Cast { x: y, .. }) if ir.dtype(*y).is_float() && ir.dtype(x).is_float())
+    };
     let conversion_of_conversion = matches!(defs.get(&slot.value), Some(Op::Cast { x, .. }) if float_cast(x)
         || matches!(defs.get(x), Some(Op::FloatInst { func: cute::ir::FloatFn::Abs, args, .. }) if float_cast(&args[0]))
         || matches!(defs.get(x), Some(Op::Unary { op: cute::ir::UnaryOp::Abs | cute::ir::UnaryOp::Neg, x: y, .. }) if float_cast(y)));
@@ -349,6 +365,11 @@ fn root_key(
                 || matches!(defs.get(b), Some(Op::Select { on_true, on_false, .. }) if on_true == a || on_false == a)
         })
     });
+    // A Float32 absolute value widened to Float64, which ptxas assembles as a conversion with
+    // an absolute-value modifier: a NaN keeps its sign and payload, where abs.f32 gives the
+    // canonical NaN.
+    let widened_abs = matches!(defs.get(&slot.value), Some(Op::Cast { x, result }) if ir.dtype(*result) == DType::F64
+        && matches!(defs.get(x), Some(Op::FloatInst { func: cute::ir::FloatFn::Abs, .. })));
     // A product with a Boolean converted to a float, which LLVM turns into a select.
     let times_bool = matches!(defs.get(&slot.value), Some(Op::Binary { op: cute::ir::BinaryOp::Mul, lhs, rhs, .. })
         if [lhs, rhs].iter().any(|x| matches!(defs.get(x), Some(Op::Cast { x: y, .. }) if ir.dtype(*y) == DType::Bool)));
@@ -368,6 +389,8 @@ fn root_key(
         key.push_str(" (an operand used twice)");
     } else if nan_result && conversion_of_conversion {
         key.push_str(" (a conversion of a conversion)");
+    } else if nan_result && widened_abs {
+        key.push_str(" (a widening of abs.f32)");
     } else if nan_result && times_bool {
         key.push_str(" (a product with a Boolean)");
     } else if gpu_is_operand {
@@ -407,6 +430,79 @@ fn root_key(
     key
 }
 
+/// The loop-carried values that a loop never changes (its body yields them back), with the
+/// loop's results for them: each mapped to the loop's initial value, which it always equals.
+fn loop_invariants(ir: &KernelIr) -> HashMap<ValueId, ValueId> {
+    fn walk(r: &Region, m: &mut HashMap<ValueId, ValueId>) {
+        for i in &r.insts {
+            match &i.op {
+                Op::For { init, args, body, results, .. } => {
+                    for k in 0..init.len() {
+                        if body.yields.get(k) == Some(&args[k]) {
+                            m.insert(args[k], init[k]);
+                            m.insert(results[k], init[k]);
+                        }
+                    }
+                }
+                Op::While { init, cond_args, body_args, body, results, .. } => {
+                    for k in 0..init.len() {
+                        if body.yields.get(k) == Some(&body_args[k]) {
+                            for x in [cond_args[k], body_args[k], results[k]] {
+                                m.insert(x, init[k]);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for sub in i.op.regions() {
+                walk(sub, m);
+            }
+        }
+    }
+    let mut m = HashMap::new();
+    walk(&ir.body, &mut m);
+    m
+}
+
+fn resolve(unchanged: &HashMap<ValueId, ValueId>, mut x: ValueId) -> ValueId {
+    for _ in 0..64 {
+        match unchanged.get(&x) {
+            Some(&y) if y != x => x = y,
+            _ => break,
+        }
+    }
+    x
+}
+
+/// For each value computed in a loop's body, and each loop result: the trip counts or bounds
+/// of the loops it is in or comes from (`For` upper bounds, the right-hand side of a `While`'s
+/// comparison).
+fn loop_bounds(ir: &KernelIr) -> HashMap<ValueId, Vec<ValueId>> {
+    fn walk(r: &Region, outer: &[ValueId], m: &mut HashMap<ValueId, Vec<ValueId>>) {
+        for i in &r.insts {
+            let bound = match &i.op {
+                Op::For { upper, .. } => Some(*upper),
+                Op::While { cond, .. } => cond.insts.iter().find_map(|c| match &c.op {
+                    Op::Cmp { result, rhs, .. } if cond.yields.first() == Some(result) => Some(*rhs),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            for res in i.op.results() {
+                m.entry(res).or_default().extend(outer.iter().chain(&bound).copied());
+            }
+            let inner: Vec<ValueId> = outer.iter().chain(&bound).copied().collect();
+            for sub in i.op.regions() {
+                walk(sub, &inner, m);
+            }
+        }
+    }
+    let mut m = HashMap::new();
+    walk(&ir.body, &[], &mut m);
+    m
+}
+
 fn definitions(ir: &KernelIr) -> HashMap<ValueId, &Op> {
     fn index<'a>(r: &'a Region, defs: &mut HashMap<ValueId, &'a Op>) {
         for i in &r.insts {
@@ -427,7 +523,12 @@ fn definitions(ir: &KernelIr) -> HashMap<ValueId, &Op> {
 fn special_pattern(case: &Case, slot: &super::prog::Slot, defs: &HashMap<ValueId, &Op>) -> String {
     let ir = case.kernel.ir();
     use cute::ir::{BinaryOp, FloatFn, IntFn, UnaryOp};
+    // An approximate sine or cosine, perhaps converted to another float type.
     let sin_cos = |x: &ValueId| {
+        let x = match defs.get(x) {
+            Some(Op::Cast { x: y, .. }) if ir.dtype(*y).is_float() => y,
+            _ => x,
+        };
         matches!(defs.get(x), Some(Op::FloatInst { func: FloatFn::Sin | FloatFn::Cos, .. }))
             || matches!(defs.get(x), Some(Op::Unary { op: UnaryOp::Sin | UnaryOp::Cos, .. }))
     };
@@ -435,6 +536,30 @@ fn special_pattern(case: &Case, slot: &super::prog::Slot, defs: &HashMap<ValueId
         matches!(defs.get(x), Some(Op::IntInst { func: IntFn::Lop3 { .. }, args, .. })
             if args[0] == args[1] || args[0] == args[2] || args[1] == args[2])
     };
+    // An Int8 or Int16 converted from a float (cvt.rzi.s8, cvt.rzi.s16), perhaps through
+    // selects.
+    fn narrow_cvt(ir: &KernelIr, defs: &HashMap<ValueId, &Op>, x: &ValueId, depth: usize) -> bool {
+        matches!(ir.dtype(*x), DType::I8 | DType::I16)
+            && depth < 8
+            && match defs.get(x) {
+                Some(Op::Cast { x: y, .. }) => ir.dtype(*y).is_float(),
+                Some(Op::Select { on_true, on_false, .. }) => {
+                    narrow_cvt(ir, defs, on_true, depth + 1) || narrow_cvt(ir, defs, on_false, depth + 1)
+                }
+                _ => false,
+            }
+    }
+    let narrow_from_float = |x: &ValueId| narrow_cvt(ir, defs, x, 0);
+    // A loop trip count `x & 7` with `x` (perhaps converted) the result of such a lop3.
+    let lop3_count = |b: &ValueId| match defs.get(b) {
+        Some(Op::Binary { op: BinaryOp::And, lhs, rhs, .. }) => [lhs, rhs]
+            .iter()
+            .any(|x| lop3_repeat(x) || matches!(defs.get(*x), Some(Op::Cast { x: y, .. }) if lop3_repeat(y))),
+        _ => false,
+    };
+    if loop_bounds(ir).get(&slot.value).is_some_and(|bounds| bounds.iter().any(lop3_count)) {
+        return " [trip count after lop3]".into();
+    }
     match defs.get(&slot.value) {
         // A bit operation on the result of a lop3 with a repeated operand.
         Some(Op::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::Xor, lhs, rhs, .. })
@@ -444,6 +569,21 @@ fn special_pattern(case: &Case, slot: &super::prog::Slot, defs: &HashMap<ValueId
         }
         // A comparison of an approximate sine or cosine.
         Some(Op::Cmp { lhs, rhs, .. }) if sin_cos(lhs) || sin_cos(rhs) => " [compare of sin/cos.approx]".into(),
+        // A comparison, mul.wide or widening of an 8- or 16-bit integer converted from a float
+        // (through selects).
+        Some(Op::Cmp { lhs, rhs, .. }) if narrow_from_float(lhs) || narrow_from_float(rhs) => {
+            " [narrow integer converted from a float]".into()
+        }
+        Some(Op::IntInst { func: IntFn::MulWide, args, .. }) if args.iter().any(&narrow_from_float) => {
+            " [narrow integer converted from a float]".into()
+        }
+        // bfe of a constant, which ptxas expands into byte permutes and shifts.
+        Some(Op::IntInst { func: IntFn::Bfe, args, .. }) if case.constants.contains_key(&args[0]) => {
+            " [bfe of a constant]".into()
+        }
+        Some(Op::Cast { x, result }) if ir.dtype(*result).bits() > ir.dtype(*x).bits() && narrow_from_float(x) => {
+            " [narrow integer converted from a float]".into()
+        }
         // sub.sat(a, d) with a = x + d (or mad24 with d added), add.sat(a, d) with a = x - d.
         Some(Op::IntInst { func: IntFn::SubSat | IntFn::AddSat, args, .. }) => {
             let (a, d) = (args[0], args[1]);

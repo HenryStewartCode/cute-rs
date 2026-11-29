@@ -4,7 +4,8 @@
 //! hold them have no divergent control flow): shuffles of every kind with random offsets
 //! and segment masks, votes, `match.sync`, `redux.sync`, the lane registers; and the
 //! tensor-core instructions sm_89 has, `mma.sync` (FP16, BF16, TF32, FP64, both FP8
-//! formats, dense and sparse) and `ldmatrix`.
+//! formats, dense and sparse) and `ldmatrix`. For sm_90 also `elect.sync`, `activemask` and
+//! `stmatrix`.
 
 use cute::ir::*;
 
@@ -81,7 +82,19 @@ impl Gen<'_> {
     pub fn warp_ops(&mut self, n: usize) {
         let mask = self.full_mask();
         for _ in 0..n {
-            match self.rng.below(6) {
+            match self.rng.below(if self.sm90 { 8 } else { 6 }) {
+                6 => {
+                    let r = self.p.value(DType::Bool);
+                    self.p.push(Op::ElectOne { result: r, mask });
+                    let label = format!("{} bool = elect.sync", v(r));
+                    self.emit(r, label, "ElectOne".into(), vec![], Tol::Exact);
+                }
+                7 => {
+                    let r = self.p.value(DType::U32);
+                    self.p.push(Op::ActiveMask { result: r });
+                    let label = format!("{} u32 = activemask", v(r));
+                    self.emit(r, label, "ActiveMask".into(), vec![], Tol::Exact);
+                }
                 0 | 1 => self.shuffle(mask),
                 2 => {
                     let kind = self.rng.pick(&[VoteKind::All, VoteKind::Any, VoteKind::Uni, VoteKind::Ballot]);
@@ -281,5 +294,53 @@ impl Gen<'_> {
             let label = format!("{} {} = register {i} of {name}", v(x), rt.name());
             self.emit(x, label, format!("LdMatrix x{num}{}", if trans { " trans" } else { "" }), vec![], Tol::Exact);
         }
+    }
+
+    /// `stmatrix` of 8x8 16-bit matrices into shared memory the block filled first, with
+    /// the lanes of each warp giving the addresses of distinct rows of the warp's own 32
+    /// rows, then a barrier and a read of another thread's row.
+    pub fn stmatrix(&mut self) {
+        let ty = self.rng.pick(&[DType::I16, DType::U16, DType::F16, DType::BF16]);
+        let block = self.p.block_threads();
+        let smem = self.p.shared(ty, block * 8, 16);
+        let data = values::input_bytes(ty, self.p.threads * 8, self.rng);
+        let (input, base, arg) = self.p.input(ty, 8, data);
+        let row = self.p.load(input, base, 0, 8, arg, 8);
+        let eight = self.p.i32c(8);
+        let mine = self.p.raw_binary(BinaryOp::Mul, self.p.tid, eight);
+        self.p.store_at(smem, mine, row);
+        self.p.push(Op::Barrier);
+        self.p.line("smem row t = in row t; bar.sync".into());
+        let num = self.rng.pick(&[1u32, 2, 4]);
+        let trans = self.rng.chance(50);
+        let rty = self.rng.pick(&[DType::I32, DType::U32]);
+        let values: Vec<ValueId> = (0..num).map(|_| self.pick(rty)).collect();
+        // The row each lane points at: warp base + (lane * a + b) mod 32, a odd.
+        let (ka, kb) = (2 * self.rng.below(16) as i32 + 1, self.rng.below(32) as i32);
+        let c31 = self.p.i32c(31);
+        let lane = self.p.raw_binary(BinaryOp::And, self.p.tid, c31);
+        let warp_base = self.p.raw_binary(BinaryOp::Sub, self.p.tid, lane);
+        let ca = self.p.i32c(ka);
+        let cb = self.p.i32c(kb);
+        let t1 = self.p.raw_binary(BinaryOp::Mul, lane, ca);
+        let t2 = self.p.raw_binary(BinaryOp::Add, t1, cb);
+        let t3 = self.p.raw_binary(BinaryOp::And, t2, c31);
+        let dst = self.p.raw_binary(BinaryOp::Add, warp_base, t3);
+        let index = self.p.raw_binary(BinaryOp::Mul, dst, eight);
+        self.p.push(Op::StMatrix {
+            values: values.clone(),
+            buffer: smem,
+            index,
+            num,
+            trans,
+            form: StMatrixForm::M8n8B16,
+        });
+        self.p.push(Op::Barrier);
+        let t = if trans { ".trans" } else { "" };
+        self.p.line(format!(
+            "stmatrix.sync.aligned.m8n8.x{num}{t}.shared.b16 row warp + (lane*{ka}+{kb}) mod 32, {}; bar.sync",
+            args(&values)
+        ));
+        self.read_row(smem, 8, &format!("StMatrix x{num}{}", if trans { " trans" } else { "" }));
     }
 }

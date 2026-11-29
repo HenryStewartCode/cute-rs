@@ -91,6 +91,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `tests/random_kernels.rs` generates sm_90's instructions with `CUTE_RS_RANDOM_ARCH=sm_90`
+  (BFloat16 arithmetic, `stmatrix`, `mbarrier` operations and waits, named barriers), and was
+  run on an H100: no further simulator fault; `docs/testing.md`.
 - `PipelineTmaAsyncOptions::peer_release_cta_scope` and `pipeline::with_wait_time_limit`.
 - `cutedsl-check outputs` and `sched` on an H100: the Hopper examples' outputs (183 runs, none
   at fault after the fix above) and the tile scheduler in real clusters; `gemm_speed` and

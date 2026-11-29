@@ -4,7 +4,11 @@
 //! loads of every width and a barrier, `cp.async` copies (with zero-filling predicates), and
 //! atomics whose results do not depend on the order the threads run in (sums of integers or
 //! of small integral floats, minimum, maximum and bit operations, exchanges and
-//! compare-and-swaps on a thread's own element).
+//! compare-and-swaps on a thread's own element). For sm_90 also BFloat16 atomic adds, the
+//! exchange with a named
+//! barrier, and mbarriers: initialised, arrived at (with arrival counts and transaction
+//! counts) and waited on with `test_wait` and `try_wait`, in phases the kernel completes or
+//! leaves incomplete.
 
 use cute::ir::*;
 
@@ -35,7 +39,7 @@ impl Gen<'_> {
     }
 
     /// Read back `k` values per thread of `smem` from another thread's row, in vector loads.
-    fn read_row(&mut self, smem: BufferId, k: usize, what: &str) {
+    pub(super) fn read_row(&mut self, smem: BufferId, k: usize, what: &str) {
         let ty = self.p.ty_of_buffer(smem);
         let (src, text) = self.other_thread();
         let ck = self.p.i32c(k as i32);
@@ -61,6 +65,15 @@ impl Gen<'_> {
     /// Each thread stores four values in its row of shared memory, the block synchronises,
     /// and each thread reads another's row.
     pub fn smem_exchange(&mut self) {
+        self.exchange(false)
+    }
+
+    /// [`Self::smem_exchange`] with `bar.sync id{, threads}` for a random `id` from 1 to 15.
+    pub fn named_barrier_exchange(&mut self) {
+        self.exchange(true)
+    }
+
+    fn exchange(&mut self, named: bool) {
         let types: Vec<DType> = INTS.iter().chain(&FLOATS).copied().collect();
         let ty = self.rng.pick(&types);
         let block = self.p.block_threads();
@@ -76,9 +89,21 @@ impl Gen<'_> {
             self.p.store_at(smem, index, vals[at..at + w].to_vec());
         }
         let names: Vec<String> = vals.iter().map(|&x| v(x)).collect();
-        self.p.line(format!("{}[row t] = {} (st.shared.v{w}); bar.sync", self.p.buffer_name(smem), names.join(", ")));
-        self.p.push(Op::Barrier);
-        self.read_row(smem, k, "Shared exchange");
+        let bar = if named {
+            let n = self.rng.range(1, 15) as i32;
+            let id = self.p.i32c(n);
+            let threads = self.rng.chance(50).then(|| self.p.i32c(block as i32));
+            self.p.push(Op::NamedBarrier { kind: BarrierKind::Sync, id, threads });
+            match threads {
+                Some(_) => format!("bar.sync {n}, {block}"),
+                None => format!("bar.sync {n}"),
+            }
+        } else {
+            self.p.push(Op::Barrier);
+            "bar.sync".to_string()
+        };
+        self.p.line(format!("{}[row t] = {} (st.shared.v{w}); {bar}", self.p.buffer_name(smem), names.join(", ")));
+        self.read_row(smem, k, if named { "Named barrier exchange" } else { "Shared exchange" });
     }
 
     /// `cp.async` of each thread's row of an input into shared memory, some chunks zero-filled
@@ -127,6 +152,121 @@ impl Gen<'_> {
         self.read_row(smem, k, "CpAsync");
     }
 
+    /// An mbarrier in shared memory: thread 0 initialises it, the block synchronises, every
+    /// thread arrives (with an arrival count of 1 or 2, thread 0 perhaps with `.expect_tx`
+    /// and a `complete_tx`), the block synchronises again, and every thread asks whether
+    /// the phases of parity 0 and 1 are over. Whether phase 0 completes is chosen here (the
+    /// expected count one more than the arrivals, or transaction bytes left pending), so
+    /// every answer is known: `try_wait` is used only where the answer is true, as on an
+    /// incomplete phase it would wait.
+    pub fn mbarrier(&mut self) {
+        let block = self.p.block_threads();
+        let smem = self.p.shared(DType::U64, 1, 8);
+        let zero = self.p.i32c(0);
+        let is0 = self.p.raw_cmp(CmpPred::Eq, self.p.tid, zero);
+        let counts = self.rng.chance(50);
+        let arrivals = if counts { block + block / 2 } else { block };
+        let tx = self.rng.chance(40).then(|| 16 * self.rng.range(1, 64) as i32);
+        let completes_tx = tx.is_some() && self.rng.chance(50);
+        let short = self.rng.chance(30);
+        let expected = arrivals + short as usize;
+        let completes = !short && (tx.is_none() || completes_tx);
+        // Thread 0 initialises.
+        let c = self.p.i32c(expected as i32);
+        self.p.open();
+        self.p.push(Op::MbarrierInit { buffer: smem, index: zero, count: c });
+        let fence = self.rng.chance(50);
+        if fence {
+            self.p.push(Op::FenceMbarrierInit);
+        }
+        let then_region = self.p.close(vec![]);
+        self.p.open();
+        let else_region = self.p.close(vec![]);
+        self.p.push(Op::If { cond: is0, then_region, else_region, results: vec![] });
+        self.p.push(Op::Barrier);
+        let f = if fence { "; fence.mbarrier_init" } else { "" };
+        self.p.line(format!("if t == 0 {{ mbarrier.init mbar, {expected}{f} }}; bar.sync"));
+        // Every thread arrives.
+        let count = counts.then(|| {
+            let one = self.p.i32c(1);
+            let bit = self.p.raw_binary(BinaryOp::And, self.p.tid, one);
+            self.p.raw_binary(BinaryOp::Add, bit, one)
+        });
+        let arrive = |count| Op::MbarrierArrive {
+            buffer: smem,
+            index: zero,
+            count,
+            expect_tx: None,
+            peer: None,
+            relaxed: false,
+            scope: MemScopeKind::Cta,
+        };
+        let what = if counts { "mbarrier.arrive mbar, 1 + (t & 1)" } else { "mbarrier.arrive mbar" };
+        match tx {
+            None => {
+                self.p.push(arrive(count));
+                self.p.line(format!("{what}; bar.sync"));
+            }
+            Some(bytes) => {
+                let b = self.p.i32c(bytes);
+                self.p.open();
+                self.p.push(Op::MbarrierArrive {
+                    buffer: smem,
+                    index: zero,
+                    count: None,
+                    expect_tx: Some(b),
+                    peer: None,
+                    relaxed: false,
+                    scope: MemScopeKind::Cta,
+                });
+                if completes_tx {
+                    self.p.push(Op::MbarrierExt {
+                        kind: MbarrierExtKind::CompleteTx,
+                        result: None,
+                        buffer: smem,
+                        index: zero,
+                        value: Some(b),
+                    });
+                }
+                let then_region = self.p.close(vec![]);
+                self.p.open();
+                self.p.push(arrive(count));
+                let else_region = self.p.close(vec![]);
+                self.p.push(Op::If { cond: is0, then_region, else_region, results: vec![] });
+                let done = if completes_tx { format!("; mbarrier.complete_tx mbar, {bytes}") } else { String::new() };
+                self.p.line(format!(
+                    "if t == 0 {{ mbarrier.arrive.expect_tx mbar, {bytes}{done} }} else {{ {what} }}; bar.sync"
+                ));
+            }
+        }
+        self.p.push(Op::Barrier);
+        // Every thread asks about parity 0, then parity 1 (the simulator refuses a wait on
+        // parity 1 by a thread that has not seen phase 0 complete: on hardware it could be
+        // asking about the phase before phase 0).
+        for parity in [0, 1] {
+            let over = (parity == 0) == completes;
+            let kind = if over && self.rng.chance(50) { MbarrierWaitKind::Try } else { MbarrierWaitKind::Test };
+            let time_limit = (kind == MbarrierWaitKind::Try && self.rng.chance(30))
+                .then(|| self.p.i32c(self.rng.range(1, 1000) as i32));
+            let pc = self.p.i32c(parity);
+            let r = self.p.value(DType::Bool);
+            self.p.push(Op::MbarrierWait {
+                result: r,
+                buffer: smem,
+                index: zero,
+                parity: pc,
+                kind,
+                state: false,
+                time_limit,
+            });
+            let name = if kind == MbarrierWaitKind::Try { "try_wait" } else { "test_wait" };
+            let label = format!("{} bool = mbarrier.{name}.parity mbar, {parity} (expected {over})", v(r));
+            let class =
+                format!("Mbarrier {name} parity {parity}{}", if completes { "" } else { ", phase 0 incomplete" });
+            self.emit(r, label, class, vec![], Tol::Exact);
+        }
+    }
+
     /// A value for an atomic of type `aty`: for the float sums small integers, so that every
     /// order of the additions gives the same result.
     fn atomic_operand(&mut self, aty: AtomicType, ty: DType) -> ValueId {
@@ -134,7 +274,11 @@ impl Gen<'_> {
             return self.pick(ty);
         }
         let x = self.pick(DType::I32);
-        let mask = self.p.i32c(if ty == DType::F16 { 3 } else { 15 });
+        let mask = self.p.i32c(match ty {
+            DType::F16 => 3,
+            DType::BF16 => 1,
+            _ => 15,
+        });
         let small = self.p.raw_binary(BinaryOp::And, x, mask);
         let r = self.p.raw_cast(small, ty);
         self.p.line(format!("{} {} = ({} & {}) as {}", v(r), ty.name(), v(x), v(mask), ty.name()));
@@ -154,7 +298,10 @@ impl Gen<'_> {
             (F32, DType::F32, &[Add]),
             (F64, DType::F64, &[Add]),
             (F16, DType::F16, &[Add]),
+            // sm_90: atom.add.noftz.bf16.
+            (Bf16, DType::BF16, &[Add]),
         ];
+        let choices = if self.sm90 { choices } else { &choices[..choices.len() - 1] };
         let (aty, ty, kinds) = self.rng.pick(choices);
         let kind = self.rng.pick(kinds);
         let shared = self.rng.chance(40);
@@ -166,6 +313,9 @@ impl Gen<'_> {
                     match ty {
                         DType::F32 => (k as f32).to_bits() as u128,
                         DType::F64 => k.to_bits() as u128,
+                        // BFloat16 holds the integers to 256 exactly: the counters start at
+                        // zero and the threads (at most 256) add 0 or 1.
+                        DType::BF16 => 0,
                         _ => cute::F16::from_f32(k as f32).0 as u128,
                     }
                 } else {
