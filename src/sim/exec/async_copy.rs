@@ -190,7 +190,7 @@ impl<'a> Machine<'a> {
         }
         self.ops[id].reads.clear();
         let reduce = self.ops[id].global_reduce;
-        for (dst, byte, data) in std::mem::take(&mut self.ops[id].global_writes) {
+        for (i, (dst, byte, data)) in std::mem::take(&mut self.ops[id].global_writes).into_iter().enumerate() {
             let mem =
                 &mut self.globals[dst.0 as usize].as_mut().expect("global buffers are bound")[byte..byte + data.len()];
             match reduce {
@@ -203,6 +203,7 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
+            self.sym_land_global(id, i, dst, byte, data.len());
         }
         self.pending_global -= 1;
         self.ops[id].done = Some(0);
@@ -631,6 +632,7 @@ impl<'a> Machine<'a> {
             trigger: Trigger::CompleteTx(key),
             done: None,
         });
+        self.sym_attach(id);
         self.mbarriers.get_mut(&key).expect("checked by check_copy_mbarrier").copies.push(id);
         if self.opts.async_completion == super::AsyncCompletion::Early {
             self.complete_bulk_copy(id, key);
@@ -775,6 +777,7 @@ impl<'a> Machine<'a> {
                 }
             }
         }
+        self.sym_stage_tma_load(&d, &elements, (abs, base, box_bytes));
         for &block in &targets {
             let key = (signalled(block), mbar.0, mbyte);
             // The same box issued twice (by two warps' elected lanes, say) before the first lands.
@@ -1064,6 +1067,7 @@ impl<'a> Machine<'a> {
             trigger: Trigger::BulkGroup,
             done: None,
         });
+        self.sym_attach_tma_store(id, &d, &elements, (abs, base, box_bytes), (src, block), reduce.is_some(), t);
         self.any_async_reads = true;
         self.pending_global += 1;
         self.bulk_uncommitted[t].push(id);
@@ -1173,10 +1177,11 @@ impl<'a> Machine<'a> {
     /// its thread's list of copies in flight), write its register results.
     pub(super) fn complete(&mut self, id: usize, writer: usize, time: u32) {
         let writes = std::mem::take(&mut self.ops[id].writes);
-        for w in &writes {
+        for (i, w) in writes.iter().enumerate() {
             let range = w.dst_byte..w.dst_byte + w.data.len();
             self.shared[self.home[w.dst.0 as usize]][w.block].data[range.clone()].copy_from_slice(&w.data);
-            self.smem_land(w.dst, w.block, range, writer, time);
+            self.smem_land(w.dst, w.block, range.clone(), writer, time);
+            self.sym_land(id, i, w.dst, w.block, range);
         }
         self.ops[id].writes = writes;
         for (v, t, bits) in std::mem::take(&mut self.ops[id].results) {

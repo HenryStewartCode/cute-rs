@@ -18,6 +18,9 @@ pub struct SimModule<'k> {
     globals: Vec<Vec<u8>>,
     /// The multicast parameters' replicas.
     pub(super) multicast: Vec<exec::McGroup>,
+    /// The shadow store of a symbolic run ([`Kernel::prove`]), carried across the runs of
+    /// a launch.
+    pub(super) sym: Option<Box<exec::sym::SymState>>,
 }
 
 impl Kernel {
@@ -32,7 +35,7 @@ impl Kernel {
                 g.init.clone().unwrap_or_else(|| vec![0; d.len.unwrap_or(0) * d.elem.bytes()])
             })
             .collect();
-        SimModule { kernel: self, globals, multicast: Vec::new() }
+        SimModule { kernel: self, globals, multicast: Vec::new(), sym: None }
     }
 }
 
@@ -224,6 +227,7 @@ impl SimModule<'_> {
             let run_cfg = LaunchConfig { cluster: shape, ..cfg };
             let mut machine = exec::Machine::new(ir, opts, run_cfg, globals, scalars.clone());
             machine.set_multicast(std::mem::take(&mut multicast));
+            machine.set_sym(self.sym.take());
             machine.check_param_alignment().map_err(SimError::plain)?;
             machine.bind_tensor_maps(&sig).map_err(SimError::plain)?;
             if let Some(f) = filter {
@@ -248,6 +252,7 @@ impl SimModule<'_> {
                 }
             }
             multicast = machine.take_multicast();
+            self.sym = machine.take_sym();
             let (out, r) = machine.finish();
             globals = out;
             match &mut report {
@@ -314,7 +319,7 @@ impl<'m> SimKernelModule<'m> {
     fn view(&self, kernel: &'m Kernel) -> SimModule<'m> {
         let ir = kernel.ir();
         let globals = ir.globals.iter().map(|g| self.globals[&ir.buffer(g.buffer).name].clone()).collect();
-        SimModule { kernel, globals, multicast: Vec::new() }
+        SimModule { kernel, globals, multicast: Vec::new(), sym: None }
     }
 
     /// Keep what a kernel's module holds now.

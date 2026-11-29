@@ -51,6 +51,33 @@ simulator completes each copy as late as the kernel allows, which finds the read
 and `simulate_all_orders` tries other thread schedules as well. None of it needs a GPU or a
 CUDA installation.
 
+## A statement for every input
+
+The simulator can also follow how each output is computed from the inputs, and then one run
+speaks for every input at that size. [`examples/prove_gemm.rs`](examples/prove_gemm.rs)
+shows that a small GEMM writes each element of `c` once and sums exactly the right products,
+and catches a version that stops one k-block early:
+
+```text
+$ cargo run --example prove_gemm
+The GEMM:
+  no branch, loop bound, address, mask or barrier depends on the input data
+  `c` (256 Float32): 256 written once
+each element of `c` is written exactly once
+every element of `c` (256) is, read as a real number, the sum of exactly the products specified (8192 in all), each once, and nothing else; summation order and rounding are not part of this statement
+
+The same GEMM stopping one k-block early:
+refuted: `c`[0]: expected the sum of 32 products, but 8 of them are missing: a[24]*b[384], a[25]*b[400], a[26]*b[416], a[27]*b[432] and 4 more
+  last written by `store` at examples/prove_gemm.rs:46:11, block (0,0,0) thread (0,0,0)
+```
+
+(The output is shortened here.) This is a symbolic run of one path, at fixed sizes, under
+the simulator's model of each instruction. It says which products are summed, not how the
+sum rounds, and nothing about the compiler or the GPU that run the kernel afterwards. A
+kernel whose branches or addresses depend on its data is reported as outside the method, not
+proved. [docs/verification.md](docs/verification.md) lists exactly what is and is not
+established.
+
 ## What it is
 
 You write GPU kernels as ordinary Rust, using the same building blocks as NVIDIA's
@@ -105,6 +132,7 @@ You need:
 ```bash
 cargo test                                        # the simulator, MLIR and PTX tests
 cargo run --example missing_wait                  # the simulator finding a missing wait
+cargo run --example prove_gemm                    # a GEMM shown right for every input
 cargo run --example elementwise_add               # an example, on the simulator
 cargo run --example run_on_gpu --features cuda    # the same pipeline on a real GPU
 ```
@@ -256,6 +284,7 @@ the way C++ CuTe works them out at compile time. From that one representation:
 | | |
 |---|---|
 | [How it works](docs/how-it-works.md) | Kernel arguments, the builder, the simulator and the code generator |
+| [Symbolic runs](docs/verification.md) | What `Kernel::prove` establishes for every input at a fixed size, and what it does not |
 | [CuTe DSL to cute-rs](docs/cutedsl-mapping.md) | CuTe DSL's features and their cute-rs counterparts: start here if you know CuTe DSL |
 | [Examples](docs/examples.md) | What each example shows |
 | [Compile options](docs/compile-options.md) | Optimization levels, line information, option strings and environment variables |

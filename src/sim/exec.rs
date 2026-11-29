@@ -87,6 +87,8 @@ mod memory;
 mod inst;
 // Asynchronous copies.
 mod async_copy;
+// The shadow store of a symbolic run.
+pub(super) mod sym;
 pub(in crate::sim) use distributed::McGroup;
 pub use distributed::ld_reduce_word;
 
@@ -1069,6 +1071,8 @@ pub(super) struct Machine<'a> {
     tmaps: tensormap::State,
     /// The multicast buffers' replicas.
     multicast: Vec<distributed::McGroup>,
+    /// The shadow store of a symbolic run ([`crate::sim::symbolic`]); `None` otherwise.
+    sym: Option<Box<sym::SymState>>,
 }
 
 fn f32b(x: f32) -> u64 {
@@ -1689,6 +1693,7 @@ impl<'a> Machine<'a> {
             tmem: tmem::State::default(),
             tmaps: tensormap::State::new(ir),
             multicast: Vec::new(),
+            sym: None,
         }
     }
 

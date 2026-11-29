@@ -114,6 +114,7 @@ impl<'a> Machine<'a> {
         self.cluster_arrival = vec![None; nthreads];
         self.warps = Vec::with_capacity(count * w);
         self.cluster_barriers = (0..resident).map(|_| ClusterBarrier::default()).collect();
+        self.sym_allocate();
     }
 
     /// Start the cluster of `blocks` in resident slot `c`: fresh shared
@@ -161,6 +162,7 @@ impl<'a> Machine<'a> {
         self.unaligned.retain(|key, _| !block_range.contains(&key.0));
         self.setmaxnreg.retain(|block, _| !block_range.contains(block));
         self.tmem.start_cluster(block_range.clone());
+        self.sym_start_cluster(block_range.clone(), thread_range.clone(), others_done);
         self.wgmma.start_cluster(warp_range.clone(), thread_range.clone(), block_range.clone(), others_done);
         let dynamic = self.cfg.dynamic_smem_bytes as usize;
         for (b, decl) in self.ir.buffers.iter().enumerate() {
@@ -643,6 +645,9 @@ impl<'a> Machine<'a> {
             m.report.warp_instructions += group.len() as u64;
             m.clock += 1;
         };
+        if self.sym.is_some() {
+            self.sym_scheduler_op(inst, group);
+        }
         match &inst.op {
             Op::If { .. } | Op::For { .. } | Op::While { .. } | Op::Call { body: Some(_), .. } => {
                 count(self);
@@ -724,6 +729,7 @@ impl<'a> Machine<'a> {
         let lanes = self.warp_lanes(k).to_vec();
         let frame = match &inst.op {
             Op::If { cond, then_region, else_region, .. } => {
+                self.sym_check(inst, *cond, &lanes, "the condition of an if");
                 let (taken, not_taken): (Vec<usize>, Vec<usize>) =
                     lanes.iter().partition(|&&t| self.get(*cond, t) != 0);
                 if taken.is_empty() || not_taken.is_empty() {
@@ -758,6 +764,9 @@ impl<'a> Machine<'a> {
             // computes; `at_least_once` is a promise the program makes.
             Op::For { lower, upper, step, init, args, body, opts, .. } => {
                 let as_int = |m: &Self, v: ValueId, t: usize| m.get(v, t) as u32 as i32 as i64;
+                self.sym_check(inst, *lower, &lanes, "the lower bound of a loop");
+                self.sym_check(inst, *upper, &lanes, "the upper bound of a loop");
+                self.sym_check(inst, *step, &lanes, "the step of a loop");
                 let mut ivs = Box::new([0i64; 32]);
                 for &t in &lanes {
                     let s = self.get(*step, t) as u32 as i32;
@@ -779,6 +788,7 @@ impl<'a> Machine<'a> {
                         self.set128(*a, t, bits);
                         self.carry_pending(*x, *a, t);
                     }
+                    self.sym_moves(init, args, t);
                     ivs[self.lane_of(t)] = lo;
                 }
                 let running: Vec<usize> =
@@ -797,6 +807,7 @@ impl<'a> Machine<'a> {
                         self.set128(*a, t, bits);
                         self.carry_pending(*x, *a, t);
                     }
+                    self.sym_moves(init, cond_args, t);
                 }
                 self.check_iterations(1, &lanes)?;
                 Frame {
@@ -874,6 +885,7 @@ impl<'a> Machine<'a> {
                             self.set128(*r, t, bits);
                             self.carry_pending(*y, *r, t);
                         }
+                        self.sym_moves(&then_region.yields, results, t);
                     }
                     self.reset_carry(&frame.lanes);
                     None
@@ -895,6 +907,7 @@ impl<'a> Machine<'a> {
                                 self.set128(*r, t, bits);
                                 self.carry_pending(*y, *r, t);
                             }
+                            self.sym_moves(&region.yields, results, t);
                         }
                     }
                     self.reset_carry(then_lanes);
@@ -913,6 +926,7 @@ impl<'a> Machine<'a> {
                             self.set128(*r, t, bits);
                             self.carry_pending(*y, *r, t);
                         }
+                        self.sym_moves(&body.yields, results, t);
                     }
                     self.reset_carry(&frame.lanes);
                     None
@@ -931,6 +945,7 @@ impl<'a> Machine<'a> {
                         for (a, y) in args.iter().zip(&body.yields) {
                             self.carry_pending(*y, *a, t);
                         }
+                        self.sym_moves(&body.yields, args, t);
                         ivs[self.lane_of(t)] += as_int(self, *step, t);
                     }
                     running.retain(|&t| ivs[self.lane_of(t)] < as_int(self, *upper, t));
@@ -941,6 +956,7 @@ impl<'a> Machine<'a> {
                                 self.set128(*r, t, bits);
                                 self.carry_pending(*a, *r, t);
                             }
+                            self.sym_moves(args, results, t);
                         }
                         self.reset_carry(all);
                         None
@@ -959,6 +975,7 @@ impl<'a> Machine<'a> {
                     };
                     self.loc = Some(inst.loc);
                     let c = cond.yields[0];
+                    self.sym_check(inst, c, &frame.lanes, "the condition of a while loop");
                     let (go, stop): (Vec<usize>, Vec<usize>) = frame.lanes.iter().partition(|&&t| self.get(c, t) != 0);
                     for &t in &stop {
                         for (r, a) in results.iter().zip(cond_args) {
@@ -966,6 +983,7 @@ impl<'a> Machine<'a> {
                             self.set128(*r, t, bits);
                             self.carry_pending(*a, *r, t);
                         }
+                        self.sym_moves(cond_args, results, t);
                     }
                     for &t in &go {
                         for (b, a) in body_args.iter().zip(cond_args) {
@@ -973,6 +991,7 @@ impl<'a> Machine<'a> {
                             self.set128(*b, t, bits);
                             self.carry_pending(*a, *b, t);
                         }
+                        self.sym_moves(cond_args, body_args, t);
                     }
                     if go.is_empty() {
                         self.reset_carry(all);
@@ -1000,6 +1019,7 @@ impl<'a> Machine<'a> {
                         for (a, y) in cond_args.iter().zip(&body.yields) {
                             self.carry_pending(*y, *a, t);
                         }
+                        self.sym_moves(&body.yields, cond_args, t);
                     }
                     let iterations = *iterations + 1;
                     self.check_iterations(iterations, &frame.lanes)?;

@@ -59,27 +59,32 @@ impl<'a> Machine<'a> {
         // values they use later (an operand defined before the `if`): they
         // are put back afterwards.
         let mut saved: Vec<(ValueId, usize, u64)> = Vec::new();
+        let mut sym_saved = Vec::new();
         for (at, ts) in &moved {
             for (mine, theirs) in inst.op.operands().into_iter().zip(at.op.operands()) {
                 for &t in ts {
                     saved.push((mine, t, self.get(mine, t)));
+                    sym_saved.push(self.sym_val(mine, t));
                 }
                 for &t in ts {
                     let bits = self.get(theirs, t);
                     self.set(mine, t, bits);
+                    self.sym_moves(&[theirs], &[mine], t);
                 }
             }
         }
         all.sort_unstable();
         self.inst(inst, &all)?;
-        for &(v, t, bits) in saved.iter().rev() {
+        for (&(v, t, bits), &term) in saved.iter().zip(&sym_saved).rev() {
             self.set(v, t, bits);
+            self.sym_set_val(v, t, term);
         }
         for (at, ts) in &moved {
             if let (Some(mine), Some(theirs)) = (collective_result(inst), collective_result(at)) {
                 for &t in ts {
                     let bits = self.get(mine, t);
                     self.set(theirs, t, bits);
+                    self.sym_moves(&[mine], &[theirs], t);
                 }
             }
         }

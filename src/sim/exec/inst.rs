@@ -6,6 +6,14 @@ use super::*;
 
 impl<'a> Machine<'a> {
     pub(super) fn inst(&mut self, inst: &'a Inst, active: &[usize]) -> R {
+        if self.sym.is_some() {
+            return self.sym_inst(inst, active);
+        }
+        self.inst_plain(inst, active)
+    }
+
+    /// [`Self::inst`] without a symbolic run's hooks.
+    pub(super) fn inst_plain(&mut self, inst: &'a Inst, active: &[usize]) -> R {
         if self.undefined.is_empty() || active.is_empty() {
             return self.inst_exec(inst, active);
         }
@@ -422,6 +430,7 @@ impl<'a> Machine<'a> {
                         trigger: Trigger::CpAsync { tracked: false },
                         done: None,
                     });
+                    self.sym_attach_cp_async(id, *src, si, bytes, fill);
                     self.uncommitted[t].push(id);
                     self.in_flight[t].push(id);
                     if self.opts.async_completion == super::AsyncCompletion::Early {
@@ -1181,6 +1190,7 @@ impl<'a> Machine<'a> {
                     }
                     let data = self.globals[src.0 as usize].as_ref().expect("global buffers are bound")[si..si + count]
                         .to_vec();
+                    self.sym_stage_global(*src, si, count);
                     for &block in &targets {
                         let key = (block, mbarrier.0, byte);
                         self.issue_to_mbarrier(*dst, block, vec![(di, data.clone())], Vec::new(), key, t, what, true)?;
@@ -1239,6 +1249,7 @@ impl<'a> Machine<'a> {
                     let data = self.shared[self.home[src.0 as usize]][own].data[si..si + count].to_vec();
                     self.note_bulk_source_read(t, *src, own, si..si + count);
                     let reads = vec![AsyncRead { buffer: *src, block: own, bytes: si..si + count }];
+                    self.sym_stage_shared(*src, own, si, count);
                     self.issue_to_mbarrier(*dst, block, vec![(di, data)], reads, key, t, what, true)?;
                 }
             }
@@ -1257,6 +1268,7 @@ impl<'a> Machine<'a> {
                     self.check_bulk_mbarrier(key, t, what)?;
                     let data: Vec<u8> = values.iter().flat_map(|&v| (self.get(v, t) as u32).to_le_bytes()).collect();
                     // A generic-proxy store: no proxy fence is involved.
+                    self.sym_stage_values(values, t);
                     self.issue_to_mbarrier(*buffer, block, vec![(di, data)], Vec::new(), key, t, what, false)?;
                 }
             }
@@ -1358,6 +1370,7 @@ impl<'a> Machine<'a> {
                         trigger: Trigger::BulkGroup,
                         done: None,
                     });
+                    self.sym_attach_bulk_store(id, (*src, block, si, count), byte_mask.is_none(), t);
                     self.any_async_reads = true;
                     self.pending_global += 1;
                     self.bulk_uncommitted[t].push(id);

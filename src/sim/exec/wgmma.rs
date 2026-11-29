@@ -91,7 +91,7 @@ pub(super) struct State<'a> {
     groups: Vec<VecDeque<Vec<usize>>>,
     /// The results of MMAs in flight, by (value, thread): what the next MMA
     /// of a chain reads as its C.
-    bits: HashMap<(ValueId, usize), u64>,
+    pub(super) bits: HashMap<(ValueId, usize), u64>,
     /// The MMAs being issued, by (block, warpgroup).
     pending: HashMap<(usize, usize), Rendezvous<'a>>,
 }
@@ -468,6 +468,7 @@ impl<'a> Machine<'a> {
         };
         let (b, more) =
             self.wgmma_operand(self.get(*desc_b, first), kind.n as usize, kind.trans_b, kind.b, block, &warps, "B")?;
+        let sym_operands = self.sym.is_some().then(|| (ranges.clone(), more.clone()));
         ranges.extend(more);
         let ranges = merge_ranges(ranges);
         for &(buffer, ref bytes) in &ranges {
@@ -542,6 +543,9 @@ impl<'a> Machine<'a> {
             });
             self.any_async_reads = true;
             self.wgmma.uncommitted[k].push(id);
+        }
+        if sym_operands.is_some() {
+            self.sym_wgmma(inst, block, wg, scale, sym_operands);
         }
         self.report.mma_instructions += 1;
         Ok(())
@@ -697,6 +701,7 @@ impl<'a> Machine<'a> {
                 self.set(r, t, bits);
                 self.carry_pending(i, r, t);
             }
+            self.sym_moves(inputs, results, t);
         }
     }
 

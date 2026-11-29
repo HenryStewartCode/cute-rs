@@ -91,6 +91,11 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `Kernel::prove` (`cute::sim::symbolic`): a symbolic run of the simulator that tracks how each
+  value is computed from the inputs. For a fixed launch it establishes that no decision depends
+  on the data, counts the writes to every output element, and compares each element's term with
+  a specification (exactly, or as a sum of products). `examples/prove_gemm.rs`,
+  `docs/verification.md`.
 - `tests/random_kernels.rs` generates sm_90's instructions with `CUTE_RS_RANDOM_ARCH=sm_90`
   (BFloat16 arithmetic, `stmatrix`, `mbarrier` operations and waits, named barriers), and was
   run on an H100: no further simulator fault; `docs/testing.md`.

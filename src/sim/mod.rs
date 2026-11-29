@@ -45,6 +45,7 @@ mod module;
 pub use module::{SimKernelModule, SimModule};
 mod printf;
 mod stream;
+pub mod symbolic;
 // Multicast replicas.
 mod multicast;
 /// One 32-bit word of a simulated `multimem.ld_reduce` over the replicas' words, in replica order.

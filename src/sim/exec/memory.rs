@@ -200,6 +200,15 @@ impl<'a> Machine<'a> {
 
     /// A read by thread `t`, strong (ordered, volatile or MMIO) or weak.
     pub(super) fn read_as(&mut self, b: BufferId, byte: usize, size: usize, t: usize, strong: bool) -> R<u64> {
+        if self.sym.is_some() {
+            let bits = self.read_plain(b, byte, size, t, strong)?;
+            self.sym_note_read(b, byte, size, t, bits);
+            return Ok(bits);
+        }
+        self.read_plain(b, byte, size, t, strong)
+    }
+
+    fn read_plain(&mut self, b: BufferId, byte: usize, size: usize, t: usize, strong: bool) -> R<u64> {
         match self.ir.buffer(b).space {
             MemSpace::Global | MemSpace::Constant => {
                 if self.pending_global > 0 {
@@ -221,6 +230,9 @@ impl<'a> Machine<'a> {
     pub(super) fn write_as(&mut self, b: BufferId, byte: usize, size: usize, t: usize, bits: u64, strong: bool) -> R {
         if let Some(what) = self.read_only(b) {
             return Err(self.err(format!("a store to `{}`, {what}", self.ir.buffer(b).name), Some(t)));
+        }
+        if self.sym.is_some() {
+            self.sym_note_write(b, byte, size, t);
         }
         match self.ir.buffer(b).space {
             MemSpace::Global | MemSpace::Constant => {
