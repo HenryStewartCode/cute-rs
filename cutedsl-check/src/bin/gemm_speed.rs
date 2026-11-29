@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device time of the `tensorop_gemm` and `ampere_sgemm` ports on large problems, for the
-//! comparison with NVIDIA's kernels and `torch.matmul` that `reference/time_gemms.py` times.
+//! Device time of the `tensorop_gemm`, `ampere_sgemm`, `hopper_gemm`, `hopper_persistent_gemm`
+//! and `hopper_fmha` ports on large problems, for the comparison with NVIDIA's kernels,
+//! `torch.matmul` and PyTorch's attention that `reference/time_gemms.py` times.
 //!
 //! ```text
 //! gemm_speed [--warmup N] [--reps N] [--dump DIR] [--ptxas] CASE...
@@ -9,21 +10,38 @@
 //!
 //! A case is `tensorop.TYPE.MxNxK` (TYPE `f16`, `bf16`, `e4m3` or `e5m2`; Float32 C; options may
 //! follow the type, as `f16+raster+regpipe+permn+s4`: `GemmConfig::raster`, `reg_pipeline`,
-//! `permute_n` on, `noraster`, `noregpipe`, `nopermn` off, `sN` the number of stages) or
-//! `sgemm.MAJORS.MxNxK` (MAJORS the A, B and C major modes, as `mkn`). Each kernel is compiled
-//! once, its inputs (uniform in [-1, 1), rounded to the input type) uploaded once, and then
-//! launched `--warmup` times and `--reps` times more, every launch between its own pair of CUDA
-//! events on one stream, all queued before the host waits, so the times are the kernels'
-//! alone. The median and the minimum are printed, with TFLOP/s at the median, the registers per
-//! thread and a check of 256 elements of C against a float64 reference. `--dump DIR` keeps the
-//! PTX (and with `--ptxas` the cubin and SASS) in DIR; `--ptxas` loads the cubin of the CUDA
-//! toolkit's `ptxas` instead of leaving the PTX to the driver's JIT. Needs the `cuda` feature.
+//! `permute_n` on, `noraster`, `noregpipe`, `nopermn` off, `sN` the number of stages),
+//! `sgemm.MAJORS.MxNxK` (MAJORS the A, B and C major modes, as `mkn`),
+//! `hopper.TYPE.MxNxK` or `hpersist.TYPE.MxNxK` (TYPE `f16` or `bf16` for A, B and C, K-major A
+//! and B, N-major C, a Float32 accumulator; options `tMxN` the CTA tile, default 128x256, `cMxN`
+//! the cluster, default 2x1, `clusterrel` to release peer CTAs' stages at cluster scope, and for
+//! the persistent kernel `swS` the scheduler's swizzle and `rn` rastering along N; its grid has
+//! the device's `max_active_clusters`), or `fmha.TYPE.BxHxSxD` (Float16 or BFloat16, H heads of
+//! queries and of keys; options `causal`, `nN` the K/V tile, default 128, `static` for one CTA
+//! per tile, `nowaitlimit` for waits without a suspend-time hint). Each kernel is compiled once,
+//! its inputs (uniform in [-1, 1) rounded to the input type; the FMHA's are its example's)
+//! uploaded once, and then launched `--warmup` times and `--reps` times more, every launch
+//! between its own pair of CUDA events on one stream, all queued before the host waits, so the
+//! times are the kernels' alone. The median and the minimum are printed, with TFLOP/s at the
+//! median, the registers per thread and a check: 256 elements of C against a float64 reference,
+//! or for the FMHA 64 rows of O against an f64 attention. `--dump DIR` keeps the PTX (and with
+//! `--ptxas` the cubin and SASS) in DIR; `--ptxas` loads the cubin of the CUDA toolkit's
+//! `ptxas` instead of leaving the PTX to the driver's JIT. Needs the `cuda` feature.
 
-#![allow(dead_code, unexpected_cfgs, clippy::duplicate_mod)]
+#![allow(dead_code, unexpected_cfgs, clippy::duplicate_mod, clippy::too_many_arguments)]
 
 #[cfg(feature = "cuda")]
 #[path = "../../../examples/ampere_sgemm.rs"]
 mod ampere_sgemm;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/hopper_fmha.rs"]
+mod hopper_fmha;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/hopper_gemm.rs"]
+mod hopper_gemm;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/hopper_persistent_gemm.rs"]
+mod hopper_persistent_gemm;
 #[cfg(feature = "cuda")]
 #[path = "../../../examples/tensorop_gemm.rs"]
 mod tensorop_gemm;
@@ -46,7 +64,7 @@ fn main() {
 
 #[cfg(feature = "cuda")]
 mod speed {
-    use super::{ampere_sgemm, tensorop_gemm};
+    use super::{ampere_sgemm, hopper_fmha, hopper_gemm, hopper_persistent_gemm, tensorop_gemm};
     use cute::cuda::{CudaContext, DeviceArg, EventFlags};
     use cute::prelude::*;
 
@@ -78,13 +96,9 @@ mod speed {
         Ok(a)
     }
 
-    fn size(s: &str) -> Result<(usize, usize, usize), String> {
-        let v: Vec<usize> =
-            s.split('x').map(|x| x.parse().map_err(|e| format!("{s}: {e}"))).collect::<Result<_, _>>()?;
-        match v[..] {
-            [m, n, k] => Ok((m, n, k)),
-            _ => Err(format!("{s}: not MxNxK")),
-        }
+    /// `AxBx...` as numbers.
+    fn dims(s: &str) -> Result<Vec<usize>, String> {
+        s.split('x').map(|x| x.parse().map_err(|e| format!("{s}: {e}"))).collect()
     }
 
     /// Values uniform in [-1, 1) from `seed`.
@@ -98,32 +112,76 @@ mod speed {
             .collect()
     }
 
-    /// C as a row-major `M x N` matrix, from its argument.
-    type RowMajor = Box<dyn Fn(&KernelArg) -> Vec<f32>>;
+    /// The largest error of sampled elements of the output, from its argument.
+    type Check = Box<dyn Fn(&KernelArg) -> f64>;
 
-    /// One problem ready to launch: the kernel, its launch, its packed arguments, and how to
-    /// read C and A and B (row-major, as f32) for the check.
+    /// One problem ready to launch: the kernel, its launch, its packed arguments, which
+    /// argument is checked and how, and the flops of one launch.
     struct Problem {
         kernel: Kernel,
         launch: LaunchConfig,
         args: Vec<KernelArg>,
-        a: Vec<f32>,
-        b: Vec<f32>,
-        mnk: (usize, usize, usize),
-        c_row_major: RowMajor,
+        out: usize,
+        check: Check,
+        tol: f64,
+        flops: f64,
     }
+
+    /// `TYPE+option+...`: the type and the options.
+    fn options(variant: &str) -> (&str, Vec<&str>) {
+        let mut it = variant.split('+');
+        (it.next().unwrap_or_default(), it.collect())
+    }
+
+    /// `tMxN` or `cMxN` (tile or cluster) as a pair.
+    fn pair(opt: &str) -> Result<(usize, usize), String> {
+        let v = dims(&opt[1..])?;
+        match v[..] {
+            [a, b] => Ok((a, b)),
+            _ => Err(format!("{opt}: not {}MxN", &opt[..1])),
+        }
+    }
+
+    /// The largest error of 256 elements of C (read row-major from its argument by `c_row_major`)
+    /// against float64 over the row-major `M x K` A and `N x K` B, relative to `sum |a| |b|`.
+    fn gemm_check(a: Vec<f32>, b: Vec<f32>, (m, n, k): (usize, usize, usize), c_row_major: RowMajor) -> Check {
+        Box::new(move |arg| {
+            let c = c_row_major(arg);
+            let mut worst = 0.0f64;
+            let mut state = 99u64;
+            for _ in 0..256 {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let (i, j) = ((state >> 33) as usize % m, (state >> 13) as usize % n);
+                let (mut s, mut abs) = (0.0f64, 0.0f64);
+                for l in 0..k {
+                    let x = a[i * k + l] as f64 * b[j * k + l] as f64;
+                    s += x;
+                    abs += x.abs();
+                }
+                worst = worst.max((c[i * n + j] as f64 - s).abs() / abs.max(1e-30));
+            }
+            worst
+        })
+    }
+
+    /// C as a row-major `M x N` matrix, from its argument.
+    type RowMajor = Box<dyn Fn(&KernelArg) -> Vec<f32>>;
 
     fn problem(case: &str) -> Result<Problem, String> {
         let parts: Vec<&str> = case.split('.').collect();
-        let [family, variant, dims] = parts[..] else { return Err(format!("{case}: not FAMILY.VARIANT.MxNxK")) };
-        let (m, n, k) = size(dims)?;
+        let [family, variant, shape] = parts[..] else { return Err(format!("{case}: not FAMILY.VARIANT.SIZE")) };
+        let d = dims(shape)?;
+        if family == "fmha" {
+            return fmha(case, variant, &d);
+        }
+        let [m, n, k] = d[..] else { return Err(format!("{case}: not MxNxK")) };
+        let gemm_flops = 2.0 * (m * n * k) as f64;
         match family {
             "tensorop" => {
                 use tensorop_gemm::GemmConfig;
                 // `TYPE+option+...`: `raster`, `regpipe` (GemmConfig's fields) and `sN`
                 // (N pipeline stages).
-                let mut opts = variant.split('+');
-                let ty = opts.next().unwrap_or_default();
+                let (ty, opts) = options(variant);
                 let mut cfg = match ty {
                     "f16" => GemmConfig::new(m, n, k),
                     "bf16" => GemmConfig { ab: DType::BF16, ..GemmConfig::new(m, n, k) },
@@ -152,10 +210,10 @@ mod speed {
                     kernel: tensorop_gemm::build(cfg),
                     launch: LaunchConfig::new([(m / cfg.bm) as u32, (n / cfg.bn) as u32, 1], [128, 1, 1]),
                     args: vec![a_arg, b_arg, KernelArg::f32(vec![0.0; m * n])],
-                    a,
-                    b,
-                    mnk: (m, n, k),
-                    c_row_major: Box::new(|c| c.to_f32()),
+                    out: 2,
+                    check: gemm_check(a, b, (m, n, k), Box::new(|c| c.to_f32())),
+                    tol: 1e-3,
+                    flops: gemm_flops,
                 })
             }
             "sgemm" => {
@@ -177,36 +235,161 @@ mod speed {
                     kernel: typed.into_kernel(),
                     launch: ampere_sgemm::launch(m, n),
                     args,
-                    a,
-                    b,
-                    mnk: (m, n, k),
-                    c_row_major: Box::new(move |c| {
-                        let data = c.to_f32();
-                        (0..m * n).map(|e| data[(e / n) * c_stride.0 + (e % n) * c_stride.1]).collect()
-                    }),
+                    out: 2,
+                    check: gemm_check(
+                        a,
+                        b,
+                        (m, n, k),
+                        Box::new(move |c| {
+                            let data = c.to_f32();
+                            (0..m * n).map(|e| data[(e / n) * c_stride.0 + (e % n) * c_stride.1]).collect()
+                        }),
+                    ),
+                    tol: 1e-3,
+                    flops: gemm_flops,
+                })
+            }
+            "hopper" | "hpersist" => {
+                // `TYPE+tMxN+cMxN+swS+rn`: tile, cluster, the persistent scheduler's swizzle and
+                // rastering along N.
+                let (ty, opts) = options(variant);
+                let dt = match ty {
+                    "f16" => DType::F16,
+                    "bf16" => DType::BF16,
+                    t => return Err(format!("{case}: no Hopper GEMM type {t}")),
+                };
+                let (mut tile, mut cluster, mut swizzle, mut along_m) = ((128, 256), (2, 1), 1, true);
+                let mut cluster_release = false;
+                for opt in opts {
+                    match opt {
+                        "rn" => along_m = false,
+                        "clusterrel" => cluster_release = true,
+                        o if o.starts_with("sw") => swizzle = o[2..].parse().map_err(|e| format!("{case}: {e}"))?,
+                        o if o.starts_with('t') => tile = pair(o)?,
+                        o if o.starts_with('c') => cluster = pair(o)?,
+                        o => return Err(format!("{case}: no Hopper GEMM option {o}")),
+                    }
+                }
+                let a_arg = hopper_gemm::buffer(dt, &uniform(m * k, 1));
+                let b_arg = hopper_gemm::buffer(dt, &uniform(n * k, 2));
+                let (a, b) = (a_arg.to_f32(), b_arg.to_f32());
+                let mut args = vec![
+                    KernelArg::ScalarI32(m as i32),
+                    KernelArg::ScalarI32(n as i32),
+                    KernelArg::ScalarI32(k as i32),
+                    KernelArg::ScalarI32(1),
+                    a_arg,
+                    b_arg,
+                    hopper_gemm::buffer(dt, &vec![0.0; m * n]),
+                ];
+                let (kernel, launch) = if family == "hopper" {
+                    let mut g = hopper_gemm::HopperWgmmaGemmKernel::new(DType::F32, tile, cluster).setup(
+                        dt,
+                        dt,
+                        dt,
+                        hopper_gemm::Majors::KKN,
+                    );
+                    g.peer_release_cluster_scope = cluster_release;
+                    (g.build(), g.launch(m, n, 1))
+                } else {
+                    use hopper_persistent_gemm::{HopperWgmmaGemmPersistentKernel, Majors};
+                    let mut p = HopperWgmmaGemmPersistentKernel::new(DType::F32, tile, cluster, swizzle, along_m)
+                        .setup(dt, dt, dt, Majors::KKN);
+                    p.base.peer_release_cluster_scope = cluster_release;
+                    args.extend(p.tile_sched_params(m, n, 1).kernel_args());
+                    let clusters = p.max_active_clusters_on_device().map_err(|e| e.to_string())?;
+                    (p.build(), p.launch(m, n, 1, clusters))
+                };
+                Ok(Problem {
+                    kernel,
+                    launch,
+                    args,
+                    out: 6,
+                    check: gemm_check(a, b, (m, n, k), Box::new(|c| c.to_f32())),
+                    tol: 1e-3,
+                    flops: gemm_flops,
                 })
             }
             f => Err(format!("{case}: no family {f}")),
         }
     }
 
-    /// The largest error of 256 elements of C against float64, relative to `sum |a| |b|`.
-    fn check(p: &Problem, c: &[f32]) -> f64 {
-        let (m, n, k) = p.mnk;
-        let mut worst = 0.0f64;
-        let mut state = 99u64;
-        for _ in 0..256 {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            let (i, j) = ((state >> 33) as usize % m, (state >> 13) as usize % n);
-            let (mut s, mut abs) = (0.0f64, 0.0f64);
-            for l in 0..k {
-                let x = p.a[i * k + l] as f64 * p.b[j * k + l] as f64;
-                s += x;
-                abs += x.abs();
+    /// `fmha.TYPE+causal+nN+static.BxHxSxD`: the Hopper FMHA forward on B batches of H heads
+    /// (as many key heads), S queries and keys, head dimension D, an MMA tile of 64 x N
+    /// (default 128), persistent unless `static`. The check compares 64 sampled rows of O with
+    /// an f64 attention.
+    fn fmha(case: &str, variant: &str, d: &[usize]) -> Result<Problem, String> {
+        let [b, h, s, hd] = d[..] else { return Err(format!("{case}: not BxHxSxD")) };
+        let (ty, opts) = options(variant);
+        let dt = match ty {
+            "f16" => DType::F16,
+            "bf16" => DType::BF16,
+            t => return Err(format!("{case}: no FMHA type {t}")),
+        };
+        let (mut causal, mut tile_n, mut persistent, mut wait_limit) = (false, 128, true, true);
+        for opt in opts {
+            match opt {
+                "causal" => causal = true,
+                "nowaitlimit" => wait_limit = false,
+                "static" => persistent = false,
+                o if o.starts_with('n') => tile_n = o[1..].parse().map_err(|e| format!("{case}: {e}"))?,
+                o => return Err(format!("{case}: no FMHA option {o}")),
             }
-            worst = worst.max((c[i * n + j] as f64 - s).abs() / abs.max(1e-30));
         }
-        worst
+        let mut p = hopper_fmha::Problem::new(b, s, s, h, h, hd);
+        if causal {
+            p = p.causal();
+        }
+        let mut f = hopper_fmha::fmha_for(&p, (64, tile_n), dt, dt, persistent);
+        if !wait_limit {
+            f.wait_time_limit = None;
+        }
+        let args = hopper_fmha::inputs(&f, &p);
+        let sms = cute::cuda::HardwareInfo::new(0)
+            .and_then(|hw| hw.get_device_multiprocessor_count())
+            .map_err(|e| e.to_string())?;
+        let (q, k, v) = (args[5].to_f32(), args[6].to_f32(), args[7].to_f32());
+        let scale = f64::from(p.scale_softmax());
+        let check: Check = Box::new(move |o| {
+            let o = o.to_f32();
+            let mut worst = 0.0f64;
+            let mut state = 7u64;
+            for _ in 0..64 {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let (bi, hi, i) = ((state >> 50) as usize % b, (state >> 33) as usize % h, (state >> 8) as usize % s);
+                let row = |t: &[f32], j: usize| -> Vec<f64> {
+                    t[((bi * s + j) * h + hi) * hd..][..hd].iter().map(|&x| f64::from(x)).collect()
+                };
+                let qr = row(&q, i);
+                let keys = if causal { i + 1 } else { s };
+                let scores: Vec<f64> =
+                    (0..keys).map(|j| row(&k, j).iter().zip(&qr).map(|(a, c)| a * c).sum::<f64>() * scale).collect();
+                let max = scores.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                let w: Vec<f64> = scores.iter().map(|&x| (x - max).exp()).collect();
+                let sum: f64 = w.iter().sum();
+                let mut want = vec![0.0f64; hd];
+                for (j, wj) in w.iter().enumerate() {
+                    for (x, vv) in want.iter_mut().zip(row(&v, j)) {
+                        *x += wj / sum * vv;
+                    }
+                }
+                let got = row(&o, i);
+                for (g, w) in got.iter().zip(&want) {
+                    worst = worst.max((g - w).abs());
+                }
+            }
+            worst
+        });
+        let full = 4.0 * (b * h * s * s * hd) as f64;
+        Ok(Problem {
+            kernel: f.build(),
+            launch: f.launch(s, h, b, sms as usize),
+            args,
+            out: 8,
+            check,
+            tol: 0.02,
+            flops: if causal { full / 2.0 } else { full },
+        })
     }
 
     pub fn main() -> Result<(), String> {
@@ -291,16 +474,14 @@ mod speed {
             ms.sort_by(f32::total_cmp);
             let median =
                 if ms.len() % 2 == 1 { ms[ms.len() / 2] } else { (ms[ms.len() / 2 - 1] + ms[ms.len() / 2]) / 2.0 };
-            // C is the third buffer parameter (after A and B).
-            let c_arg = buffers.iter().enumerate().filter(|(_, b)| b.is_some()).nth(2).ok_or("no C buffer")?.0;
-            let mut c = p.args[c_arg].clone();
-            ctx.download(buffers[c_arg].as_ref().unwrap(), &mut c).map_err(|e| e.to_string())?;
-            let err = check(&p, &(p.c_row_major)(&c));
-            let (m, n, k) = p.mnk;
-            let tflops = 2.0 * (m * n * k) as f64 / (median as f64 * 1e-3) / 1e12;
+            let mut out = p.args[p.out].clone();
+            ctx.download(buffers[p.out].as_ref().ok_or("the checked argument is not a buffer")?, &mut out)
+                .map_err(|e| e.to_string())?;
+            let err = (p.check)(&out);
+            let tflops = p.flops / (median as f64 * 1e-3) / 1e12;
             println!("{case:<30} {median:>10.4} {:>10.4} {tflops:>8.2} {regs:>5} {err:>10.2e}", ms[0]);
-            if err > 1e-3 {
-                return Err(format!("{case}: C is wrong (relative error {err:.2e})"));
+            if err > p.tol {
+                return Err(format!("{case}: the output is wrong (error {err:.2e})"));
             }
         }
         Ok(())

@@ -5,7 +5,8 @@
 //   (`HopperFusedMultiHeadAttentionForward`: its configuration, `__call__`,
 //   `kernel`, `compute`, `softmax_step`, `tail`, `make_acc_into_op`,
 //   `layout_acc_mn`, `reduction_target_n`, `gemm_zero_acc`, the pipeline
-//   set-up helpers, the tensor set-up of `run` and the comments) and
+//   set-up helpers, `_optimized_mbarrier_wait`, the tensor set-up of `run`
+//   and the comments) and
 //   examples/python/CuTeDSL/helpers/fmha_helpers.py (`FmhaStaticTileScheduler`,
 //   `MaskEnum`, `FusedMask`),
 //     Copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -51,14 +52,16 @@
 //! Scheduling is one CTA per `(M tile, head, batch)` or persistent
 //! (`FmhaStaticTileScheduler`: CTAs stride over the linear tile index).
 //!
-//! cute-rs has no SM90 GPU to run it on: the tests check it in the
-//! simulator against a plain Rust attention in f64 and assemble its PTX with
-//! `ptxas -arch=sm_90a`.
+//! The tests check it in the simulator against a plain Rust attention in f64 and assemble
+//! its PTX with `ptxas -arch=sm_90a`; `tests/gpu_hopper.rs` runs it on an SM90 GPU.
 //!
 //! Differences from the example:
 //!
-//! * The example swaps in a spin-limited wait for its mbarrier waits; that
-//!   optimisation is left out, and the library's pipeline waits are used.
+//! * The example swaps in a spin-limited wait for its mbarrier waits (up to three
+//!   `try_wait`s with a suspend-time hint of 10 ms, then a loop of them); here every
+//!   pipeline wait is one loop of such `try_wait`s
+//!   ([`with_wait_time_limit`](cute::pipeline::with_wait_time_limit)), the same waits
+//!   without the first three unrolled.
 //! * Only 16-bit inputs (Float16, BFloat16), Float32 accumulators and the
 //!   `RESIDUAL_MASK`, `WINDOW_MASK` and `WINDOW_MASK_INFERENCE` masks are
 //!   ported: FP8 (`make_acc_into_op`'s 8-bit shuffle exchange) and the
@@ -78,7 +81,7 @@ use cute::cpasync;
 use cute::cute_struct;
 use cute::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineOrder, PipelineOrderOptions, PipelineTmaAsync, PipelineTmaAsyncOptions,
-    PipelineTmaStore, pipeline_init_arrive, pipeline_init_wait,
+    PipelineTmaStore, pipeline_init_arrive, pipeline_init_wait, with_wait_time_limit,
 };
 use cute::prelude::*;
 use cute::utils::sm90;
@@ -305,6 +308,10 @@ pub struct HopperFusedMultiHeadAttentionForward {
     pub epi_tile: (usize, usize),
     pub q_dtype: DType,
     pub o_dtype: DType,
+    /// The suspend-time hint of the kernel's mbarrier waits, in nanoseconds (the
+    /// example's `_optimized_mbarrier_wait`, 10,000,000); `None` waits with plain
+    /// `mbarrier.try_wait` loops.
+    pub wait_time_limit: Option<u32>,
 }
 
 impl HopperFusedMultiHeadAttentionForward {
@@ -343,6 +350,7 @@ impl HopperFusedMultiHeadAttentionForward {
             epi_tile: (0, 0),
             q_dtype: DType::F16,
             o_dtype: DType::F16,
+            wait_time_limit: Some(10_000_000),
         }
     }
 
@@ -443,8 +451,12 @@ impl HopperFusedMultiHeadAttentionForward {
 
     fn build_typed<T: Numeric, O: Numeric>(&self) -> Kernel {
         let fmha = self.clone();
-        Kernel::builder(self.name()).block_dim([self.threads_per_cta as u32, 1, 1]).target(Arch::Sm90a).build(
-            move || {
+        // `min_blocks_per_mp=1`, as the example launches it (PTX's `.minnctapersm 1`).
+        Kernel::builder(self.name())
+            .block_dim([self.threads_per_cta as u32, 1, 1])
+            .min_blocks_per_sm(1)
+            .target(Arch::Sm90a)
+            .build(move || {
                 let s_q = param_extent("s_q", 1);
                 let s_k = param_extent("s_k", 1);
                 let h_r = param_extent("h_r", 1);
@@ -505,18 +517,25 @@ impl HopperFusedMultiHeadAttentionForward {
                 let window_left = fmha.has_window_left.then(|| param_scalar::<i32>("window_size_left"));
                 let window_right = fmha.has_window_right.then(|| param_scalar::<i32>("window_size_right"));
                 let sizes = Sizes { s_q, s_k, h_r, h_k, b };
-                fmha.call::<T, O>(
-                    &q,
-                    &k,
-                    &v,
-                    &o,
-                    &lse,
-                    sizes,
-                    (scale_softmax_log2, scale_softmax, scale_output),
-                    (window_left, window_right),
-                );
-            },
-        )
+                let call = || {
+                    fmha.call::<T, O>(
+                        &q,
+                        &k,
+                        &v,
+                        &o,
+                        &lse,
+                        sizes,
+                        (scale_softmax_log2, scale_softmax, scale_output),
+                        (window_left, window_right),
+                    )
+                };
+                // The example builds its kernel with every mbarrier wait a loop of
+                // `try_wait`s with a suspend-time hint (`_use_optimized_mbarrier_wait`).
+                match fmha.wait_time_limit {
+                    Some(t) => with_wait_time_limit(t, call),
+                    None => call(),
+                }
+            })
     }
 
     /// The TMA atoms, then the kernel (`__call__`).
@@ -1214,7 +1233,9 @@ impl HopperFusedMultiHeadAttentionForward {
             let sum = sum_t.load(i);
             let bad = sum.eq(0.0f32) | sum.ne(sum);
             let inv_sum = select(bad, one, sum.rcp());
-            let lse_i = select(bad, Float32::constant(f32::INFINITY), max_t.load(i) * scale_softmax + sum.ln());
+            // The precise logarithm, as the example's `_math.log` (not `lg2.approx`).
+            let log_sum = cute::math::log(sum, false);
+            let lse_i = select(bad, Float32::constant(f32::INFINITY), max_t.load(i) * scale_softmax + log_sum);
             lse.store(i, lse_i);
             let scale = inv_sum;
             for j in 0..cols {

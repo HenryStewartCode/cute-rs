@@ -73,6 +73,7 @@ pub use group::{Agent, CooperativeGroup};
 pub use init::{agent_sync, pipeline_init_arrive, pipeline_init_wait};
 pub use mbarrier::{
     CtaGroup, MbarrierArray, MbarrierArrayOptions, MbarrierLayout, PipelineOp, alloc_reserved_mbarrier,
+    with_wait_time_limit,
 };
 pub use state::{
     PerStagePipelineState, PipelineState, PipelineUserType, StageState, compute_k_tile, make_pipeline_state,

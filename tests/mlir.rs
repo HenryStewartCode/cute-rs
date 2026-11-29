@@ -3769,8 +3769,8 @@ fn tensormap_updates_in_ptx() {
 
 /// The Hopper dense GEMM port in the sm_90a PTX of every
 /// installed LLVM, with `ptxas` when there is one: WGMMA, the multicast TMA loads of a 2x2
-/// cluster, the consumer release on a peer CTA's empty barrier (`mapa`, a cluster-scope
-/// arrival), `stmatrix`, the async-proxy fence before the TMA stores, and their bulk
+/// cluster, the consumer release on a peer CTA's empty barrier (`mapa`, a CTA-scope arrival
+/// as the example's, or a cluster-scope one with `peer_release_cluster_scope`), `stmatrix`, the async-proxy fence before the TMA stores, and their bulk
 /// async-groups. LLVM 21 compiles it, but its PTX is wrong: the kernel's shared memory is
 /// above 48 KB, and LLVM 21 drops the offsets of the buffers in the dynamic window (A and B
 /// would land on the mbarriers), so it needs LLVM 22 or newer to run.
@@ -3784,8 +3784,12 @@ fn hopper_gemm_in_ptx() {
         Majors::KKN,
     );
     let kernel = gemm.build();
+    let cluster_scope = HopperWgmmaGemmKernel { peer_release_cluster_scope: true, ..gemm.clone() }.build();
     for tc in installed_toolchains() {
         let p = kernel.compile_ptx(&tc, Arch::Sm90a).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!p.contains("mbarrier.arrive.release.cluster"), "{p}");
+        let q = cluster_scope.compile_ptx(&tc, Arch::Sm90a).unwrap_or_else(|e| panic!("{e}"));
+        assert!(q.contains("mbarrier.arrive.release.cluster.shared::cluster.b64"), "{q}");
         for pattern in [
             "wgmma.fence.sync.aligned",
             "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16",
@@ -3794,7 +3798,7 @@ fn hopper_gemm_in_ptx() {
             "cp.async.bulk.tensor.3d.shared::cluster.global.tile.mbarrier::complete_tx::bytes.multicast::cluster",
             "mbarrier.arrive.expect_tx.shared::cta.b64",
             "mapa.shared::cluster",
-            "mbarrier.arrive.release.cluster.shared::cluster.b64",
+            "mbarrier.arrive.shared::cluster.b64",
             "fence.proxy.async.shared::cta",
             "cp.async.bulk.tensor.3d.global.shared::cta.tile.bulk_group",
             "cp.async.bulk.commit_group",

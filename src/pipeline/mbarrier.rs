@@ -315,6 +315,9 @@ impl MbarrierArray {
         let (bar, phase) = (self.get_barrier(index), phase.into_value());
         if portable_waits() {
             while_carry((), |()| !mbarrier_test_wait(&bar, phase), |()| ());
+        } else if let Some(t) = WAIT_TIME_LIMIT.with(std::cell::Cell::get) {
+            let try_wait = || crate::prims::nvvm::mbarrier_try_wait_parity(&bar, phase, t);
+            while_carry(try_wait(), |done| !done, |_| try_wait());
         } else {
             mbarrier_wait(&bar, phase);
         }
@@ -358,6 +361,29 @@ impl MbarrierArray {
     pub fn arrive_and_drop(&self) {
         panic!("cute: MbarrierArray::arrive_and_drop is not supported yet");
     }
+}
+
+thread_local! {
+    static WAIT_TIME_LIMIT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Build `body` with every [`MbarrierArray::wait`] (the waits of the pipelines and of
+/// [`PipelineOrder`](super::PipelineOrder)) as a loop of `mbarrier.try_wait.parity` with a
+/// suspend-time hint of `time_limit_ns` nanoseconds, instead of [`mbarrier_wait`]: the
+/// spin-limited wait CuTe DSL's Hopper `fmha.py` swaps in for `mbarrier_wait` while it builds
+/// its kernel. A thread that finds the phase incomplete sleeps up to the hint between tries
+/// instead of retrying at once. On sm_90 and newer (below, the waits spin on
+/// `mbarrier.test_wait` as before).
+pub fn with_wait_time_limit<R>(time_limit_ns: u32, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<i32>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WAIT_TIME_LIMIT.with(|w| w.set(self.0));
+        }
+    }
+    let t = i32::try_from(time_limit_ns).expect("cute: with_wait_time_limit: the hint fits in i32");
+    let _restore = Restore(WAIT_TIME_LIMIT.with(|w| w.replace(Some(t))));
+    body()
 }
 
 /// Whether mbarrier waits spin on `mbarrier.test_wait` and the init helpers

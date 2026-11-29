@@ -533,18 +533,19 @@ with which modifiers, and in what order within each loop body, after undoing loo
 | | Kernels |
 | --- | ---: |
 | Agree | 18 |
-| Differ in spelling only (`barrier.sync` for `bar.sync`, a default modifier written out) | 6 |
+| Differ in spelling only (`barrier.sync` for `bar.sync`, a default modifier written out) | 7 |
 | Differ in the order of blocks only | 5 |
-| Differ otherwise | 21 |
+| Differ otherwise | 20 |
 
-The 21 were read one by one, not classified mechanically, and none was found to be a fault.
+The 20 were read one by one, not classified mechanically, and none was found to be a fault.
 They are differences the ports make on purpose and say so (no predication and no shared-memory
 epilogue in `tensorop_gemm`, a wait for the TMA store before the CTA exits, a 2-d TMA where the DSL's has
 a batch mode, a whole-CTA barrier for a named one) or other ways of writing the same thing
 (a plain two-CTA TMA load for a multicast one with a
 one-CTA mask). In every GEMM the MMAs per main-loop iteration are equal, and every fence, wait
 and barrier CuTe DSL emits has a counterpart. Where cute-rs behaves differently it does more:
-it releases a remote `mbarrier` arrive with cluster scope, waits for TMA stores before exit,
+it releases a remote `mbarrier` arrive with cluster scope (in the Blackwell ports; the Hopper
+ports arrive at CTA scope, as the originals do), waits for TMA stores before exit,
 and emits the `tcgen05` thread-sync fences and `tcgen05.wait::ld`, which CuTe DSL 4.8.1's PTX
 for these examples does not contain. Two kernels lack the `.minnctapersm 1` hint.
 [`cutedsl-check/README.md`](../cutedsl-check/README.md) has the kernel-by-kernel table.
@@ -565,9 +566,10 @@ one-sided instructions are the ones listed above (`elect.sync`, the `tcgen05` fe
 
 `StaticPersistentTileScheduler` was compared on 1,008 host configurations (grid shape and
 cluster layout) and on 72 runs on an sm_89 GPU that record the tile coordinates each CTA is
-given (`gen_sched.py`, `cutedsl-check sched`). All 1,080 agree, after one fix: the unswizzled
-cluster layout gave an extent-1 mode a stride other than 0. Not compared: clusters of more
-than one CTA on a device, the CLC and grouped schedulers, and pipelines that move data.
+given (`gen_sched.py`, `cutedsl-check sched`), and on an H100 in clusters of 2x1, 1x2, 2x2, 4x1
+and 1x4 (240 more lines, padding tiles included). All 1,320 agree, after one fix: the
+unswizzled cluster layout gave an extent-1 mode a stride other than 0. Not compared: the CLC
+and grouped schedulers, and pipelines that move data.
 
 ## Comparing the examples' outputs with CuTe DSL's
 
@@ -603,11 +605,24 @@ MMAs (the simulator is nearer the float64 reference, for FP8 inputs by four orde
 magnitude), FMA contraction, which the simulator does not do, and `rsqrt.approx`, which it
 rounds correctly.
 
-Not compared: `warp_named_barrier`, `pipeline_software_fill` and
+On an H100 the same comparison also runs what needs sm_90: `hopper_gemm` (26 cases over the
+dtypes, major modes, tiles and cluster shapes), `hopper_persistent_gemm` (12), `hopper_fmha`
+(14), the TMA and pipeline tutorials, `programmatic_dependent_launch`, `rmsnorm_cluster` in
+real clusters, and the three examples above that CuTe DSL does not compile for sm_89. Of 183
+runs (the 94 above and 89 more), 163 are identical bit for bit and 20 differ in rounding for a
+known reason: the five kinds above, one more atomic sum, and the log-sum-exp of the 14 FMHA
+cases, where cute-rs's precise `log` and CUDA's `logf` round a few arguments differently (1 to
+4% of the rows, by one or two ulp; the two sides' errors against float64 are equal or within a
+fifth of each other, and the attention output itself is identical in all 14). Every Hopper
+GEMM case is identical. The comparison found one fault here too: `hopper_fmha` took the
+approximate logarithm for the log-sum-exp where the original takes the precise one, and a
+fifth to a half of the rows differed. The port now takes the precise one.
+
+Not compared on the Ada card: `warp_named_barrier`, `pipeline_software_fill` and
 `cp_async_mbarrier_arrive_cta` (CuTe DSL does not compile the originals for sm_89),
 `redux_sync`'s kernels 2 to 4 (sm_100), kernels that only print, `ts_copy_persistent_skip_tile`
-(the port copies Float32, the tutorial Float16), and every Hopper and Blackwell example, which
-need those GPUs.
+(the port copies Float32, the tutorial Float16), and every Blackwell example, which needs
+an sm_100 GPU.
 
 ## Checking the simulator against a GPU
 
@@ -881,8 +896,47 @@ on the B200; cuBLAS is `torch.matmul` and the attention reference is PyTorch's
 | FMHA, causal, batch 4, 16 heads, 4,096 tokens, head dimension 64 | 0.69 ms (199 TFLOP/s) | PyTorch 0.52 ms (262 TFLOP/s) |
 
 So cute-rs's Hopper GEMM takes about 50% longer than cuBLAS, and its FMHA about 30% longer
-than PyTorch's attention. CuTe DSL's builds of the originals were not timed on the H100. On
-the Ada card (above) a gap of this kind came from parts of the original's design that the
-port had left out, so that is the first thing to compare on a Hopper GPU; one candidate is
-known: ptxas reports that it ignores `hopper_persistent_gemm`'s `setmaxnreg`, because the
-port's PTX lacks the original's `.minnctapersm 1`.
+than PyTorch's attention. That was the port as it stood then; the next section has what
+explained it.
+
+### Against CuTe DSL's builds of the originals (2026-11-29)
+
+A second H100 run timed the ports next to CuTe DSL 4.8.1's builds of the same examples
+(`gemm_speed` and `time_gemms.py`, as on the Ada card above): 20 warm-up and 100 timed
+launches, the two sides in alternating rounds. This card was capped at 310 W, which makes
+every time about twice that of the table above, so compare within this table only. Medians in
+milliseconds; GEMMs are 8192^3 Float16 with a Float32 accumulator, the FMHA is batch 4, 16
+heads, 4,096 tokens, head dimension 64.
+
+| Kernel | cute-rs before | cute-rs now | CuTe DSL's build | cuBLAS or SDPA |
+| --- | ---: | ---: | ---: | ---: |
+| Dense GEMM, tile 128x256, cluster 2x1 | 3.38 | 2.96 | 2.86 to 2.96 | 2.87 |
+| Dense GEMM, tile 128x128, cluster 2x1 | 4.64 to 4.69 | 3.54 | 3.64 to 3.68 | |
+| Dense GEMM, tile 128x256, cluster 1x2 | 3.37 | 2.95 to 3.01 | 3.01 to 3.06 | |
+| Persistent GEMM, 128x256, 2x1, swizzle 4 | 3.28 to 3.30 | 2.93 | 2.95 to 3.12 | |
+| Persistent GEMM, 128x256, 2x1, swizzle 1 | 3.49 to 3.54 | 3.16 to 3.29 | 3.16 | |
+| FMHA, causal | 0.79 to 0.81 | 0.66 | 0.67 to 0.70 | 0.69 to 0.79 |
+| FMHA, not causal | 0.96 to 0.99 | 1.05 to 1.06 | 1.10 to 1.15 | 1.33 to 1.45 |
+
+So the ports now run level with CuTe DSL's builds and, at the larger tile, with cuBLAS. As on
+the Ada card, the gap was not code generation: the main loops had the same four `wgmma` per K
+tile and the same register counts. It came from two differences from the originals.
+
+* **How a stage is handed back to a peer CTA** (the clustered GEMMs, 12 to 15%).
+  `PipelineTmaAsync::consumer_release` arrived on the peer's barrier with
+  `mbarrier.arrive.release.cluster`, and on sm_90 ptxas puts `MEMBAR.ALL.CTA` and
+  `MEMBAR.ALL.GPU` in front of every such arrive. CuTe DSL and CUTLASS arrive at CTA scope,
+  with no barrier. The Hopper ports now do the same (`peer_release_cta_scope`; the library's
+  default is unchanged). The CTA-scope arrive is formally too weak under the PTX memory model
+  to order the consumer's reads before the peer's next TMA write, and the simulator's race
+  detector says so under some schedules once stages are reused; the ports'
+  `peer_release_cluster_scope` field gives the cluster-scope arrive back.
+* **How the FMHA waits** (causal, about 18%). The original makes every mbarrier wait a
+  `try_wait` with a 10 ms suspend-time hint, which the port had left out
+  (`pipeline::with_wait_time_limit`). The non-causal case got about 4% slower with it and
+  stays ahead of CuTe DSL's build.
+
+`.minnctapersm 1`, which the originals set and the ports lacked, lets ptxas honour
+`setmaxnreg` in the 256-thread persistent kernel, but buys no measurable time. The changed
+kernels were launched 300 to 500 times per configuration on the device with every result
+checked, and their outputs are the ones compared with CuTe DSL's above.

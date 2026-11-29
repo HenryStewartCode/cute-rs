@@ -4,7 +4,7 @@
 //! that `reference/gen_outputs.py` gave NVIDIA's kernel, and its outputs compared with NVIDIA's.
 //!
 //! ```text
-//! cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]
+//! cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]
 //! ```
 //!
 //! reads every case folder in `DIR` (or those named, or whose names start with `NAME.`): its
@@ -21,6 +21,11 @@
 //! compared with the GPU's; that comparison is reported and does not change the exit status.
 //! The ports are compiled as `cargo run` would, FMA contraction on (as CuTe DSL compiles);
 //! `--no-fp-contract` turns it off.
+//!
+//! `--sim-only` runs nothing on the GPU: it simulates the smallest case of each group and
+//! compares the simulator with the GPU outputs an earlier run saved (`NAME.rs.bin`, and the
+//! GPU's compute capability and SM count in `DIR/device.txt`). With `--no-sim` on the GPU and
+//! then `--sim-only`, a GPU shared with other work is held only while kernels run there.
 
 // The examples are included as modules: their `main`s and most of their helpers are unused here.
 #![allow(dead_code, unexpected_cfgs, clippy::duplicate_mod, clippy::too_many_arguments, clippy::type_complexity)]
@@ -38,6 +43,8 @@ mod ampere_sgemm;
 mod block_reduce;
 #[path = "../../examples/call_bypass_dlpack.rs"]
 mod call_bypass_dlpack;
+#[path = "../../examples/cp_async_mbarrier_arrive.rs"]
+mod cp_async_mbarrier_arrive;
 #[path = "../../examples/cta_norm.rs"]
 mod cta_norm;
 #[path = "../../examples/cute_ext_memcpy.rs"]
@@ -50,6 +57,16 @@ mod elementwise_add;
 mod elementwise_add_autotune;
 #[path = "../../examples/elementwise_apply.rs"]
 mod elementwise_apply;
+#[path = "../../examples/hopper_fmha.rs"]
+mod hopper_fmha;
+#[path = "../../examples/hopper_gemm.rs"]
+mod hopper_gemm;
+#[path = "../../examples/hopper_persistent_gemm.rs"]
+mod hopper_persistent_gemm;
+#[path = "../../examples/pipeline_software_fill.rs"]
+mod pipeline_software_fill;
+#[path = "../../examples/programmatic_dependent_launch.rs"]
+mod programmatic_dependent_launch;
 #[path = "../../examples/red.rs"]
 mod red;
 #[path = "../../examples/redux_sync.rs"]
@@ -60,8 +77,18 @@ mod rmsnorm_cluster;
 mod runtime_gemm;
 #[path = "../../examples/tensorop_gemm.rs"]
 mod tensorop_gemm;
+#[path = "../../examples/tma_copy.rs"]
+mod tma_copy;
+#[path = "../../examples/tma_transpose.rs"]
+mod tma_transpose;
 #[path = "../../examples/ts_copy_grid_stride.rs"]
 mod ts_copy_grid_stride;
+#[path = "../../examples/ts_copy_tma.rs"]
+mod ts_copy_tma;
+#[path = "../../examples/ts_merge_copy.rs"]
+mod ts_merge_copy;
+#[path = "../../examples/warp_named_barrier.rs"]
+mod warp_named_barrier;
 
 /// The element types of `case.txt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +98,7 @@ enum Ty {
     BF16,
     I32,
     I16,
+    I8,
     U8,
     E4M3,
     E5M2,
@@ -84,6 +112,7 @@ impl Ty {
             "bf16" => Ty::BF16,
             "i32" => Ty::I32,
             "i16" => Ty::I16,
+            "i8" => Ty::I8,
             "u8" => Ty::U8,
             "e4m3" => Ty::E4M3,
             "e5m2" => Ty::E5M2,
@@ -98,6 +127,7 @@ impl Ty {
             Ty::BF16 => DType::BF16,
             Ty::I32 => DType::I32,
             Ty::I16 => DType::I16,
+            Ty::I8 => DType::I8,
             Ty::U8 => DType::U8,
             Ty::E4M3 => DType::F8E4M3FN,
             Ty::E5M2 => DType::F8E5M2,
@@ -108,12 +138,12 @@ impl Ty {
         match self {
             Ty::F32 | Ty::I32 => 4,
             Ty::F16 | Ty::BF16 | Ty::I16 => 2,
-            Ty::U8 | Ty::E4M3 | Ty::E5M2 => 1,
+            Ty::I8 | Ty::U8 | Ty::E4M3 | Ty::E5M2 => 1,
         }
     }
 
     fn is_float(self) -> bool {
-        !matches!(self, Ty::I32 | Ty::I16 | Ty::U8)
+        !matches!(self, Ty::I32 | Ty::I16 | Ty::I8 | Ty::U8)
     }
 
     /// Element `i` of `data`, exactly.
@@ -125,6 +155,7 @@ impl Ty {
             Ty::BF16 => BF16(u16::from_le_bytes(b.try_into().unwrap())).to_f32() as f64,
             Ty::I32 => i32::from_le_bytes(b.try_into().unwrap()) as f64,
             Ty::I16 => i16::from_le_bytes(b.try_into().unwrap()) as f64,
+            Ty::I8 => b[0] as i8 as f64,
             Ty::U8 => b[0] as f64,
             Ty::E4M3 => F8E4M3FN::from_bits(b[0] as u64).to_f32() as f64,
             Ty::E5M2 => F8E5M2::from_bits(b[0] as u64).to_f32() as f64,
@@ -139,7 +170,7 @@ impl Ty {
             Ty::BF16 => (7, -126),
             Ty::E4M3 => (3, -6),
             Ty::E5M2 => (2, -14),
-            Ty::I32 | Ty::I16 | Ty::U8 => return 1.0,
+            Ty::I32 | Ty::I16 | Ty::I8 | Ty::U8 => return 1.0,
         };
         let e = if x == 0.0 { min_exp } else { (x.abs().log2().floor() as i32).max(min_exp) };
         2f64.powi(e - mant)
@@ -277,15 +308,27 @@ struct PortRun {
 }
 
 struct Device {
-    ctx: CudaContext,
+    /// None with `--sim-only`: nothing runs on a GPU.
+    ctx: Option<CudaContext>,
     toolchain: Toolchain,
     /// Let LLVM contract multiplies and adds into FMAs (the default; `--no-fp-contract` turns it off).
     contract: bool,
+    /// The compute capability as `major * 10 + minor`, and the number of SMs.
+    sm_version: u32,
+    sm_count: u32,
 }
 
 impl Device {
     /// The options `kernel` is compiled with: as `ptx.rs` does, an LLVM older than the kernel
     /// needs gets the MMAs as inline PTX.
+    /// Runs `f` on the GPU; does nothing with `--sim-only`.
+    fn on_gpu<T, E: std::fmt::Display>(&self, f: impl FnOnce(&CudaContext) -> Result<T, E>) -> Result<(), String> {
+        match &self.ctx {
+            Some(ctx) => f(ctx).map(|_| ()).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+
     fn options(&self, kernel: &Kernel) -> CompileOptions {
         let old = kernel.min_llvm_version().is_some_and(|need| self.toolchain.llvm_version().is_some_and(|v| v < need));
         let options = CompileOptions::new().mma_inline_ptx(old);
@@ -310,8 +353,7 @@ fn launch(
     sim: bool,
 ) -> Result<(Vec<KernelArg>, Option<Vec<KernelArg>>), String> {
     let mut gpu = args.to_vec();
-    kernel
-        .run_cuda_with(&dev.ctx, &dev.toolchain, &dev.options(kernel), cfg, &mut gpu)
+    dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &dev.options(kernel), cfg, &mut gpu))
         .map_err(|e| format!("{}: {e}", kernel.name()))?;
     let sim = if sim {
         let mut s = args.to_vec();
@@ -351,6 +393,16 @@ fn runner(example: &str) -> Option<Runner> {
         "cute_ext_sgemm" => run_cute_ext_sgemm,
         "call_bypass_dlpack" => run_call_bypass_dlpack,
         "ts_copy_grid_stride" => run_ts_copy_grid_stride,
+        "hopper_gemm" => run_hopper_gemm,
+        "hopper_persistent_gemm" => run_hopper_persistent_gemm,
+        "hopper_fmha" => run_hopper_fmha,
+        "warp_named_barrier" => run_warp_named_barrier,
+        "pipeline_software_fill" => run_pipeline_software_fill,
+        "cp_async_mbarrier_arrive" => run_cp_async_mbarrier_arrive,
+        "tma_copy" | "tma_transpose" => run_tma_tutorial,
+        "ts_copy_tma" => run_ts_copy_tma,
+        "ts_merge_copy" => run_ts_merge_copy,
+        "programmatic_dependent_launch" => run_programmatic_dependent_launch,
         _ => return None,
     })
 }
@@ -371,7 +423,7 @@ fn run_elementwise_add(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortR
         None
     };
     let options = dev.options(kernel.kernel());
-    kernel.run_cuda_with(&dev.ctx, &dev.toolchain, &options, cfg, &mut host).map_err(|e| e.to_string())?;
+    dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &options, cfg, &mut host))?;
     let reference = vec![a.iter().zip(&b).map(|(&x, &y)| x as f64 + y as f64).collect()];
     let gpu = vec![bytes_of(host.2.data())];
     Ok(vec![PortRun { port: "elementwise_add", gpu, sim: sim_out, reference, reason: None, bound: None }])
@@ -392,7 +444,7 @@ fn run_elementwise_add_autotune(case: &Case, dev: &Device, sim: bool) -> Result<
     let kernel = elementwise_add_autotune::kernel(cfg);
     let mut gpu = host();
     let options = dev.options(kernel.kernel());
-    kernel.run_cuda_with(&dev.ctx, &dev.toolchain, &options, cfg.launch(m, n), &mut gpu).map_err(|e| e.to_string())?;
+    dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &options, cfg.launch(m, n), &mut gpu))?;
     let sim = if sim {
         let mut s = host();
         kernel.simulate(cfg.launch(m, n), &mut s).map_err(|e| e.to_string())?;
@@ -516,7 +568,7 @@ fn run_ampere_sgemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>
     let cfg = ampere_sgemm::launch(m, n);
     let mut gpu = host();
     let options = dev.options(kernel.kernel());
-    kernel.run_cuda_with(&dev.ctx, &dev.toolchain, &options, cfg, &mut gpu).map_err(|e| e.to_string())?;
+    dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &options, cfg, &mut gpu))?;
     let as_bytes = |c: &[f32]| c.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
     let sim = if sim {
         let mut s = host();
@@ -571,7 +623,8 @@ fn run_rmsnorm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, Str
     use rmsnorm_cluster::RMSNormConfig;
     let (m, n): (usize, usize) = (case.param("m"), case.param("n"));
     let ty = case.ty();
-    let cfg = RMSNormConfig::new(ty.dtype(), n, true, 89);
+    // The example sizes its cluster for the GPU present (one CTA per row before sm_90).
+    let cfg = RMSNormConfig::new(ty.dtype(), n, true, dev.sm_version);
     let kernel = match ty {
         Ty::F16 => rmsnorm_cluster::rmsnorm::<F16>(cfg),
         Ty::BF16 => rmsnorm_cluster::rmsnorm::<BF16>(cfg),
@@ -686,9 +739,7 @@ fn run_cute_ext_memcpy(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortR
     let kernel = cute_ext_memcpy::kernel();
     let cfg = cute_ext_memcpy::launch(mnl);
     let mut gpu = host();
-    kernel
-        .run_cuda_with(&dev.ctx, &dev.toolchain, &dev.options(kernel.kernel()), cfg, &mut gpu)
-        .map_err(|e| e.to_string())?;
+    dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &dev.options(kernel.kernel()), cfg, &mut gpu))?;
     let sim = if sim {
         let mut s = host();
         kernel.simulate(cfg, &mut s).map_err(|e| e.to_string())?;
@@ -727,9 +778,7 @@ fn run_call_bypass_dlpack(case: &Case, dev: &Device, sim: bool) -> Result<Vec<Po
     let kernel = call_bypass_dlpack::build();
     let cfg = call_bypass_dlpack::launch(m, n, l);
     let mut gpu = host();
-    kernel
-        .run_cuda_with(&dev.ctx, &dev.toolchain, &dev.options(kernel.kernel()), cfg, &mut gpu)
-        .map_err(|e| e.to_string())?;
+    dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &dev.options(kernel.kernel()), cfg, &mut gpu))?;
     let sim = if sim {
         let mut s = host();
         kernel.simulate(cfg, &mut s).map_err(|e| e.to_string())?;
@@ -768,6 +817,344 @@ fn run_ts_copy_grid_stride(case: &Case, dev: &Device, sim: bool) -> Result<Vec<P
     let kernel = ts_copy_grid_stride::build(n, warps, 1, None);
     let cfg = ts_copy_grid_stride::launch(blocks, warps);
     Ok(vec![simple("ts_copy_grid_stride", launch(dev, &kernel, cfg, &args, sim)?, &[1], vec![src.f64s()])])
+}
+
+/// `AxB` of a parameter such as `tile 128x64`.
+fn pair(case: &Case, key: &str) -> (usize, usize) {
+    let v: String = case.param(key);
+    let (a, b) = v.split_once('x').unwrap_or_else(|| panic!("parameter `{key}` = `{v}`"));
+    (a.parse().expect("a number"), b.parse().expect("a number"))
+}
+
+/// The output buffer CuTe DSL's case started from (all-ones bytes), as an argument of `ty`.
+fn sentinel_arg(case: &Case, name: &str) -> KernelArg {
+    let out = case.output(name);
+    KernelArg::Bytes { elem: out.ty.dtype(), data: case_initial(case, name) }
+}
+
+/// The configuration of a `hopper_gemm` or `hopper_persistent_gemm` case, the problem and the
+/// f64 reference of C in its memory order.
+fn hopper_gemm_case(
+    case: &Case,
+) -> Result<(hopper_gemm::HopperWgmmaGemmKernel, hopper_gemm::Problem, Vec<f64>), String> {
+    let (m, n, k, l): (usize, usize, usize, usize) =
+        (case.param("m"), case.param("n"), case.param("k"), case.param("l"));
+    let ty = |key: &str| Ty::parse(&case.param::<String>(key)).map(Ty::dtype);
+    let majors: Vec<char> = case.param::<String>("majors").chars().collect();
+    let majors = hopper_gemm::Majors::new(majors[0], majors[1], majors[2]);
+    let gemm = hopper_gemm::HopperWgmmaGemmKernel::new(ty("acc")?, pair(case, "tile"), pair(case, "cluster")).setup(
+        ty("a")?,
+        ty("b")?,
+        ty("c")?,
+        majors,
+    );
+    // A (L, K, M) or (L, M, K), B (L, K, N) or (L, N, K), C (L, N, M) or (L, M, N).
+    let (a, b) = (case.input("a").f64s(), case.input("b").f64s());
+    let at = |x: &[f64], i: usize, kk: usize, bt: usize, rows: usize, mode0_major: bool| {
+        x[bt * rows * k + if mode0_major { kk * rows + i } else { i * k + kk }]
+    };
+    let (a_m, b_n, c_m) = (majors.a == 'm', majors.b == 'n', majors.c == 'm');
+    let mut c = vec![0.0; m * n * l];
+    let mut arow = vec![0.0; k];
+    for bt in 0..l {
+        for i in 0..m {
+            for (kk, v) in arow.iter_mut().enumerate() {
+                *v = at(&a, i, kk, bt, m, a_m);
+            }
+            for j in 0..n {
+                let sum: f64 = arow.iter().enumerate().map(|(kk, &x)| x * at(&b, j, kk, bt, n, b_n)).sum();
+                c[bt * m * n + if c_m { j * m + i } else { i * n + j }] = sum;
+            }
+        }
+    }
+    Ok((gemm, hopper_gemm::Problem::new(m, n, k, l), c))
+}
+
+/// Why an 8-bit floating-point C may differ in its last bit: the conversion of the Float32
+/// accumulator.
+const FP8_OUTPUT: &str = "C is converted from the Float32 accumulator to an 8-bit type";
+
+fn run_hopper_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let (gemm, problem, reference) = hopper_gemm_case(case)?;
+    let (m, n, _, l) = problem.mnkl;
+    let mut args = hopper_gemm::inputs(&gemm, &problem);
+    args[4] = case.input("a").arg();
+    args[5] = case.input("b").arg();
+    args[6] = sentinel_arg(case, "c");
+    let mut run =
+        simple("hopper_gemm", launch(dev, &gemm.build(), gemm.launch(m, n, l), &args, sim)?, &[6], vec![reference]);
+    if gemm.c_dtype.bits() == 8 {
+        run.reason = Some(FP8_OUTPUT);
+    }
+    Ok(vec![run])
+}
+
+fn run_hopper_persistent_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let (base, problem, reference) = hopper_gemm_case(case)?;
+    let (m, n, _, l) = problem.mnkl;
+    let raster_m = case.param::<String>("raster_m") == "true";
+    let gemm = hopper_persistent_gemm::HopperWgmmaGemmPersistentKernel::new(
+        base.acc_dtype,
+        pair(case, "tile"),
+        pair(case, "cluster"),
+        case.param("swizzle"),
+        raster_m,
+    )
+    // The persistent port includes its own copy of the dense one, whose types are its own.
+    .setup(base.a_dtype, base.b_dtype, base.c_dtype, {
+        let mj = hopper_gemm::gemm_majors(&base);
+        hopper_persistent_gemm::Majors::new(mj.a, mj.b, mj.c)
+    });
+    let mut args = gemm.inputs(&hopper_persistent_gemm::Problem::new(m, n, problem.mnkl.2, l));
+    args[4] = case.input("a").arg();
+    args[5] = case.input("b").arg();
+    args[6] = sentinel_arg(case, "c");
+    let cfg = gemm.launch(m, n, l, case.param("clusters"));
+    Ok(vec![simple("hopper_persistent_gemm", launch(dev, &gemm.build(), cfg, &args, sim)?, &[6], vec![reference])])
+}
+
+fn run_hopper_fmha(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use hopper_fmha::{MaskEnum, Problem};
+    let p = |k: &str| case.param::<usize>(k);
+    let (b, s_q, s_k, h, h_k, d) = (p("b"), p("s_q"), p("s_k"), p("h"), p("h_k"), p("d"));
+    let window = |k: &str| -> Option<i32> {
+        let v: String = case.param(k);
+        (v != "none").then(|| v.parse().expect("a window size"))
+    };
+    let (wl, wr) = (window("window_left"), window("window_right"));
+    let problem = Problem {
+        // `run` turns causal into a right window of 0; the recorded window is that one.
+        window: (wl, wr),
+        bottom_right_align: case.param::<String>("bottom_right") == "true",
+        ..Problem::new(b, s_q, s_k, h, h_k, d)
+    };
+    let ty = case.ty();
+    let persistent = case.param::<String>("persistent") == "true";
+    let fmha = hopper_fmha::fmha_for(&problem, pair(case, "tile"), ty.dtype(), ty.dtype(), persistent);
+    let mask = match fmha.mask_type {
+        MaskEnum::ResidualMask => "RESIDUAL_MASK",
+        MaskEnum::WindowMask => "WINDOW_MASK",
+        MaskEnum::WindowMaskInference => "WINDOW_MASK_INFERENCE",
+    };
+    if mask != case.param::<String>("mask") {
+        return Err(format!("the port picks {mask}, CuTe DSL {}", case.param::<String>("mask")));
+    }
+    let (scale_log2, scale, scale_out): (f32, f32, f32) =
+        (case.param("scale_softmax_log2"), case.param("scale_softmax"), case.param("scale_output"));
+    let mut args = hopper_fmha::inputs(&fmha, &problem);
+    args[5] = case.input("q").arg();
+    args[6] = case.input("k").arg();
+    args[7] = case.input("v").arg();
+    args[8] = sentinel_arg(case, "o");
+    args[9] = sentinel_arg(case, "lse");
+    args[10] = KernelArg::ScalarF32(scale_log2);
+    args[11] = KernelArg::ScalarF32(scale);
+    args[12] = KernelArg::ScalarF32(scale_out);
+    let kernel = fmha.build();
+    // A persistent grid has one CTA per SM (the simulator's too, so that it walks the same tiles).
+    let cfg = fmha.launch(s_q, h, b, dev.sm_count as usize);
+    let (gpu, sim_out) = launch(dev, &kernel, cfg, &args, sim)?;
+    // The port's log-sum-exp is (B, H, S_q), CuTe DSL's (B, S_q, H): put the port's in that order.
+    let lse_order = |a: &[KernelArg]| -> Vec<u8> {
+        let x = bytes_of(&a[9]);
+        let mut out = vec![0u8; x.len()];
+        for bb in 0..b {
+            for hh in 0..h {
+                for i in 0..s_q {
+                    let (from, to) = (((bb * h + hh) * s_q + i) * 4, ((bb * s_q + i) * h + hh) * 4);
+                    out[to..to + 4].copy_from_slice(&x[from..from + 4]);
+                }
+            }
+        }
+        out
+    };
+    let pick = |a: &[KernelArg]| vec![bytes_of(&a[8]), lse_order(a)];
+    // The reference: attention in f64 over the recorded inputs, with the recorded scale.
+    let (q, kk, v) = (case.input("q").f64s(), case.input("k").f64s(), case.input("v").f64s());
+    let offset = if problem.bottom_right_align { s_k as i64 - s_q as i64 } else { 0 };
+    let (mut o, mut lse) = (vec![0.0; b * s_q * h * d], vec![0.0; b * s_q * h]);
+    let h_r = h / h_k;
+    for bb in 0..b {
+        for hh in 0..h {
+            let hk = hh / h_r;
+            for i in 0..s_q {
+                let qrow = &q[((bb * s_q + i) * h + hh) * d..][..d];
+                let scores: Vec<f64> = (0..s_k)
+                    .map(|j| {
+                        let (ii, jj) = (i as i64, j as i64);
+                        let masked = wr.is_some_and(|r| jj > ii + offset + i64::from(r))
+                            || wl.is_some_and(|l| jj < ii + offset - i64::from(l));
+                        if masked {
+                            return f64::NEG_INFINITY;
+                        }
+                        let krow = &kk[((bb * s_k + j) * h_k + hk) * d..][..d];
+                        qrow.iter().zip(krow).map(|(x, y)| x * y).sum::<f64>() * f64::from(scale)
+                    })
+                    .collect();
+                let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let sum: f64 = scores.iter().map(|&s| (s - max).exp()).sum();
+                lse[(bb * s_q + i) * h + hh] = max + sum.ln();
+                for (j, &s) in scores.iter().enumerate() {
+                    let w = (s - max).exp() / sum;
+                    if w != 0.0 {
+                        let vrow = &v[((bb * s_k + j) * h_k + hk) * d..][..d];
+                        for (dd, &x) in vrow.iter().enumerate() {
+                            o[((bb * s_q + i) * h + hh) * d + dd] += w * x * f64::from(scale_out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(vec![PortRun {
+        port: "hopper_fmha",
+        gpu: pick(&gpu),
+        sim: sim_out.as_deref().map(pick),
+        reference: vec![o, lse],
+        reason: Some(
+            "the log-sum-exp takes the precise log on both sides, but cute-rs's `math::log` (fdlibm's algorithm) \
+             and CUDA's `logf` round a few arguments differently",
+        ),
+        bound: None,
+    }])
+}
+
+fn run_warp_named_barrier(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let (stages, tiles): (usize, usize) = (case.param("stages"), case.param("num_tiles"));
+    let src = case.input("src");
+    // `run` passes zeros: the kernel adds into dst.
+    let args = vec![src.arg(), KernelArg::f32(vec![0.0; warp_named_barrier::TILE]), KernelArg::ScalarI32(tiles as i32)];
+    let x = src.f64s();
+    let t = warp_named_barrier::TILE;
+    let reference = vec![(0..t).map(|lane| (0..tiles).map(|k| x[k * t + lane]).sum()).collect()];
+    let kernel = warp_named_barrier::build(stages, Arch::Sm90);
+    Ok(vec![simple(
+        "warp_named_barrier",
+        launch(dev, &kernel, warp_named_barrier::launch(), &args, sim)?,
+        &[1],
+        reference,
+    )])
+}
+
+fn run_pipeline_software_fill(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let (stages, tiles): (usize, usize) = (case.param("stages"), case.param("num_tiles"));
+    let src = case.input("src");
+    let args = vec![src.arg(), sentinel_arg(case, "dst"), KernelArg::ScalarI32(tiles as i32)];
+    let kernel = pipeline_software_fill::build(stages, Arch::Sm90);
+    let cfg = pipeline_software_fill::launch();
+    Ok(vec![simple("pipeline_software_fill", launch(dev, &kernel, cfg, &args, sim)?, &[1], vec![src.f64s()])])
+}
+
+fn run_cp_async_mbarrier_arrive(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let src = case.input("src");
+    let x = src.f64s();
+    if case.param::<String>("kind") == "cta" {
+        let args = vec![src.arg(), sentinel_arg(case, "dst")];
+        let kernel = cp_async_mbarrier_arrive::cta(Arch::Sm90);
+        let cfg = cp_async_mbarrier_arrive::cta_launch();
+        return Ok(vec![simple("cp_async_mbarrier_arrive", launch(dev, &kernel, cfg, &args, sim)?, &[1], vec![x])]);
+    }
+    // The cluster example writes the first 4 elements of each CTA's tile (CTA 0 reading CTA 1's
+    // through distributed shared memory); the port writes each CTA's whole tile from its own
+    // shared memory. Those 8 elements of the port's output are compared.
+    let tile = cp_async_mbarrier_arrive::TILE;
+    let args = vec![src.arg(), KernelArg::f32(vec![f32::from_bits(u32::MAX); x.len()])];
+    let kernel = cp_async_mbarrier_arrive::cluster();
+    let (gpu, sim_out) = launch(dev, &kernel, cp_async_mbarrier_arrive::cluster_launch(), &args, sim)?;
+    let pick = |a: &[KernelArg]| {
+        let d = bytes_of(&a[1]);
+        vec![[&d[..16], &d[tile * 4..tile * 4 + 16]].concat()]
+    };
+    let reference = vec![[&x[..4], &x[tile..tile + 4]].concat()];
+    Ok(vec![PortRun {
+        port: "cp_async_mbarrier_arrive",
+        gpu: pick(&gpu),
+        sim: sim_out.as_deref().map(pick),
+        reference,
+        reason: None,
+        bound: None,
+    }])
+}
+
+fn run_tma_tutorial(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let (m, n): (usize, usize) = (case.param("m"), case.param("n"));
+    let src = case.input("src");
+    let args =
+        vec![KernelArg::ScalarI32(m as i32), KernelArg::ScalarI32(n as i32), src.arg(), sentinel_arg(case, "dst")];
+    let x = src.f64s();
+    let (port, kernel, cfg, reference) = if case.example == "tma_copy" {
+        let k = tma_copy::Sm100SimpleCopyKernel::new();
+        ("tma_copy", k.build(), k.launch(m, n), x)
+    } else {
+        let k = tma_transpose::Sm100MatrixTransposeKernelV1::new();
+        let t = (0..n * m).map(|idx| x[(idx % m) * n + idx / m]).collect();
+        ("tma_transpose", k.build(), k.launch(m, n), t)
+    };
+    Ok(vec![simple(port, launch(dev, &kernel, cfg, &args, sim)?, &[3], vec![reference])])
+}
+
+fn run_ts_copy_tma(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let (rows, cols): (usize, usize) = (case.param("rows"), case.param("cols"));
+    let src = case.input("src");
+    let args = vec![src.arg(), sentinel_arg(case, "dst")];
+    let kernel = ts_copy_tma::build(rows, cols, false);
+    Ok(vec![simple(
+        "ts_copy_tma",
+        launch(dev, &kernel, ts_copy_tma::launch(cols), &args, sim)?,
+        &[1],
+        vec![src.f64s()],
+    )])
+}
+
+fn run_ts_merge_copy(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let n: usize = case.param("n");
+    let (a, b) = (case.input("a"), case.input("b"));
+    let args = vec![a.arg(), b.arg(), sentinel_arg(case, "da"), sentinel_arg(case, "db")];
+    let kernel = ts_merge_copy::build(n, case.param::<String>("tma_for_b") == "true");
+    let reference = vec![a.f64s(), b.f64s()];
+    Ok(vec![simple("ts_merge_copy", launch(dev, &kernel, ts_merge_copy::launch(), &args, sim)?, &[2, 3], reference)])
+}
+
+fn run_programmatic_dependent_launch(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use programmatic_dependent_launch as pdl;
+    let (m, n): (usize, usize) = (case.param("m"), case.param("n"));
+    let (u, v, x) = (case.input("u").f32s(), case.input("v").f32s(), case.input("x").f32s());
+    let (first, second) = (pdl::build(true), pdl::build(false));
+    let unset = vec![f32::from_bits(u32::MAX); m * n];
+    let cfg = pdl::launch(m, n, true);
+    // The two launches, each with `use_pdl`; w is copied back between them.
+    let mut gpu = (vec![], vec![]);
+    if let Some(ctx) = &dev.ctx {
+        let mut a = (pdl::tensor(&u, m, n), pdl::tensor(&v, m, n), pdl::tensor(&unset, m, n));
+        let opts = dev.options(first.kernel());
+        first.run_cuda_with(ctx, &dev.toolchain, &opts, cfg, &mut a).map_err(|e| e.to_string())?;
+        let w = a.2.data().to_f32();
+        let mut b = (pdl::tensor(&w, m, n), pdl::tensor(&x, m, n), pdl::tensor(&unset, m, n));
+        let opts = dev.options(second.kernel());
+        second.run_cuda_with(ctx, &dev.toolchain, &opts, cfg, &mut b).map_err(|e| e.to_string())?;
+        gpu = (bytes_of(a.2.data()), bytes_of(b.2.data()));
+    }
+    let sim = if sim {
+        let mut a = (pdl::tensor(&u, m, n), pdl::tensor(&v, m, n), pdl::tensor(&unset, m, n));
+        first.simulate(cfg, &mut a).map_err(|e| e.to_string())?;
+        let w = a.2.data().to_f32();
+        let mut b = (pdl::tensor(&w, m, n), pdl::tensor(&x, m, n), pdl::tensor(&unset, m, n));
+        second.simulate(cfg, &mut b).map_err(|e| e.to_string())?;
+        Some(vec![bytes_of(a.2.data()), bytes_of(b.2.data())])
+    } else {
+        None
+    };
+    // y = (u + v) + x, w rounded to Float32 first, as both kernels store it.
+    let w: Vec<f64> = u.iter().zip(&v).map(|(&a, &b)| (a + b) as f64).collect();
+    let y = w.iter().zip(&x).map(|(&a, &b)| a + b as f64).collect();
+    Ok(vec![PortRun {
+        port: "programmatic_dependent_launch",
+        gpu: vec![gpu.0, gpu.1],
+        sim,
+        reference: vec![w, y],
+        reason: None,
+        bound: None,
+    }])
 }
 
 /// How one output compares.
@@ -841,14 +1228,33 @@ fn run_case(case: &Case, dev: &Device, sim: bool) -> Vec<Row> {
         Err(e) => return vec![row("-", "error", String::new(), Some(e))],
     };
     let mut rows = vec![];
-    for run in runs {
+    for mut run in runs {
+        let suffix = if run.port == case.example { String::new() } else { format!(".{}", run.port) };
+        let saved = |name: &str| case.dir.join(format!("{name}{suffix}.rs.bin"));
+        if dev.ctx.is_none() {
+            // `--sim-only`: the GPU's outputs are those an earlier run saved.
+            for (i, out) in case.outputs.iter().enumerate() {
+                match std::fs::read(saved(&out.name)) {
+                    Ok(b) => run.gpu[i] = b,
+                    Err(e) => {
+                        return vec![row(
+                            run.port,
+                            "error",
+                            String::new(),
+                            Some(format!("{}: {e}", saved(&out.name).display())),
+                        )];
+                    }
+                }
+            }
+        }
         let mut verdict = "identical";
         let mut details = vec![];
         let mut notes = vec![];
         for (i, out) in case.outputs.iter().enumerate() {
             let port = &run.gpu[i];
-            let suffix = if run.port == case.example { String::new() } else { format!(".{}", run.port) };
-            let _ = std::fs::write(case.dir.join(format!("{}{suffix}.rs.bin", out.name)), port);
+            if dev.ctx.is_some() {
+                let _ = std::fs::write(saved(&out.name), port);
+            }
             if port.len() != out.bytes.len() {
                 verdict = "FAULT";
                 notes.push(format!(
@@ -941,6 +1347,7 @@ fn run_case(case: &Case, dev: &Device, sim: bool) -> Vec<Row> {
 /// Compares every case in `dir` (or those named in `only`). Returns whether none is a fault.
 pub fn run(dir: &Path, args: &[String]) -> Result<bool, String> {
     let sim = !args.iter().any(|a| a == "--no-sim");
+    let sim_only = args.iter().any(|a| a == "--sim-only");
     let contract = !args.iter().any(|a| a == "--no-fp-contract");
     let only: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let mut cases = vec![];
@@ -968,13 +1375,39 @@ pub fn run(dir: &Path, args: &[String]) -> Result<bool, String> {
             *e = (size(c), c.name.clone());
         }
     }
-    let ctx = CudaContext::new(0).map_err(|e| e.to_string())?;
     let toolchain = Toolchain::discover().ok_or("no mlir-opt found (set CUTE_MLIR_OPT)")?;
-    println!("{} (compute capability {}.{})\n", ctx.name(), ctx.compute_capability().0, ctx.compute_capability().1);
-    let dev = Device { ctx, toolchain, contract };
+    // The GPU's compute capability and SM count are kept in DIR/device.txt for `--sim-only`.
+    let device_file = dir.join("device.txt");
+    let dev = if sim_only {
+        let text = std::fs::read_to_string(&device_file)
+            .map_err(|e| format!("{}: {e} (run on the GPU first)", device_file.display()))?;
+        let f: Vec<&str> = text.split_whitespace().collect();
+        let [name, sm_version, sm_count] = f.as_slice() else {
+            return Err(format!("{}: cannot read `{text}`", device_file.display()));
+        };
+        println!("simulator only, against the outputs saved from {name} (sm_{sm_version})\n");
+        let num = |v: &str| v.parse::<u32>().map_err(|e| format!("{}: {e}", device_file.display()));
+        Device { ctx: None, toolchain, contract, sm_version: num(sm_version)?, sm_count: num(sm_count)? }
+    } else {
+        let ctx = CudaContext::new(0).map_err(|e| e.to_string())?;
+        let (major, minor) = ctx.compute_capability();
+        println!("{} (compute capability {major}.{minor})\n", ctx.name());
+        let sm_count = cute::cuda::HardwareInfo::new(0)
+            .and_then(|h| h.get_device_multiprocessor_count())
+            .map_err(|e| e.to_string())?;
+        let sm_version = (major * 10 + minor) as u32;
+        let name = ctx.name().replace(' ', "-");
+        std::fs::write(&device_file, format!("{name} {sm_version} {sm_count}\n"))
+            .map_err(|e| format!("{}: {e}", device_file.display()))?;
+        Device { ctx: Some(ctx), toolchain, contract, sm_version, sm_count }
+    };
     let mut rows = vec![];
     for c in &cases {
-        let sim_this = sim && smallest.get(&group(c)).is_some_and(|(_, n)| *n == c.name);
+        let smallest_of_group = smallest.get(&group(c)).is_some_and(|(_, n)| *n == c.name);
+        if sim_only && !smallest_of_group {
+            continue;
+        }
+        let sim_this = sim && smallest_of_group;
         for r in run_case(c, &dev, sim_this) {
             println!("{:<40} {:<17} {:<9} sim {:<11} {}", r.case, r.port, r.verdict, r.sim, r.detail);
             if let Some(n) = &r.note {

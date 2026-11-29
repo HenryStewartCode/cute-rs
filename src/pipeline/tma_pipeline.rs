@@ -52,6 +52,11 @@ pub struct PipelineTmaAsyncOptions {
     /// [`pipeline_init_arrive`](super::pipeline_init_arrive) and
     /// [`pipeline_init_wait`](super::pipeline_init_wait).
     pub defer_sync: bool,
+    /// Release a peer CTA's stage at CTA scope (`mbarrier.arrive.shared::cluster`,
+    /// the PTX default), as CuTe DSL and CUTLASS do, instead of at cluster scope
+    /// (see "Cluster scope" in [`PipelineTmaAsync`]). On sm_90 `ptxas` puts a
+    /// `MEMBAR.ALL.GPU` before each cluster-scope release; this leaves it out.
+    pub peer_release_cta_scope: bool,
     /// A name for profiling; the barrier arrays are named `{name}.full`
     /// and `{name}.empty`.
     pub name: String,
@@ -66,6 +71,7 @@ impl Default for PipelineTmaAsyncOptions {
             mcast_mode_mn: (1, 1),
             enable_multicast_signaling: false,
             defer_sync: false,
+            peer_release_cta_scope: false,
             name: String::new(),
         }
     }
@@ -131,6 +137,7 @@ pub struct PipelineTmaAsync {
     dst_rank: Option<Int32>,
     is_signaling_thread: Boolean,
     cta_layout_vmnk: Layout,
+    peer_release_scope: MemScopeKind,
 }
 
 /// The `(1, 1, 1, 1)` cluster of a single CTA.
@@ -329,6 +336,7 @@ impl PipelineTmaAsync {
             dst_rank,
             is_signaling_thread,
             cta_layout_vmnk,
+            peer_release_scope: if options.peer_release_cta_scope { MemScopeKind::Cta } else { MemScopeKind::Cluster },
         }
     }
 
@@ -430,7 +438,9 @@ impl Pipeline for PipelineTmaAsync {
     /// The signalling lanes arrive on the empty barrier of their
     /// destination CTA (this CTA's for one CTA). In a cluster the arrival
     /// is a release at cluster scope (`mbarrier.arrive.release.cluster`
-    /// through `mapa`); see the type's docs.
+    /// through `mapa`), or at CTA scope with
+    /// [`peer_release_cta_scope`](PipelineTmaAsyncOptions::peer_release_cta_scope);
+    /// see the type's docs.
     #[track_caller]
     fn consumer_release<S: StageState>(&self, state: &S) {
         let release = || match self.dst_rank {
@@ -440,7 +450,7 @@ impl Pipeline for PipelineTmaAsync {
                 1,
                 MbarrierOptions {
                     peer_cta_rank_in_cluster: Some(rank),
-                    scope: Some(MemScopeKind::Cluster),
+                    scope: Some(self.peer_release_scope),
                     ..Default::default()
                 },
             ),

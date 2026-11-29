@@ -6,6 +6,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- `examples/hopper_fmha.rs` takes the precise logarithm for the log-sum-exp, as the original
+  does (it took `lg2.approx`, and a fifth to a half of the rows differed from CuTe DSL's by an
+  ulp or two).
 - The simulator, where random kernels on an RTX 2000 Ada disagreed with it: `mma.sync` gives the
   canonical NaN, skips a sparse A's pruned elements and adds each product with one rounding; a
   Float64 NaN keeps its payload when converted to Float16; a 128-bit value yielded by an `if`
@@ -88,6 +91,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `PipelineTmaAsyncOptions::peer_release_cta_scope` and `pipeline::with_wait_time_limit`.
+- `cutedsl-check outputs` and `sched` on an H100: the Hopper examples' outputs (183 runs, none
+  at fault after the fix above) and the tile scheduler in real clusters; `gemm_speed` and
+  `time_gemms.py` time the Hopper GEMMs and the FMHA.
 - `examples/missing_wait.rs`: the simulator reporting a `cp.async` copy read without its wait, a
   mistake that passes when the copy happens to finish in time. The README opens with it.
 - `tests/random_kernels.rs`: a seeded generator of random kernels for the simulator, compared
@@ -137,6 +144,11 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- The Hopper ports follow the originals in three more ways, and on an H100 now run level with
+  CuTe DSL's builds of them (`docs/testing.md`): `hopper_gemm` and `hopper_persistent_gemm`
+  release a peer CTA's stage with a CTA-scope arrive (12 to 15% faster; `peer_release_cluster_scope`
+  gives the cluster-scope one back), `hopper_fmha` waits with `try_wait` and a time hint (the
+  causal case 18% faster), and the persistent GEMM and the FMHA set `.minnctapersm 1`.
 - `examples/tensorop_gemm.rs` has the original's block rasterization, register pipeline, B
   permutation (four matrices per `ldmatrix`) and 4 stages, by default for Float16 and BFloat16.
   At 4096^3 Float16 on an RTX 2000 Ada it takes 3.6 ms where it took 6.3; `docs/testing.md`.

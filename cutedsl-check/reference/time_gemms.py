@@ -14,6 +14,18 @@ its own pair of CUDA events, all queued before the host waits. The same shapes a
 then timed through cuBLAS: `torch.matmul` (Float16 or BFloat16 C, and Float32 C through
 `torch.mm(..., out_dtype=)` where this PyTorch has it), `torch._scaled_mm` for E4M3, and Float32
 `torch.matmul` with TF32 off for sgemm. Inputs are uniform in [-1, 1), rounded to the type.
+
+The Hopper cases: `hopper.f16[+tMxN][+cMxN].MxNxK` runs dense_gemm.py's
+`HopperWgmmaGemmKernel` and `hpersist.f16[+tMxN][+cMxN][+swS][+rn].MxNxK`
+dense_gemm_persistent.py's `HopperWgmmaGemmPersistentKernel` (swizzle S, rastering along N
+with `rn`; `max_active_clusters` from `HardwareInfo`), Float16 A, B and C (K-major A and B,
+N-major C), a Float32 accumulator, tile and cluster as given (default 128x256 and 2x1), the
+tensors marked dynamic as the examples' `run` marks them; then `torch.matmul`.
+`fmha.f16[+causal][+nN][+static].BxHxSxD` runs fmha.py's `HopperFusedMultiHeadAttentionForward`
+(MMA tile 64xN, default 128; persistent unless `static`; the window mask with a right window
+of 0 for `causal`, `1/sqrt(D)` as the softmax scale), H query and key heads, then PyTorch's
+`scaled_dot_product_attention` on the same (B, S, H, D) buffers seen as (B, H, S, D).
+
 `CUTE_DSL_KEEP_PTX`, `CUTE_DSL_KEEP_CUBIN` and `CUTE_DSL_DUMP_DIR` in the environment keep
 NVIDIA's PTX and cubin. The example files are only read.
 """
@@ -188,6 +200,114 @@ def sgemm(gen, majors, mnk, a_arg, torch_only):
            time_it(lambda: torch.matmul(a_dev, bt), a_arg.warmup, a_arg.reps), f"rel_err {rel_err(c, ref):.1e}")
 
 
+def options(variant, defaults):
+    """`TYPE+opt+...`: the type, then `tMxN`, `cMxN`, `swS`, `nN` and flags, over `defaults`."""
+    ty, *opts = variant.split("+")
+    o = dict(defaults)
+    for opt in opts:
+        if opt[0] in "tc" and "x" in opt:
+            o[opt[0]] = tuple(int(x) for x in opt[1:].split("x"))
+        elif opt.startswith("sw"):
+            o["sw"] = int(opt[2:])
+        elif opt[0] == "n" and opt[1:].isdigit():
+            o["n"] = int(opt[1:])
+        else:
+            o[opt] = True
+    return ty, o
+
+
+def mkl(gen, l, rows, cols, ty):
+    """A (rows, cols, l) tensor with `cols` contiguous, as the examples' `create_and_permute_tensor`."""
+    from cutlass.cute.runtime import from_dlpack
+
+    t = uniform(gen, (l, rows, cols), ty).cuda().permute(1, 2, 0)
+    return t, from_dlpack(t, assumed_align=16).mark_layout_dynamic(leading_dim=1)
+
+
+def hopper(gen, family, variant, mnk, a_arg, torch_only):
+    import cutlass
+    import cutlass.utils as utils
+
+    m, n, k = mnk
+    ty, o = options(variant, {"t": (128, 256), "c": (2, 1), "sw": 1})
+    a, a_t = mkl(gen, 1, m, k, ty)
+    b, b_t = mkl(gen, 1, n, k, ty)
+    a2, b2 = a[:, :, 0], b[:, :, 0]
+    ref = a2.float() @ b2.float().t()
+    if not torch_only:
+        c, c_t = mkl(gen, 1, m, n, ty)
+        s = stream()
+        import cutlass.cute as cute
+
+        if family == "hopper":
+            mod = load("cute/hopper/kernel/dense_gemm/dense_gemm.py")
+            gemm = mod.HopperWgmmaGemmKernel(cutlass.Float32, o["t"], o["c"])
+            fn = cute.compile(gemm, a_t, b_t, c_t, s)
+        else:
+            mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py")
+            gemm = mod.HopperWgmmaGemmPersistentKernel(cutlass.Float32, o["t"], o["c"], o["sw"], not o.get("rn"))
+            clusters = utils.HardwareInfo().get_max_active_clusters(o["c"][0] * o["c"][1])
+            fn = cute.compile(gemm, a_t, b_t, c_t, clusters, s)
+        times = time_it(lambda: fn(a_t, b_t, c_t, s), a_arg.warmup, a_arg.reps)
+        err = ((c[:, :, 0].float() - ref).abs().max() / ref.abs().max()).item()
+        report(f"cutedsl {family}.{variant}.{m}x{n}x{k}", mnk, times, f"rel_err {err:.1e}")
+    bt = b2.t()
+    c = torch.matmul(a2, bt)
+    err = ((c.float() - ref).abs().max() / ref.abs().max()).item()
+    report(f"torch.matmul {ty}->{ty} {m}x{n}x{k}", mnk, time_it(lambda: torch.matmul(a2, bt), a_arg.warmup,
+           a_arg.reps), f"rel_err {err:.1e}")
+
+
+def fmha(gen, variant, dims, a_arg, torch_only):
+    import math
+
+    import cutlass
+    import cutlass.cute as cute
+    from cutlass.cute.runtime import from_dlpack
+
+    bsz, h, s_len, d = dims
+    ty, o = options(variant, {"n": 128})
+    causal = bool(o.get("causal"))
+    full = 4 * bsz * h * s_len * s_len * d
+    flops = full / 2 if causal else full
+    # (B, S, H, D) buffers.
+    q, k, v = (uniform(gen, (bsz, s_len, h, d), ty).cuda() for _ in range(3))
+    sdpa = torch.nn.functional.scaled_dot_product_attention
+    qt, kt, vt = (x.transpose(1, 2) for x in (q, k, v))
+    ref = sdpa(qt, kt, vt, is_causal=causal).transpose(1, 2).float()
+
+    def rep(name, times, note):
+        median, low = times
+        print(f"{name:<44} {median:>10.4f} {low:>10.4f} {flops / (median * 1e-3) / 1e12:>8.2f}  {note}", flush=True)
+
+    if not torch_only:
+        mod = load("cute/hopper/kernel/attention/fmha.py")
+        from helpers import fmha_helpers
+
+        out = torch.zeros_like(q)
+        lse = torch.zeros((bsz, s_len, h, 1, 1), dtype=torch.float32, device="cuda")
+
+        def view(t):
+            # (B, S, H_k, H_r, D) -> (S, D, H_r, H_k, B), as fmha.py's create_and_permute_tensor.
+            t5 = t.reshape(t.shape[0], t.shape[1], t.shape[2], 1, t.shape[3]).permute(1, 4, 3, 2, 0)
+            return from_dlpack(t5, assumed_align=16).mark_layout_dynamic(leading_dim=1)
+
+        tensors = [view(x) for x in (q, k, v, out)] + [view(lse.reshape(bsz, s_len, h, 1))]
+        kernel = mod.HopperFusedMultiHeadAttentionForward(
+            cutlass.Float32, cutlass.Float32, (64, o["n"], d), not o.get("static"), fmha_helpers.MaskEnum.WINDOW_MASK
+        )
+        scale = 1.0 / math.sqrt(d)
+        scales = (scale * 1.4426950408889634074, scale, 1.0)
+        window = (None, cutlass.Int32(0) if causal else None)
+        s = stream()
+        fn = cute.compile(kernel, *tensors, *scales, *window, s)
+        times = time_it(lambda: fn(*tensors, *scales, *window, s), a_arg.warmup, a_arg.reps)
+        rep(f"cutedsl fmha.{variant}.{bsz}x{h}x{s_len}x{d}", times,
+            f"max |O - SDPA| {(out.float() - ref).abs().max().item():.1e}")
+    rep(f"torch SDPA {ty}{' causal' if causal else ''} {bsz}x{h}x{s_len}x{d}",
+        time_it(lambda: sdpa(qt, kt, vt, is_causal=causal), a_arg.warmup, a_arg.reps), "")
+
+
 def main():
     global EXAMPLES
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -198,6 +318,8 @@ def main():
     ap.add_argument("cases", nargs="+")
     a = ap.parse_args()
     EXAMPLES = os.path.abspath(a.examples)
+    # fmha.py imports `helpers.fmha_helpers` from the examples' root.
+    sys.path.insert(0, EXAMPLES)
     sys.modules.setdefault("pytest", _Stub("pytest"))
     print(f"# {torch.cuda.get_device_name()}, torch {torch.__version__}, {a.warmup} warmup, {a.reps} timed")
     print(f"# {'case':<42} {'median_ms':>10} {'min_ms':>10} {'TFLOP/s':>8}")
@@ -209,6 +331,10 @@ def main():
             tensorop(gen, variant, mnk, a, a.torch_only)
         elif family == "sgemm":
             sgemm(gen, variant, mnk, a, a.torch_only)
+        elif family in ("hopper", "hpersist"):
+            hopper(gen, family, variant, mnk, a, a.torch_only)
+        elif family == "fmha":
+            fmha(gen, variant, mnk, a, a.torch_only)
         else:
             sys.exit(f"no family {family}")
 

@@ -20,12 +20,14 @@ modules with their directory on `sys.path`. Examples that compile with
 `--enable-tvm-ffi` are compiled here without it (TVM FFI changes how the host
 passes arguments, not the kernel), and get DLPack tensors.
 
-The cases are those an sm_89 GPU runs: the examples that need no Hopper or
-Blackwell instruction. Of the ported examples that might, warp_named_barrier.py,
-pipeline_software_fill.py and cp_async_mbarrier_arrive_cta.py do not compile for
-sm_89 (their mbarrier waits need sm_90), redux_sync.py's kernels 2 to 4 are
-sm_100 only, and fp4_x2_tensor.py and cooperative_launch.py write no tensor. A
-case that fails is reported and the others still run.
+The cases are those an sm_89 GPU runs (the examples that need no Hopper or
+Blackwell instruction) and, on an sm_90 GPU, those that need Hopper: the Hopper
+GEMMs and attention, the TMA tutorials, the task-scheduling TMA copies, the
+mbarrier primitives (whose waits need sm_90), RMSNorm split across clusters, and
+BFloat16 sums (`red` of BFloat16 needs sm_90). On an older GPU the sm_90 cases
+are skipped. redux_sync.py's kernels 2 to 4 are sm_100 only, and
+fp4_x2_tensor.py and cooperative_launch.py write no tensor. A case that fails is
+reported and the others still run.
 """
 
 import argparse
@@ -53,6 +55,7 @@ TORCH_TYPES = {
     "bf16": torch.bfloat16,
     "i32": torch.int32,
     "i16": torch.int16,
+    "i8": torch.int8,
     "u8": torch.uint8,
     "e4m3": torch.float8_e4m3fn,
     "e5m2": torch.float8_e5m2,
@@ -62,6 +65,8 @@ CUTLASS_TYPES = {
     "f16": cutlass.Float16,
     "bf16": cutlass.BFloat16,
     "i32": cutlass.Int32,
+    "i8": cutlass.Int8,
+    "u8": cutlass.Uint8,
     "e4m3": cutlass.Float8E4M3FN,
     "e5m2": cutlass.Float8E5M2,
 }
@@ -455,6 +460,220 @@ def ts_copy_grid_stride(gen, n, blocks, warps):
     return c
 
 
+# ---------------------------------------------------------------------------
+# The cases that need sm_90
+# ---------------------------------------------------------------------------
+
+
+def hopper_gemm(gen, m, n, k, l, ab, acc, c_ty, majors, tile, cluster, persistent=None):
+    """dense_gemm.py's HopperWgmmaGemmKernel, or with `persistent` = (swizzle_size,
+    raster_along_m, max_active_clusters) dense_gemm_persistent.py's
+    HopperWgmmaGemmPersistentKernel. Each tensor is saved in memory order, as the example's
+    create_and_permute_tensor lays it out: A (L, K, M) if M-major else (L, M, K), B (L, K, N) or
+    (L, N, K), C (L, N, M) or (L, M, N). max_active_clusters 0 is the device's
+    (`HardwareInfo().get_max_active_clusters`)."""
+    a_ty, b_ty = ab
+    a_major, b_major, c_major = majors
+    params = dict(m=m, n=n, k=k, l=l, a=a_ty, b=b_ty, acc=acc, c=c_ty, majors=majors,
+                  tile=f"{tile[0]}x{tile[1]}", cluster=f"{cluster[0]}x{cluster[1]}")
+    if persistent:
+        swizzle, raster_m, clusters = persistent
+        if clusters == 0:
+            clusters = cutlass.utils.HardwareInfo().get_max_active_clusters(cluster[0] * cluster[1])
+        params.update(swizzle=swizzle, raster_m=str(raster_m).lower(), clusters=clusters)
+        mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py")
+        c = Case("hopper_persistent_gemm", **params)
+    else:
+        mod = load("cute/hopper/kernel/dense_gemm/dense_gemm.py")
+        c = Case("hopper_gemm", **params)
+
+    def operand(name, ty, mode0, mode1, mode0_major, values=True):
+        shape = (l, mode1, mode0) if mode0_major else (l, mode0, mode1)
+        if not values:
+            dev = sentinel(shape, ty)
+        elif ty == "i8":
+            dev = c.input(name, ty, integers(gen, shape, -8, 8, "i8")).cuda()
+        elif ty == "u8":
+            dev = c.input(name, ty, integers(gen, shape, 0, 16, "u8")).cuda()
+        else:
+            dev = c.input(name, ty, normal(gen, shape, ty)).cuda()
+        storage = dev.view(torch.uint8) if ty in ("e4m3", "e5m2") else dev
+        t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=16)
+        t.element_type = CUTLASS_TYPES[ty]
+        return dev, t.mark_layout_dynamic(leading_dim=0 if mode0_major else 1)
+
+    _, m_a = operand("a", a_ty, m, k, a_major == "m")
+    _, m_b = operand("b", b_ty, n, k, b_major == "n")
+    c_dev, m_c = operand("c", c_ty, m, n, c_major == "m", values=False)
+    s = stream()
+    if persistent:
+        gemm = mod.HopperWgmmaGemmPersistentKernel(CUTLASS_TYPES[acc], tile, cluster, swizzle, raster_m)
+        cute.compile(gemm, m_a, m_b, m_c, clusters, s)(m_a, m_b, m_c, s)
+    else:
+        gemm = mod.HopperWgmmaGemmKernel(CUTLASS_TYPES[acc], tile, cluster)
+        cute.compile(gemm, m_a, m_b, m_c, s)(m_a, m_b, m_c, s)
+    torch.cuda.synchronize()
+    c.output("c", c_ty, c_dev)
+    return c
+
+
+def hopper_fmha(gen, b, s_q, s_k, h, h_k, d, ty, tile, persistent, causal=False, window=(None, None),
+                bottom_right=False):
+    """fmha.py's HopperFusedMultiHeadAttentionForward with the mask `run` picks. Q and O are
+    saved in memory order (B, S_q, H_k, H_r, D), K and V (B, S_k, H_k, D), the log-sum-exp
+    (B, S_q, H_k, H_r). Inputs are uniform in [-1, 1) in the input type; the softmax scale is
+    1/sqrt(D) (rounded to Float32, as are the other scales, and saved as such)."""
+    sys.path.insert(0, EXAMPLES)  # fmha.py imports `helpers.fmha_helpers`
+    mod = load("cute/hopper/kernel/attention/fmha.py")
+    h_r = h // h_k
+    wl, wr = window
+    if causal:
+        wr = 0
+    mask = mod.fmha_utils.MaskEnum.WINDOW_MASK_INFERENCE if bottom_right else mod.fmha_utils.MaskEnum.WINDOW_MASK
+    if wl is None and wr is None and s_k % tile[1] != 0:
+        mask = mod.fmha_utils.MaskEnum.RESIDUAL_MASK
+    f32 = lambda x: float(np.float32(x))
+    scale = f32(1.0 / np.sqrt(d))
+    scale_log2 = f32(scale * 1.4426950408889634074)
+    c = Case("hopper_fmha", b=b, s_q=s_q, s_k=s_k, h=h, h_k=h_k, d=d, dtype=ty, tile=f"{tile[0]}x{tile[1]}",
+             persistent=str(persistent).lower(), window_left="none" if wl is None else wl,
+             window_right="none" if wr is None else wr, bottom_right=str(bottom_right).lower(),
+             mask=mask.name, scale_softmax=repr(scale), scale_softmax_log2=repr(scale_log2), scale_output=1.0)
+
+    def tensor(name, shape, ty_, role):
+        if role == "input":
+            dev = c.input(name, ty_, uniform(gen, shape, ty_)).cuda()
+        else:
+            dev = sentinel(shape, ty_)
+        t = from_dlpack(dev.permute(1, 4, 3, 2, 0), assumed_align=16)
+        t.element_type = CUTLASS_TYPES[ty_]
+        return dev, t.mark_layout_dynamic(leading_dim=1)
+
+    _, q = tensor("q", (b, s_q, h_k, h_r, d), ty, "input")
+    _, k = tensor("k", (b, s_k, h_k, 1, d), ty, "input")
+    _, v = tensor("v", (b, s_k, h_k, 1, d), ty, "input")
+    o_dev, o = tensor("o", (b, s_q, h_k, h_r, d), ty, "output")
+    lse_dev, lse = tensor("lse", (b, s_q, h_k, h_r, 1), "f32", "output")
+    fmha = mod.HopperFusedMultiHeadAttentionForward(cutlass.Float32, cutlass.Float32, (*tile, d), persistent, mask)
+    i32 = lambda x: None if x is None else cutlass.Int32(x)
+    s = stream()
+    fn = cute.compile(fmha, q, k, v, o, lse, scale_log2, scale, 1.0, i32(wl), i32(wr), s)
+    fn(q, k, v, o, lse, scale_log2, scale, 1.0, i32(wl), i32(wr), s)
+    torch.cuda.synchronize()
+    c.output("o", ty, o_dev)
+    c.output("lse", "f32", lse_dev.reshape(b, s_q, h_k, h_r))
+    return c
+
+
+def mbarrier_pipe(gen, example, stages, num_tiles):
+    """warp_named_barrier.py (dst is the sum of src's tiles) or pipeline_software_fill.py (dst is
+    src), compiled on the actual tensors with `host`."""
+    mod = load(f"experimental/primitives/{example}.py")
+    c = Case(example, stages=stages, num_tiles=num_tiles)
+    tile = 32
+    src = c.input("src", "f32", normal(gen, (tile * num_tiles,), "f32")).cuda()
+    dst = sentinel((tile,) if example == "warp_named_barrier" else (tile * num_tiles,), "f32")
+    if example == "warp_named_barrier":
+        dst.zero_()  # the kernel adds into it (`run` passes zeros)
+    s_, d_ = from_dlpack(src, assumed_align=16), from_dlpack(dst, assumed_align=16)
+    extra = (stages,) if example == "warp_named_barrier" else (tile, stages)
+    fn = cute.compile(mod.host, s_, d_, cutlass.Int32(num_tiles), *extra)
+    fn(s_, d_, cutlass.Int32(num_tiles))
+    torch.cuda.synchronize()
+    c.output("dst", "f32", dst)
+    return c
+
+
+def cp_async_mbarrier_arrive(gen, kind):
+    """cp_async_mbarrier_arrive_cta.py (dst is src, 128 Float32) or _cluster.py (dst is the first
+    4 elements of each CTA's 128-element tile)."""
+    mod = load(f"experimental/primitives/cp_async_mbarrier_arrive_{kind}.py")
+    c = Case("cp_async_mbarrier_arrive", kind=kind)
+    n = 128 if kind == "cta" else 256
+    src = c.input("src", "f32", normal(gen, (n,), "f32")).cuda()
+    dst = sentinel((n if kind == "cta" else 8,), "f32")
+    s_, d_ = from_dlpack(src, assumed_align=16), from_dlpack(dst, assumed_align=16)
+    cute.compile(mod.host, s_, d_)(s_, d_)
+    torch.cuda.synchronize()
+    c.output("dst", "f32", dst)
+    return c
+
+
+def tma_tutorial(gen, which, m, n):
+    """tma_v0.py's copy (dst is src) or tma_v1.py's transpose (dst (N, M) is src transposed),
+    Float16, as the tutorials mark the tensors."""
+    path = "cute/blackwell/tutorial/tutorial_tma/" + ("tma_v0.py" if which == "tma_copy" else "tma_v1.py")
+    mod = load(path)
+    c = Case(which, m=m, n=n)
+    a = c.input("src", "f16", normal(gen, (m, n), "f16")).cuda()
+    b = sentinel((m, n) if which == "tma_copy" else (n, m), "f16")
+
+    def mark(t):
+        return (from_dlpack(t, assumed_align=16).mark_layout_dynamic(leading_dim=1)
+                .mark_compact_shape_dynamic(mode=1, divisibility=16))
+
+    kernel = mod.Sm100SimpleCopyKernel() if which == "tma_copy" else mod.Sm100MatrixTransposeKernelV1()
+    a_, b_ = mark(a), mark(b)
+    cute.compile(kernel, a_, b_)(a_, b_)
+    torch.cuda.synchronize()
+    c.output("dst", "f16", b)
+    return c
+
+
+def ts_copy_tma(gen, rows, cols):
+    """The task-scheduling tutorial's TMA copy (`tma_copy_kernel_host`, the TaskManager kernel)."""
+    mod = load("experimental/task_scheduling/blackwell/tutorial/01_copy_basics_ts/02_copy_tma.py")
+    c = Case("ts_copy_tma", rows=rows, cols=cols)
+    a = c.input("src", "f16", normal(gen, (rows, cols), "f16")).cuda()
+    b = sentinel((rows, cols), "f16")
+    a_, b_ = from_dlpack(a), from_dlpack(b)
+    fn = cute.compile[cute.FrontendNext](mod.tma_copy_kernel_host, (rows, cols), a_, b_, False)
+    fn((rows, cols), a_, b_, False)
+    torch.cuda.synchronize()
+    c.output("dst", "f16", b)
+    return c
+
+
+def ts_merge_copy(gen, n, tma_for_b):
+    """The group-pipeline tutorial's Merge copy (`host_function`): DA is A, DB is B, with B loaded
+    by TMA or not (the module's `use_tma_for_b`)."""
+    mod = load("experimental/task_scheduling/blackwell/tutorial/07_group_pipeline_ts/01_merge_copy.py")
+    mod.use_tma_for_b = tma_for_b
+    c = Case("ts_merge_copy", n=n, tma_for_b=str(tma_for_b).lower())
+    a = c.input("a", "f16", normal(gen, (n,), "f16")).cuda()
+    b = c.input("b", "f16", normal(gen, (1, n), "f16")).cuda()
+    da, db = sentinel((n,), "f16"), sentinel((1, n), "f16")
+    ts = [from_dlpack(t).mark_layout_dynamic() for t in (a, b, da, db)]
+    fn = cute.compile[cute.FrontendNext](mod.host_function, *ts, n // 128)
+    fn(*ts)
+    torch.cuda.synchronize()
+    c.output("da", "f16", da)
+    c.output("db", "f16", db.reshape(n))
+    return c
+
+
+def programmatic_dependent_launch(gen, m, n):
+    """The PDL tutorial's two kernels in one stream, the second launched with `use_pdl`:
+    w = u + v, then y = w + x."""
+    mod = load("dsl_tutorials/programmatic_dependent_launch.py")
+    c = Case("programmatic_dependent_launch", m=m, n=n)
+    u, v, x = (c.input(name, "f32", normal(gen, (m, n), "f32")).cuda() for name in "uvx")
+    w, y = sentinel((m, n), "f32"), sentinel((m, n), "f32")
+    u_, v_, w_, x_, y_ = (from_dlpack(t).mark_layout_dynamic() for t in (u, v, w, x, y))
+    s = stream()
+    first = cute.compile(mod.elementwise_add, u_, v_, w_, s, True, is_first_kernel=True)
+    second = cute.compile(mod.elementwise_add, w_, x_, y_, s, True, is_first_kernel=False)
+    first(u_, v_, w_, s)
+    second(w_, x_, y_, s)
+    torch.cuda.synchronize()
+    c.output("w", "f32", w)
+    c.output("y", "f32", y)
+    return c
+
+
+# Cases skipped on a GPU older than sm_90 (filled in below).
+NEEDS_SM90 = set()
+
 CASES = {}
 for m, n in [(1024, 1024), (300, 512), (17, 130)]:
     CASES[f"elementwise_add.{m}x{n}"] = functools.partial(elementwise_add, m=m, n=n)
@@ -503,11 +722,100 @@ for n, blocks, warps in [(1000, 3, 8), (100000, 16, 4)]:
     CASES[f"ts_copy_grid_stride.{n}"] = functools.partial(ts_copy_grid_stride, n=n, blocks=blocks, warps=warps)
 
 
+def sm90(name, fn):
+    CASES[name] = fn
+    NEEDS_SM90.add(name)
+
+
+# Hopper GEMMs: (A, B), accumulator, C, majors, tile, cluster, problems. The group of a case is
+# its name without the problem, so the smallest problem of each configuration is simulated.
+GEMMS = [
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 128), (1, 1), [(128, 128, 64, 1), (1000, 776, 520, 1),
+                                                               (1024, 1024, 1024, 1)]),
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 128), (2, 1), [(256, 128, 64, 1), (1000, 776, 520, 1)]),
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 128), (1, 2), [(128, 256, 64, 1), (1000, 776, 520, 1)]),
+    (("f16", "f16"), "f32", "f16", "kkn", (64, 64), (2, 2), [(128, 128, 64, 1), (520, 392, 264, 1)]),
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 256), (1, 1), [(128, 256, 64, 1), (1024, 1024, 512, 1)]),
+    (("f16", "f16"), "f32", "f16", "mnm", (64, 128), (2, 1), [(128, 128, 64, 1), (512, 512, 256, 1)]),
+    (("f16", "f16"), "f32", "f16", "mkn", (64, 64), (2, 1), [(128, 64, 64, 3)]),
+    (("f16", "f16"), "f32", "f16", "knm", (128, 64), (1, 2), [(136, 128, 64, 1)]),
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 128), (1, 1), [(512, 384, 256, 4)]),
+    (("bf16", "bf16"), "f32", "bf16", "kkn", (128, 128), (2, 1), [(256, 128, 128, 1)]),
+    (("f16", "f16"), "f16", "f16", "kkn", (128, 128), (1, 2), [(128, 256, 128, 1), (1024, 1024, 1024, 1)]),
+    (("f16", "f16"), "f32", "f32", "kkm", (128, 128), (2, 1), [(256, 128, 64, 1)]),
+    (("e4m3", "e4m3"), "f32", "f16", "kkn", (128, 128), (1, 1), [(128, 128, 128, 1), (512, 512, 512, 1)]),
+    (("e4m3", "e5m2"), "f32", "f32", "kkn", (128, 128), (2, 1), [(256, 128, 144, 1)]),
+    (("e5m2", "e5m2"), "f32", "e5m2", "kkn", (128, 64), (2, 1), [(256, 64, 128, 1)]),
+    (("i8", "i8"), "i32", "i32", "kkn", (128, 128), (2, 1), [(512, 256, 384, 1)]),
+    (("u8", "i8"), "i32", "f16", "kkn", (64, 64), (1, 2), [(64, 128, 160, 1)]),
+]
+for ab, acc, c_ty, majors, tile, cluster, problems in GEMMS:
+    for mnkl in problems:
+        name = "hopper_gemm.{}.{}.{}.{}.{}x{}.{}x{}.{}x{}x{}x{}".format(
+            ab[0] if ab[0] == ab[1] else "x".join(ab), acc, c_ty, majors, *tile, *cluster, *mnkl)
+        sm90(name, functools.partial(hopper_gemm, m=mnkl[0], n=mnkl[1], k=mnkl[2], l=mnkl[3], ab=ab, acc=acc,
+                                     c_ty=c_ty, majors=majors, tile=tile, cluster=cluster))
+# Persistent: tile, cluster, swizzle, raster along M, problems with their cluster counts (0: the
+# device's).
+for tile, cluster, swizzle, raster_m in [((128, 128), (2, 1), 2, True), ((128, 128), (1, 2), 1, False),
+                                         ((128, 256), (1, 1), 4, True)]:
+    for mnkl, clusters in [((384, 256, 128, 1), 3), ((1024, 1024, 512, 1), 0), ((2000, 1032, 264, 2), 0),
+                           ((2000, 1032, 264, 2), 3)]:
+        name = "hopper_persistent_gemm.f16.{}x{}.{}x{}.s{}.{}.{}x{}x{}x{}c{}".format(
+            *tile, *cluster, swizzle, "m" if raster_m else "n", *mnkl, clusters or "dev")
+        sm90(name, functools.partial(hopper_gemm, m=mnkl[0], n=mnkl[1], k=mnkl[2], l=mnkl[3], ab=("f16", "f16"),
+                                     acc="f32", c_ty="f16", majors="kkn", tile=tile, cluster=cluster,
+                                     persistent=(swizzle, raster_m, clusters)))
+# Attention: (b, s_q, s_k, h, h_k, d), type, tile, persistent, mask options.
+FMHAS = [
+    ("f16", 64, (64, 128), False, dict(causal=True), [(1, 128, 200, 2, 1), (1, 512, 777, 4, 4)]),
+    ("f16", 64, (64, 128), True, dict(), [(2, 130, 200, 4, 2), (2, 1024, 1024, 8, 2)]),
+    ("f16", 64, (64, 128), True, dict(causal=True), [(1, 300, 300, 2, 1), (2, 1024, 1024, 8, 2)]),
+    ("f16", 64, (64, 64), False, dict(causal=True), [(1, 512, 777, 4, 4)]),
+    ("bf16", 64, (64, 128), True, dict(), [(1, 256, 256, 2, 2), (2, 1000, 1000, 4, 1)]),
+    ("f16", 128, (64, 128), True, dict(), [(1, 128, 128, 2, 2), (1, 1024, 1024, 4, 2)]),
+    ("f16", 64, (64, 128), True, dict(window=(64, 32)), [(1, 256, 256, 2, 1), (1, 1024, 1024, 4, 2)]),
+    ("f16", 64, (64, 128), True, dict(causal=True, bottom_right=True), [(1, 200, 300, 2, 1)]),
+]
+for ty, d, tile, persistent, opts, problems in FMHAS:
+    mask = ("causal" if opts.get("causal") else "window" if "window" in opts else "none") + (
+        ".br" if opts.get("bottom_right") else "")
+    for b, s_q, s_k, h, h_k in problems:
+        name = f"hopper_fmha.{ty}.d{d}.{tile[0]}x{tile[1]}.{'p' if persistent else 's'}.{mask}.{b}x{s_q}x{s_k}x{h}x{h_k}"
+        sm90(name, functools.partial(hopper_fmha, b=b, s_q=s_q, s_k=s_k, h=h, h_k=h_k, d=d, ty=ty, tile=tile,
+                                     persistent=persistent, **opts))
+for example in ["warp_named_barrier", "pipeline_software_fill"]:
+    for stages in [2, 4]:
+        for tiles in [8, 16]:
+            sm90(f"{example}.{stages}.{tiles}", functools.partial(mbarrier_pipe, example=example, stages=stages,
+                                                                  num_tiles=tiles))
+for kind in ["cta", "cluster"]:
+    sm90(f"cp_async_mbarrier_arrive.{kind}", functools.partial(cp_async_mbarrier_arrive, kind=kind))
+for m, n in [(512, 128), (256, 256), (200, 144), (1000, 2000)]:
+    sm90(f"tma_copy.{m}x{n}", functools.partial(tma_tutorial, which="tma_copy", m=m, n=n))
+for m, n in [(128, 128), (256, 128), (144, 208), (1024, 2048)]:
+    sm90(f"tma_transpose.{m}x{n}", functools.partial(tma_tutorial, which="tma_transpose", m=m, n=n))
+for rows, cols in [(6, 256), (256, 512)]:
+    sm90(f"ts_copy_tma.{rows}x{cols}", functools.partial(ts_copy_tma, rows=rows, cols=cols))
+for tma_for_b in [True, False]:
+    for n in [1024, 8192]:
+        sm90(f"ts_merge_copy.{'tma' if tma_for_b else 'plain'}.{n}",
+             functools.partial(ts_merge_copy, n=n, tma_for_b=tma_for_b))
+# Rows long enough that the example splits them across a cluster on sm_90 (2 to 8 CTAs).
+for ty, m, n in [("f16", 8, 24576), ("f16", 4, 131072), ("bf16", 8, 32768), ("f32", 8, 49152), ("f32", 3, 131072)]:
+    sm90(f"rmsnorm_cluster.cluster.{ty}.{m}x{n}", functools.partial(rmsnorm, ty=ty, m=m, n=n))
+for m, n in [(256, 256), (1000, 1024)]:
+    sm90(f"programmatic_dependent_launch.{m}x{n}", functools.partial(programmatic_dependent_launch, m=m, n=n))
+for data in ["example", "random"]:
+    sm90(f"block_reduce.bf16.add.{data}", functools.partial(block_reduce, ty="bf16", op="add", data=data))
+
+
 def main():
     global EXAMPLES
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--examples", required=True, help="examples/python/CuTeDSL of a CUTLASS checkout")
     ap.add_argument("--seed", type=int, default=20261129)
+    ap.add_argument("--list", action="store_true", help="print the names of the cases, record nothing")
     ap.add_argument("out")
     ap.add_argument("cases", nargs="*", help="case names, or prefixes of them")
     a = ap.parse_args()
@@ -516,6 +824,14 @@ def main():
     names = [n for n in CASES if not a.cases or any(n == c or n.startswith(c + ".") for c in a.cases)]
     if not names:
         sys.exit("no case matches")
+    if a.list:
+        print("\n".join(names))
+        return
+    if torch.cuda.get_device_capability()[0] < 9:
+        skipped = [n for n in names if n in NEEDS_SM90]
+        if skipped:
+            print(f"skipping {len(skipped)} cases that need sm_90")
+        names = [n for n in names if n not in NEEDS_SM90]
     failed = 0
     for i, name in enumerate(names):
         # Each case's inputs depend only on the seed and the case's name.

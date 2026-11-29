@@ -4,9 +4,9 @@
 //! of cute-rs's.
 //!
 //! A `grid` line is host arithmetic: the grid [`StaticPersistentTileScheduler::get_grid_shape`]
-//! gives and the params' cluster layout. A `tiles` line is the kernel `gen_sched.py` runs on the
-//! GPU, run here in cute-rs's simulator: each CTA walks its work tiles and writes their
-//! coordinates.
+//! gives and the params' cluster layout. A `tiles` line (one-CTA clusters) or `ctiles` line
+//! (clusters of the shape given) is the kernel `gen_sched.py` runs on the GPU, run here in
+//! cute-rs's simulator: each CTA walks its work tiles and writes their coordinates.
 
 use cute::prelude::*;
 use cute::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
@@ -37,15 +37,24 @@ fn params(
     )
 }
 
-/// The tiles each CTA of a one-CTA-cluster schedule is given, from cute-rs's simulator.
-fn tiles(problem: &[usize], swizzle_size: usize, raster_along_m: bool, max_clusters: usize) -> String {
-    let p = params(problem, [1, 1], swizzle_size, raster_along_m);
+/// The tiles each CTA of a schedule in clusters of `cluster` CTAs is given, from cute-rs's
+/// simulator.
+fn tiles(
+    problem: &[usize],
+    cluster: [usize; 2],
+    swizzle_size: usize,
+    raster_along_m: bool,
+    max_clusters: usize,
+) -> String {
+    let p = params(problem, cluster, swizzle_size, raster_along_m);
     let grid = p.get_grid_shape(max_clusters as u32);
-    // As `gen_sched.py`'s output tensor: (max_clusters, total, 3), row-major.
-    let total = problem.iter().product::<usize>() * 4;
+    // As `gen_sched.py`'s output tensor: (CTAs, total, 3), row-major.
+    let ctas = max_clusters * cluster[0] * cluster[1];
+    let total = (problem[0] + cluster[0] * 4) * (problem[1] + cluster[1] * 4) * problem[2];
     let kernel = Kernel::builder("sched_kernel").block_dim([1, 1, 1]).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(max_clusters * total * 3));
-        let cta = block_idx().z;
+        let out = param_tensor::<i32>("out", Layout::col_major(ctas * total * 3));
+        let (b, g) = (block_idx(), grid_dim());
+        let cta = b.x + g.x * (b.y + g.y * b.z);
         let sched = StaticPersistentTileScheduler::create(&p, block_idx(), grid_dim());
         let work = sched.initial_work_tile_info();
         while_carry(
@@ -61,10 +70,12 @@ fn tiles(problem: &[usize], swizzle_size: usize, raster_along_m: bool, max_clust
             },
         );
     });
-    let mut args = vec![KernelArg::i32(vec![-1; max_clusters * total * 3])];
-    kernel.simulate(LaunchConfig::new(grid, [1, 1, 1]), &mut args).unwrap_or_else(|e| panic!("simulator: {e}"));
+    let mut args = vec![KernelArg::i32(vec![-1; ctas * total * 3])];
+    let cfg = LaunchConfig::new(grid, [1, 1, 1]);
+    let cfg = if cluster == [1, 1] { cfg } else { cfg.with_cluster([cluster[0] as u32, cluster[1] as u32, 1]) };
+    kernel.simulate(cfg, &mut args).unwrap_or_else(|e| panic!("simulator: {e}"));
     let out = args[0].as_i32();
-    let ctas: Vec<String> = (0..max_clusters)
+    let ctas: Vec<String> = (0..ctas)
         .map(|c| {
             let tiles: Vec<String> = (0..total)
                 .map(|t| &out[(c * total + t) * 3..(c * total + t) * 3 + 3])
@@ -86,8 +97,22 @@ pub fn answer(op: &str, a: &[&str]) -> String {
             let [x, y, z] = p.get_grid_shape(a[4].parse().expect("a cluster count"));
             format!("({x},{y},{z});{}", p.problem_layout_ncluster_mnl()).replace(' ', "")
         }
-        "tiles" => {
-            tiles(&ints(a[0]), a[1].parse().expect("a swizzle size"), flag(a[2]), a[3].parse().expect("a count"))
+        "tiles" => tiles(
+            &ints(a[0]),
+            [1, 1],
+            a[1].parse().expect("a swizzle size"),
+            flag(a[2]),
+            a[3].parse().expect("a count"),
+        ),
+        "ctiles" => {
+            let c = ints(a[1]);
+            tiles(
+                &ints(a[0]),
+                [c[0], c[1]],
+                a[2].parse().expect("a swizzle size"),
+                flag(a[3]),
+                a[4].parse().expect("a count"),
+            )
         }
         _ => panic!("unknown operation {op}"),
     }

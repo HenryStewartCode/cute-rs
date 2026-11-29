@@ -248,6 +248,39 @@ fn ptx_and_ptxas_for_sm_90a() {
     }
 }
 
+/// What the example's build has that the PTX shows: the log-sum-exp takes the precise
+/// logarithm (`_math.log`; the kernel's only logarithm, so no `lg2.approx`), the mbarrier
+/// waits carry the example's suspend-time hint (`_optimized_mbarrier_wait`, 10 ms) and the
+/// launch bound has `.minnctapersm 1` (`min_blocks_per_mp=1`).
+#[test]
+fn precise_log_wait_hints_and_launch_bound() {
+    let Some(tc) = Toolchain::discover() else {
+        eprintln!("skipping: no mlir-opt found (set CUTE_MLIR_OPT)");
+        return;
+    };
+    let causal = Problem::new(1, 256, 256, 2, 1, 64).causal();
+    for fmha in [
+        fmha_for(&causal, (64, 128), F16, F16, true),
+        fmha_for(&Problem::new(1, 130, 200, 2, 1, 128), (64, 64), DType::BF16, DType::BF16, false),
+    ] {
+        let kernel = fmha.build();
+        let name = kernel.name().to_string();
+        let ptx = kernel.compile_ptx(&tc, Arch::Sm90a).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!ptx.contains("lg2.approx"), "{name}: the log-sum-exp takes an approximate logarithm");
+        assert!(ptx.contains(".minnctapersm 1"), "{name}: no .minnctapersm 1");
+        // `mbarrier.try_wait.parity.shared::cta.b64 p, [bar], parity, hint;`: a fourth operand.
+        let hinted = |ptx: &str| {
+            ptx.lines().filter(|l| l.contains("mbarrier.try_wait.parity") && l.matches(',').count() == 3).count()
+        };
+        assert!(hinted(&ptx) > 0, "{name}: no mbarrier wait with the suspend-time hint");
+        assert!(ptx.contains("10000000"), "{name}: the hint is not the example's 10 ms");
+        let mut plain = fmha.clone();
+        plain.wait_time_limit = None;
+        let ptx = plain.build().compile_ptx(&tc, Arch::Sm90a).unwrap();
+        assert_eq!(hinted(&ptx), 0, "{name}: a hinted wait without wait_time_limit");
+    }
+}
+
 /// `ptxas` on `PATH`.
 fn find_ptxas() -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;

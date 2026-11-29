@@ -255,8 +255,14 @@ impl HopperWgmmaGemmPersistentKernel {
 
     fn build_typed<A: Numeric, B: Numeric, C: Numeric, Acc: Numeric>(&self) -> Kernel {
         let gemm = self.clone();
-        Kernel::builder(self.name()).block_dim([self.threads_per_cta as u32, 1, 1]).target(Arch::Sm90a).build(
-            move || {
+        // `min_blocks_per_mp=1`, as the example launches it: PTX's `.minnctapersm 1`, without
+        // which ptxas cannot tell the registers at entry and ignores `setmaxnreg` when the
+        // block has 256 threads.
+        Kernel::builder(self.name())
+            .block_dim([self.threads_per_cta as u32, 1, 1])
+            .min_blocks_per_sm(1)
+            .target(Arch::Sm90a)
+            .build(move || {
                 let g = &gemm.base;
                 let (a_major_k, b_major_k, c_major_n) =
                     (g.a_layout.is_k_major_a(), g.b_layout.is_k_major_b(), g.c_layout.is_n_major_c());
@@ -298,8 +304,7 @@ impl HopperWgmmaGemmPersistentKernel {
                 let sched =
                     PersistentTileSchedulerParams::param("sched", gemm.cluster_shape_mnk(), gemm.sched_options());
                 gemm.call::<A, B, C, Acc>(&a, &b, &c, &sched);
-            },
-        )
+            })
     }
 
     /// `__call__`: the TMA atoms and tensors, the shared-memory layouts,
@@ -416,6 +421,8 @@ impl HopperWgmmaGemmPersistentKernel {
                 cta_layout_vmnk: Some(Layout::col_major((1, g.cluster_shape_mn.0, g.cluster_shape_mn.1, 1))),
                 tidx: Some(tidx),
                 defer_sync: true,
+                // A peer CTA's stage is released at CTA scope, as the example does.
+                peer_release_cta_scope: !g.peer_release_cluster_scope,
                 ..Default::default()
             },
         );

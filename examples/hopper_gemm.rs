@@ -179,6 +179,11 @@ pub struct HopperWgmmaGemmKernel {
     /// diagnostics tests): the empty barriers then expect more arrivals than
     /// the signalling lanes make, and the kernel hangs.
     pub consumers_in_threads: bool,
+    /// Release a peer CTA's stage at cluster scope (the library's default) instead of the
+    /// example's CTA scope: the simulator's race detector, which holds kernels to the PTX
+    /// memory model, asks for it when a stage is reused across a cluster. On sm_90 it costs
+    /// a `MEMBAR.ALL.GPU` per release (an 8192^3 GEMM on an H100 takes about 14% longer).
+    pub peer_release_cluster_scope: bool,
     // Set by `setup` (`__call__` reads them from the tensors).
     pub a_dtype: DType,
     pub b_dtype: DType,
@@ -217,6 +222,7 @@ impl HopperWgmmaGemmKernel {
             epi_tile: (0, 0),
             buffer_align_bytes: 1024,
             consumers_in_threads: false,
+            peer_release_cluster_scope: false,
             a_dtype: DType::F16,
             b_dtype: DType::F16,
             c_dtype: DType::F16,
@@ -546,6 +552,8 @@ impl HopperWgmmaGemmKernel {
                 cta_layout_vmnk: Some(Layout::col_major((1, self.cluster_shape_mn.0, self.cluster_shape_mn.1, 1))),
                 tidx: Some(tidx),
                 defer_sync: true,
+                // A peer CTA's stage is released at CTA scope, as the example does.
+                peer_release_cta_scope: !self.peer_release_cluster_scope,
                 ..Default::default()
             },
         );

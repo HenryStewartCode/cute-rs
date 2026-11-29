@@ -4,8 +4,8 @@ Asks NVIDIA's CuTe DSL and cute-rs the same questions and compares the answers. 
 covers the layout algebra (with static, negative, scaled-basis and runtime strides and extents),
 atoms and partitioning (which thread holds which element), the tcgen05 instruction shapes, the
 special instructions in the PTX of the example kernels and of small kernels for each pipeline
-class, the static persistent tile scheduler, and what the example kernels that run on an sm_89
-GPU compute.
+class, the static persistent tile scheduler (on an H100 in clusters of up to four CTAs), and
+what the example kernels that run on an sm_89 or an sm_90 GPU compute.
 
 ## How it works
 
@@ -249,8 +249,8 @@ duplicated or nested differently), `differs` (read by hand). The recorded PTX is
 output and is not kept in this repository.
 
 With CuTe DSL 4.8.1 (sm_80, sm_89, sm_90, sm_90a and sm_100a; no ported example targets
-sm_120a), 50 kernels of 36 examples: 18 agree, 6 differ in form only and 5 in layout only.
-The 21 the tool marks `differs` were read by hand. Instructions differ only where the port
+sm_120a), 50 kernels of 36 examples: 18 agree, 7 differ in form only and 5 in layout only.
+The 20 the tool marks `differs` were read by hand. Instructions differ only where the port
 or the library is documented to differ, or where one side spells the same operation another
 way. Every fence, wait and barrier of the DSL kernels has its counterpart in cute-rs (in three
 kernels a whole-CTA barrier for a named or cluster one), and the MMAs per main-loop iteration
@@ -266,12 +266,12 @@ are the same in every GEMM.
 | call_bypass_dlpack | sm_80 | by design | a one-element-per-thread GEMM stands in for `TensorOpGemm` (docs/examples.md) |
 | cooperative_launch | sm_80 | by design | the port counts arrivals with a relaxed atomic where the DSL prints; `atom.add` on a generic address in the DSL, `.global` in cute-rs |
 | tma_copy, tma_transpose | sm_90 | by design | cute-rs commits and waits for the TMA store before the CTA exits (commented in the examples); the DSL does not wait |
-| hopper_gemm | sm_90a | form | the remote `mbarrier.arrive` is `.release.cluster` in cute-rs, the default `.release.cta` in the DSL |
-| hopper_persistent_gemm | sm_90a | by design | `setmaxnreg.inc` 248 for 232 with one MMA warpgroup (examples/hopper_persistent_gemm.rs); the arrive scope as hopper_gemm |
-| hopper_fmha | sm_90a | by design | the DSL's spin-limited waits are left out (examples/hopper_fmha.rs); Q and O are 4-d tensors (5-d in the DSL); cute-rs drains the TMA stores before exit |
+| hopper_gemm | sm_90a | form | the DSL's TMA copies carry `.L2::cache_hint`; the remote `mbarrier.arrive` is the DSL's CTA-scope one since the port's `peer_release_cta_scope` |
+| hopper_persistent_gemm | sm_90a | by design | `setmaxnreg.inc` 248 for 232 with one MMA warpgroup (examples/hopper_persistent_gemm.rs); the DSL's text holds the producer loop twice |
+| hopper_fmha | sm_90a | by design | Q and O are 4-d tensors (5-d in the DSL); cute-rs drains the TMA stores before exit |
 | ts_merge_copy | sm_90a | form | B's TMA box is 1-d (2-d `(1, 128)` in the DSL); a CTA barrier for the 1-CTA cluster barrier at the end |
 | blackwell_dense_gemm.1cta, .2cta, blackwell_nvfp4_gemm, synthetic/activation/custom_epilogue_dense_gemm | sm_100a | by design | no batch mode `L`: 2-d TMA for 3-d; named barrier 2 and per-warp accumulator release (examples' headers); `.scale_vec::4X` for `.block16`; the EFC ports sync the CTA once (`bar.sync 0`) where the DSL syncs per pipeline and with named barrier 1 over all 224 threads |
-| blackwell_fp16_gemm.2, .3, .3_1, .4 | sm_100a | form | with a `(2, 1)` cluster the 2-CTA TMA load is the plain one (`cluster_shape_to_tma_atom`), the DSL's the multicast one with a one-CTA mask; CLC also reads the z coordinate; the arrive scope as hopper_gemm |
+| blackwell_fp16_gemm.2, .3, .3_1, .4 | sm_100a | form | with a `(2, 1)` cluster the 2-CTA TMA load is the plain one (`cluster_shape_to_tma_atom`), the DSL's the multicast one with a one-CTA mask; CLC also reads the z coordinate; the remote `mbarrier.arrive` is `.release.cluster` in cute-rs, the default `.release.cta` in the DSL |
 | ts_gemm_simple | sm_100a | by design | the TaskManager's TMEM allocator publishes with `bar.sync 0` where the tutorial uses named barriers 2 and 3 (examples/ts_gemm_simple.rs) |
 
 On every Blackwell kernel cute-rs also has `tcgen05.fence::before/after_thread_sync` around
@@ -308,20 +308,27 @@ the same instructions on both sides.
 `reference/gen_sched.py` records, for `StaticPersistentTileScheduler`, the grid
 `get_grid_shape` gives and the params' cluster layout for 1,008 host configurations (problem,
 cluster shape, swizzle, raster order, active clusters), and the tiles each CTA is given, from a
-kernel run on the GPU (one-CTA clusters, 72 configurations). `cutedsl-check sched FILE` computes
-the same, the kernel in cute-rs's simulator. With CuTe DSL 4.8.1 all 1,080 lines are the same.
-Found and fixed: the unswizzled cluster layout gives an extent of 1 the stride 0, as CuTe DSL's
-does.
+kernel run on the GPU: 72 configurations in one-CTA clusters (`tiles` lines), and on an sm_90 GPU
+240 in clusters of 2x1, 1x2, 2x2, 4x1 and 1x4 CTAs (`ctiles` lines: six problems, among them
+ones whose M or N is not a multiple of the cluster's, swizzle 1 and 2, both raster orders, 2
+and 5 active clusters), where each CTA of a cluster records its own tiles, padding tiles
+included. `cutedsl-check sched FILE` computes the same, the kernel in cute-rs's simulator with
+the same clusters. With CuTe DSL 4.8.1 on an H100 all 1,320 lines are the same (on the RTX 2000
+Ada, without the clustered lines, all 1,080). Found and fixed: the unswizzled cluster layout
+gives an extent of 1 the stride 0, as CuTe DSL's does.
 
 ```bash
 python cutedsl-check/reference/gen_sched.py sched.tsv
 cargo run --release -p cute-rs-cutedsl-check -- sched sched.tsv
 ```
 
+`--only host|device|clusters` records one kind of line and `--cluster 2x1` the clustered lines
+of one shape, so that a shared GPU is held in short runs; the files can be concatenated.
+
 ## Kernel outputs
 
 `reference/gen_outputs.py` runs NVIDIA's example kernels on seeded inputs on the GPU present and
-keeps the inputs and outputs (raw little-endian files and a `case.txt` naming the example, its
+keeps the inputs and outputs (the cases that need sm_90 are skipped on an older GPU) (raw little-endian files and a `case.txt` naming the example, its
 parameters and each tensor's type and shape); `cutedsl-check outputs DIR` runs the cute-rs port
 of each case on the same inputs on the same GPU and compares the outputs element by element. It
 needs the `cuda` feature. The script calls each example's own `@cute.jit` host function or kernel
@@ -333,6 +340,11 @@ capacity as dynamic shared memory, are given sm_89's. The example files are not 
 python cutedsl-check/reference/gen_outputs.py --examples cutlass/examples/python/CuTeDSL outputs/
 cargo run --release -p cute-rs-cutedsl-check --features cuda -- outputs outputs/
 ```
+
+Both take case names or prefixes of them (`hopper_gemm.f16`); `gen_outputs.py --list` prints
+the names. On a GPU shared with other work, `outputs --no-sim` holds it only while the ports
+compile and run, and a later `outputs --sim-only` simulates the smallest case of each group and
+compares the simulator with the GPU outputs that run saved, without touching the GPU.
 
 Where the bits differ, both sides are measured against a float64 reference computed from the
 inputs. A difference counts as explained only when the port is documented to compute the value
@@ -387,17 +399,64 @@ cute_ext_sgemm; the simulator sums the products in Float32, closer to float64 th
 contraction (cta_norm LayerNorm; the simulator does not contract) and `rsqrt.approx` (cta_norm
 RMSNorm, rmsnorm_cluster Float32; the simulator rounds it correctly).
 
-Not compared: `warp_named_barrier`, `pipeline_software_fill` and `cp_async_mbarrier_arrive_cta`
-(the DSL examples do not compile for sm_89: their mbarrier waits need sm_90), `redux_sync`
-kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and `cooperative_launch` (the DSL
-kernels print and write no tensor), `ts_copy_persistent_skip_tile` (the port copies Float32
-where the tutorial copies Float16), and the Hopper and Blackwell examples.
+On the RTX 2000 Ada the examples that need sm_90 were not compared (the DSL's mbarrier waits
+of `warp_named_barrier`, `pipeline_software_fill` and `cp_async_mbarrier_arrive_cta` need sm_90);
+they are below.
+
+### On an H100
+
+With CuTe DSL 4.8.1 on an H100 PCIe (sm_90, 114 SMs): the 94 runs above and 89 that need sm_90,
+183 runs of 26 ports. 163 are bit-identical and 20 differ in the last bits for a documented
+reason: the kinds above, and the log-sum-exp of the 14 `hopper_fmha` cases (below), whose
+attention output is bit-identical in all 14.
+
+The Ada's cases give the same verdicts on the H100 but for `block_reduce`, whose random Float32
+and Float16 sums came out identical this time (the order of the `red`s is not fixed): 89
+identical, 5 rounding (`cta_norm` RMSNorm Float32 N = 1024 with the same 675 elements,
+`call_bypass_dlpack` with 50 and 639, `red` Float32 random with 1 of 1 each).
+
+| Example | Cases | Result |
+| --- | --- | --- |
+| hopper_gemm (`dense_gemm.py`) | Float16 A/B with Float32 or Float16 accumulator and Float16 or Float32 C; BFloat16; E4M3 x E4M3 to Float16, E4M3 x E5M2 to Float32, E5M2 x E5M2 to E5M2; Int8 x Int8 to Int32, Uint8 x Int8 to Float16; majors kkn, mnm, mkn, knm, kkm; tiles 128x128, 128x256 (two MMA warpgroups), 64x64, 64x128, 128x64; clusters 1x1, 2x1, 1x2, 2x2; 26 problems from 64x128x160 to 1024x1024x1024, ragged ones (1000x776x520, 520x392x264) and batches (L = 3, 4) | identical (26 of 26) |
+| hopper_persistent_gemm (`dense_gemm_persistent.py`) | Float16, tile 128x128 in 2x1 clusters with swizzle 2 rastering along M, 128x128 in 1x2 with swizzle 1 along N, 128x256 in 1x1 with swizzle 4; 384x256x128, 1024x1024x512, 2000x1032x264x2, each with 3 active clusters or the device's | identical (12 of 12) |
+| hopper_fmha (`fmha.py`) | Float16 and BFloat16, head dimension 64 and 128, tiles 64x128 and 64x64, static and persistent, no mask, residual, causal, a (64, 32) window and causal with the end of Q aligned with the end of K; GQA; 14 problems from 1x128x128 (2 heads) to 2x1024x1024 (8 heads) | O identical in all 14; the log-sum-exp differs by 1 or 2 Float32 ulp in 21% to 57% of its rows: FAULT, below |
+| warp_named_barrier, pipeline_software_fill | 2 and 4 stages, 8 and 16 tiles, random Float32 | identical |
+| cp_async_mbarrier_arrive | `_cta.py`; `_cluster.py` (2-CTA cluster) | identical (of the cluster port's output, the 8 elements the example writes: the port writes each CTA's whole tile from its own shared memory, the example CTA 1's from distributed shared memory) |
+| tma_copy (`tma_v0.py`), tma_transpose (`tma_v1.py`) | Float16; 512x128, 256x256, 200x144, 1000x2000; 128x128, 256x128, 144x208, 1024x2048 | identical |
+| ts_copy_tma, ts_merge_copy | 6x256, 256x512; 1024 and 8192 elements, B through TMA and not | identical |
+| programmatic_dependent_launch | 256x256, 1000x1024, both kernels with `use_pdl` (the port's copy w back to the host between them) | identical |
+| rmsnorm_cluster in clusters | the example's cluster sizes on sm_90: Float16 8x24576 (2 CTAs), 4x131072 (8); BFloat16 8x32768 (2); Float32 8x49152 (2), 3x131072 (4) | identical |
+| block_reduce, BFloat16 sums (`red` of BFloat16 needs sm_90) | the example's data and random data | identical |
+
+The log-sum-exp: CuTe DSL's `tail` computes it as `s_max * scale_softmax + _math.log(sum)`,
+which it compiles to the precise `logf` (an inlined polynomial; its PTX has no `lg2`). The port
+took `Value::ln` (`lg2.approx.f32` times ln 2) there, which this comparison showed as a fault:
+21 to 57% of the rows differed and the port's largest error against float64 was up to twice
+CuTe DSL's. It now takes `cute::math::log(sum, false)`. What is left is cute-rs's precise `log`
+(fdlibm's algorithm) rounding a few arguments the other way from CUDA's `logf`: 1 to 4% of the
+rows (3 of 256 to 480 of 16,384) by one or two ulp, the port's largest error at most 1.18 times
+CuTe DSL's and equal in half the cases.
+
+The simulator ran the smallest case of each group of the sm_90 cases: it equals the GPU on the
+integer GEMMs and the copies, pipelines and PDL kernels, and differs on every floating-point
+WGMMA GEMM (4 to 127 of the Float16, BFloat16 and E5M2 outputs, 22% of the E4M3 GEMM's Float16
+ones, most Float32 ones: the tensor cores do not sum in Float32 one product at a time, the
+simulator does), on FMHA (the simulator rounds `exp2`, `lg2` and `rcp` correctly), on the
+clustered RMSNorms (`rsqrt.approx`, as on the Ada) and in one element of a BFloat16 sum (the
+order of the `red`s).
+
+Not compared: `redux_sync` kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and
+`cooperative_launch` (the DSL kernels print and write no tensor), `async_pipeline` (a notebook),
+`ts_copy_persistent_skip_tile` (the port copies Float32 where the tutorial copies Float16), the
+Hopper `grouped_gemm.py`, `dense_gemm_fp8_2xacc.py` and `dense_gemm_fp8_gelu_persistent.py` (not
+ported; cute-rs's `grouped_gemm` is its own SM80 kernel), `all_reduce_two_shot_multimem` (several
+GPUs) and the Blackwell examples (no sm_100 GPU).
 
 ## What it does not cover
 
 Basis strides are drawn only for the first layout of a call, with integer scales; runtime
 values only for 21 operations, and the comparison of traced answers is of their text. The
-pipeline kernels move no data, and the other schedulers (CLC, grouped) are not compared; nor
-are clusters of more than one CTA on a GPU. Beyond these, the atoms, the special instructions
-of the example kernels and the outputs of those that run on sm_89, nothing is compared: not
-what the Hopper and Blackwell kernels compute, and not the rest of the code generated.
+pipeline kernels move no data, and the other schedulers (CLC, grouped) are not compared.
+Beyond these, the atoms, the special instructions of the example kernels and the outputs of
+those that run on sm_89 and sm_90, nothing is compared: not what the Blackwell kernels compute,
+and not the rest of the code generated.

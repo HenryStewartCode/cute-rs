@@ -10,7 +10,7 @@
 //! cutedsl-check sched SCHED.tsv [--show N]
 //! cutedsl-check ptx OUT_DIR [NAME...]
 //! cutedsl-check pipes OUT_DIR [NAME...]
-//! cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]
+//! cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]
 //! ```
 //!
 //! Each line of the file is a call and CuTe DSL's answer as text. The same call is made here
@@ -341,10 +341,10 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check dynamic DYNAMIC.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check sched SCHED.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]\n       cutedsl-check pipes OUT_DIR [NAME...]\n       cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]";
+    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check dynamic DYNAMIC.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check sched SCHED.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]\n       cutedsl-check pipes OUT_DIR [NAME...]\n       cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]";
     if args.first().map(String::as_str) == Some("outputs") {
         let Some(dir) = args.get(1) else {
-            eprintln!("usage: cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]");
+            eprintln!("usage: cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]");
             return ExitCode::from(2);
         };
         #[cfg(feature = "cuda")]

@@ -190,6 +190,9 @@ fn stage_reuse_across_clusters() {
     for cluster in [(1, 1), (2, 1), (1, 2), (2, 2)] {
         let mut g = f16(Majors::KKN, (64, 64), cluster);
         g.ab_stage = 2;
+        // The example's CTA-scope release of a peer's stage is formally too weak for the
+        // hand-off across CTAs, and the race detector says so once stages are reused.
+        g.peer_release_cluster_scope = true;
         let kernel = g.build();
         let (m, n) = (64 * cluster.0, 64 * cluster.1);
         let problem = Problem::new(m, n, 64 * 9, 1);
