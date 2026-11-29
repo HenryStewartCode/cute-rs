@@ -250,6 +250,43 @@ fn mbarrier_misuse_is_reported() {
     assert!(e.contains("exited at the exit at") && e.contains("prims_nvvm.rs"), "{e}");
 }
 
+/// `mbarrier.inval` on an mbarrier that a bulk copy, or a `cp.async` arrival, still reports
+/// to is refused (a `cp.async` arrival is one per lane).
+#[test]
+fn inval_with_asynchronous_work_outstanding_is_refused() {
+    let bulk = Kernel::builder("prims_inval_bulk").block_dim([32, 1, 1]).build(|| {
+        let src = param_tensor::<u32>("src", Layout::col_major(16));
+        let bar = alloc_smem::<u64>(1, 8);
+        let data = alloc_smem::<u32>(16, 128);
+        if_(thread_idx().x.eq(0), || {
+            mbarrier_init(&bar, 1);
+            cp_async_bulk(&src.ptr(), &data, 64, &bar);
+            prims::mbarrier_inval(&bar);
+        });
+    });
+    let e = run(&bulk, 32, &mut [KernelArg::buffer(&[0u32; 16])]).unwrap_err();
+    assert!(e.contains("mbarrier.inval on an mbarrier that 1 bulk copies or cp.async arrivals still report to"), "{e}");
+
+    let cp_async = Kernel::builder("prims_inval_cp_async").block_dim([32, 1, 1]).build(|| {
+        let src = param_tensor::<u32>("src", Layout::col_major(128));
+        let bar = alloc_smem::<u64>(1, 8);
+        let stage = make_smem_tensor::<u32>(Layout::col_major(128));
+        if_(thread_idx().x.eq(0), || mbarrier_init(&bar, 32));
+        sync_threads();
+        let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
+        let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
+        let thr = tiled.get_slice(lane_idx());
+        copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&stage));
+        cp_async_mbarrier_arrive_noinc(&bar);
+        if_(thread_idx().x.eq(0), || prims::mbarrier_inval(&bar));
+    });
+    let e = run(&cp_async, 32, &mut [KernelArg::buffer(&[0u32; 128])]).unwrap_err();
+    assert!(
+        e.contains("mbarrier.inval on an mbarrier that 32 bulk copies or cp.async arrivals still report to"),
+        "{e}"
+    );
+}
+
 fn exit_kernel() -> Kernel {
     Kernel::builder("prims_exit").block_dim([64, 1, 1]).build(|| {
         let out = param_tensor::<i32>("out", Layout::col_major(64));

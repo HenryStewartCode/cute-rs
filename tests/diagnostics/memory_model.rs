@@ -1049,6 +1049,30 @@ fn copy_atom_orders_order_data() {
     }
 }
 
+/// Two writes of one word from different warps, one strong (relaxed) and one plain, are an
+/// ordinary data race: the report does not blame mixed sizes, which only strong accesses have.
+#[test]
+fn a_strong_and_a_plain_write_race_as_plain_writes() {
+    for strong_first in [true, false] {
+        let kernel = Kernel::builder("strong_and_plain_write").block_dim([64, 1, 1]).build(move || {
+            let word = alloc_smem::<u32>(1, 4);
+            let t = thread_idx().x;
+            let st = StoreOptions { sem: MemoryOrder::Relaxed, scope: Some(MemoryScope::Cta), ..Default::default() };
+            if_(t.eq(0), || word.store(0u32));
+            sync_threads();
+            let (w0, w1) = (warp_idx().eq(0), warp_idx().eq(1));
+            if_(w0, || if strong_first { store(&word, 7u32, st) } else { word.store(7u32) });
+            if_(w1, || if strong_first { word.store(9u32) } else { store(&word, 9u32, st) });
+        });
+        let e = simulate_err(&kernel, 64, &mut []);
+        assert!(
+            e.message.contains("data race: warps 0 and 1 both write smem0[0] between barriers")
+                && !e.message.contains("strong"),
+            "{e}"
+        );
+    }
+}
+
 /// How [`mixed_sizes`] accesses one shared cell from two warps.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mixed {

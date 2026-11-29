@@ -220,3 +220,33 @@ fn cotiled_copy_checks_the_atom_against_the_data() {
         "{msg}"
     );
 }
+
+/// Where a sparse A's metadata lives: lane `4 * (row % 8)` (plus `chunk / 4` for K = 32), with
+/// rows 0 to 7 in nibbles 0 to 3 and rows 8 to 15 in nibbles 4 to 7, one nibble per chunk.
+#[test]
+fn sparse_metadata_slots_follow_the_ptx_layout() {
+    assert_eq!(sparse_metadata_lane(16, 0, 0), (0, 0));
+    assert_eq!(sparse_metadata_lane(16, 9, 2), (4, 6));
+    assert_eq!(sparse_metadata_lane(16, 15, 3), (28, 7));
+    assert_eq!(sparse_metadata_lane(32, 3, 5), (13, 1));
+    assert_eq!(sparse_metadata_lane(32, 11, 7), (13, 7));
+    assert_eq!(sparse_metadata_lane(32, 7, 0), (28, 0));
+}
+
+/// `sparse_compress` keeps the two nonzero values of each chunk of four and records their
+/// positions, the first in the low two bits of the chunk's nibble.
+#[test]
+fn sparse_compress_packs_values_and_positions() {
+    for k in [16usize, 32] {
+        // Positions 1 and 3 are kept in every chunk: the nibble is 0b11_01.
+        let dense: Vec<i32> = (0..16 * k).map(|i| if i % 4 == 1 || i % 4 == 3 { i as i32 + 1 } else { 0 }).collect();
+        let (values, meta) = sparse_compress(&dense, k, 0);
+        let want: Vec<i32> = (0..16 * k).filter(|i| i % 2 == 1).map(|i| i as i32 + 1).collect();
+        assert_eq!(values, want, "K = {k}");
+        for (lane, &word) in meta.iter().enumerate() {
+            // K = 16 fills the eight nibbles of lanes 4g; K = 32 those of lanes 4g and 4g + 1.
+            let used = if k == 16 { lane % 4 == 0 } else { lane % 4 < 2 };
+            assert_eq!(word, if used { 0xDDDD_DDDD } else { 0 }, "K = {k}, lane {lane}");
+        }
+    }
+}

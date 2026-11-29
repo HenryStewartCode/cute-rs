@@ -466,6 +466,42 @@ fn sync_threads_that_not_every_warp_reaches() {
     assert!(e.message.contains("sync_threads() reached by") && e.message.contains("wait at another one"), "{e}");
 }
 
+/// In a cluster, each block's own threads are counted: block 1's warp reaches `sync_threads`
+/// with half its lanes, block 0's with all of them.
+#[test]
+fn partial_sync_threads_counts_the_threads_of_its_own_block() {
+    let kernel = Kernel::builder("partial_sync_in_cluster").block_dim([32, 1, 1]).build(|| {
+        if_(block_idx().x.eq(0) | lane_idx().lt(16), || sync_threads());
+    });
+    let cfg = LaunchConfig::new([2, 1, 1], [32, 1, 1]).with_cluster([2, 1, 1]);
+    let e = kernel.simulate(cfg, &mut []).unwrap_err();
+    assert!(e.message.contains("sync_threads() reached by 16 of 32 threads"), "{e}");
+}
+
+/// A `sync_threads` that warps skip by exiting is reported at the `sync_threads` the others
+/// wait at, in the block it happened in.
+#[test]
+fn exited_warps_report_the_waiting_barrier_and_its_block() {
+    let line = std::cell::Cell::new(0);
+    let kernel = Kernel::builder("exit_before_sync").block_dim([64, 1, 1]).build(|| {
+        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        if_(block_idx().x.eq(1) & warp_idx().eq(0), || {
+            line.set(here() + 1);
+            sync_threads()
+        });
+        // The other warp's last statement before it exits.
+        out.store(thread_idx().x, 1i32);
+    });
+    let cfg = LaunchConfig::new([2, 1, 1], [64, 1, 1]).with_cluster([2, 1, 1]);
+    let e = kernel.simulate(cfg, &mut [KernelArg::i32(vec![0; 64])]).unwrap_err();
+    assert!(
+        e.message.contains("sync_threads() reached by 32 of 64 threads: warps 1 exited without reaching it"),
+        "{e}"
+    );
+    assert_eq!(e.loc.map(|l| l.line()), Some(line.get()), "{e}");
+    assert_eq!(e.block, [1, 0, 0], "{e}");
+}
+
 /// Inline PTX holding the cluster barrier synchronises the cluster's warps
 /// in the simulator: CTA 1 arrives on CTA 0's mbarrier only after CTA 0's
 /// late init, a split arrive and wait orders shared memory within a block
@@ -724,6 +760,32 @@ fn spins_that_cannot_succeed_are_hangs() {
     }
 }
 
+/// A hang is reported at the statement the spinning warp polls with, not at wherever the
+/// last step happened to run.
+#[test]
+fn a_hang_is_reported_at_the_polling_load() {
+    let poll_line = std::cell::Cell::new(0);
+    let kernel = Kernel::builder("polls_unwritten_flag").block_dim([32, 1, 1]).build(|| {
+        let flag = param_tensor::<i32>("flag", Layout::col_major(1));
+        let acquire = LoadOptions { sem: MemoryOrder::Acquire, scope: Some(MemoryScope::Gpu), ..Default::default() };
+        let _ = while_carry(
+            0i32.into_value(),
+            |v| v.eq(0),
+            |_| {
+                poll_line.set(here() + 1);
+                load(&flag.ptr(), acquire)
+            },
+        );
+    });
+    let opts = SimOptions { max_idle_steps: 5000, ..SimOptions::default() };
+    for e in
+        errors_under_every_schedule(&kernel, LaunchConfig::new([1, 1, 1], [32, 1, 1]), &[KernelArg::i32(vec![0])], opts)
+    {
+        assert!(e.message.contains("(a hang)"), "{e}");
+        assert_eq!(e.loc.map(|l| l.line()), Some(poll_line.get()), "{e}");
+    }
+}
+
 fn cluster_of_two() -> LaunchConfig {
     LaunchConfig::new([2, 1, 1], [64, 1, 1]).with_cluster([2, 1, 1])
 }
@@ -970,6 +1032,22 @@ fn premature_reads_depend_on_async_completion() {
         caught += staged_copy(false).simulate_with(cfg, &mut args, &random).is_err() as u32;
     }
     assert!(caught > 0);
+}
+
+/// `simulate_all_orders` also runs the other way of completing asynchronous operations: a
+/// premature read that passes when copies complete at issue is found under late completion,
+/// and the error says so.
+#[test]
+fn a_premature_read_is_found_under_the_other_completion() {
+    let cfg = LaunchConfig::new([1, 1, 1], [32, 1, 1]);
+    let args = || vec![KernelArg::f32((0..128).map(|i| i as f32).collect()), KernelArg::f32(vec![0.0; 128])];
+    let early = SimOptions { async_completion: AsyncCompletion::Early, ..SimOptions::default() };
+    staged_copy(false).simulate_with(cfg, &mut args(), &early).unwrap_or_else(|e| panic!("{e}"));
+    let e = staged_copy(false).simulate_all_orders(cfg, &mut args(), &early).unwrap_err();
+    assert!(e.message.starts_with("under Schedule::RoundRobin with AsyncCompletion::Late: "), "{e}");
+    assert!(e.message.contains("while a cp.async is still writing it (missing cp_async_wait_group?)"), "{e}");
+    // With the wait, every order agrees.
+    staged_copy(true).simulate_all_orders(cfg, &mut args(), &early).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// A block that exits with a copy into its shared memory in flight, and a

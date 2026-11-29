@@ -599,3 +599,42 @@ fn parameter_protocol_kernels_match_rust() {
         }
     }
 }
+
+/// Warps of a block that wait at the same shuffle for the same missing lanes are reported
+/// together on one line.
+#[test]
+fn shuffle_deadlock_reports_warps_in_the_same_state_together() {
+    let kernel = Kernel::builder("bad_shuffle_two_warps").block_dim([64, 1, 1]).build(|| {
+        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let t = thread_idx().x;
+        if_(lane_idx().lt(4), || out.store(t, shuffle_sync(t, 20)));
+    });
+    let mut args = vec![KernelArg::i32(vec![0; 64])];
+    let e = kernel.simulate(LaunchConfig::new([1, 1, 1], [64, 1, 1]), &mut args).unwrap_err();
+    assert!(e.message.contains("warp 0 (lanes 0..=3), warp 1 (lanes 0..=3) of block (0,0,0) wait at shuffle"), "{e}");
+    assert_eq!(e.message.matches("lanes 4..=31 took another path").count(), 1, "{e}");
+}
+
+/// The report counts the 32-byte sectors each warp-level global access touches, against the
+/// fewest it could: 32 consecutive f32s are four sectors, and 32 f32s a sector apart are 32.
+#[test]
+fn global_sectors_count_coalesced_and_strided_accesses() {
+    let run = |stride: usize| {
+        let kernel = Kernel::builder("sectors").block_dim([32, 1, 1]).build(move || {
+            let x = param_tensor::<f32>("x", Layout::col_major(32 * 8));
+            let out = param_tensor::<f32>("out", Layout::col_major(32));
+            let t = thread_idx().x;
+            out.store(t, x.load(t * stride as i32));
+        });
+        let mut args = vec![KernelArg::f32(vec![1.0; 32 * 8]), KernelArg::f32(vec![0.0; 32])];
+        kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let coalesced = run(1);
+    // The load and the store: 4 sectors each.
+    assert_eq!((coalesced.global_sectors, coalesced.global_sectors_ideal), (8, 8), "{coalesced}");
+    assert_eq!(coalesced.global_efficiency(), 1.0);
+    let strided = run(8);
+    // The load touches 32 sectors, though its 128 bytes fit in 4.
+    assert_eq!((strided.global_sectors, strided.global_sectors_ideal), (36, 8), "{strided}");
+    assert_eq!(strided.global_efficiency(), 8.0 / 36.0);
+}

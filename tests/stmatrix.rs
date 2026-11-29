@@ -237,6 +237,39 @@ fn setmaxnreg_without_a_barrier_between() {
     k.simulate(block(128), &mut []).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// A budget error names the `setmaxnreg` the warpgroup's first warp executed, even when the
+/// warps reach the same count through different statements.
+#[test]
+fn setmaxnreg_budget_errors_name_the_first_warps_statement() {
+    let first = std::cell::Cell::new(0);
+    let increase = Kernel::builder("shrinking").block_dim([128, 1, 1]).build(|| {
+        if_else(
+            warp_idx().eq(0),
+            || {
+                first.set(line!() + 1);
+                setmaxregister_increase(232)
+            },
+            || setmaxregister_increase(232),
+        );
+    });
+    let e = sim_err(&increase, 128, &mut []);
+    assert!(e.message.contains("already 248 registers per thread"), "{e}");
+    assert_eq!(e.loc.map(|l| l.line()), Some(first.get()), "{e}");
+    let decrease = Kernel::builder("growing").block_dim([384, 1, 1]).build(|| {
+        if_else(
+            warp_idx().eq(0),
+            || {
+                first.set(line!() + 1);
+                setmaxregister_decrease(200)
+            },
+            || setmaxregister_decrease(200),
+        );
+    });
+    let e = sim_err(&decrease, 384, &mut []);
+    assert!(e.message.contains("only 168 registers per thread"), "{e}");
+    assert_eq!(e.loc.map(|l| l.line()), Some(first.get()), "{e}");
+}
+
 #[test]
 fn setmaxnreg_budgets() {
     // An increase that no decrease ever pays for: a deadlock naming the warps.

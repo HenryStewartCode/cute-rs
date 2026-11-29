@@ -127,6 +127,20 @@ fn without_pdl_nothing_is_checked() {
     stream.launch(&dependent(Dependent::ReadsOutputEarly), cfg().with_pdl(true), &bufs).unwrap();
 }
 
+/// A stream made with options simulates its launches with them: a seeded schedule is
+/// recorded in the report of each launch.
+#[test]
+fn a_stream_simulates_with_its_options() {
+    let launch = |stream: &mut SimStream| {
+        let u = stream.buffer(KernelArg::buffer(&[1.0f32; N]));
+        let w = stream.buffer(KernelArg::buffer(&[0.0f32; N]));
+        stream.launch(&producer(), cfg(), &[u.into(), w.into()]).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let opts = SimOptions { schedule: Schedule::Random { seed: 9 }, ..SimOptions::default() };
+    assert_eq!(launch(&mut SimStream::with_options(opts)).seed, Some(9));
+    assert_eq!(launch(&mut SimStream::new()).seed, None);
+}
+
 #[test]
 fn griddepcontrol_needs_sm90() {
     let kernel = dependent(Dependent::Correct);

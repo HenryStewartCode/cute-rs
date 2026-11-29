@@ -69,6 +69,45 @@ fn atomic_cas_race_is_schedule_dependent() {
     assert!(e.message.contains("depend on how its warps interleave"), "{e}");
 }
 
+/// The same race as above, but on a word in shared memory, with element 0 of the output the
+/// same under every schedule: the report names element 1, the one that differs.
+#[test]
+fn schedule_dependence_names_the_first_element_that_differs() {
+    let k = Kernel::builder("cas_race_elem").block_dim([64, 1, 1]).build(|| {
+        let out = param_tensor::<u32>("out", Layout::col_major(3));
+        let lock = make_smem_tensor::<u32>(Layout::col_major(1));
+        let me = warp_idx().to::<u32>() + 1u32;
+        if_(thread_idx().x.eq(0), || {
+            lock.store(0, 0u32);
+            out.store(0, 9u32);
+        });
+        sync_threads();
+        if_(lane_idx().eq(0), || {
+            let old = atomic_cas(&lock.ptr(), 0u32, me);
+            if_(old.eq(0u32), || out.store(1, me));
+        });
+    });
+    let mut args = vec![KernelArg::buffer(&[0u32; 3])];
+    let e = k.simulate_schedules(one_block(64), &mut args, &SimOptions::default(), &seeds()).unwrap_err();
+    assert!(
+        e.message
+            .contains("`out`[1] (argument 0) is 1 under Schedule::RoundRobin with AsyncCompletion::Late and 2 under "),
+        "{e}"
+    );
+}
+
+/// A failure under another schedule says which one: `simulate_all_orders` also runs the
+/// other schedule, and a kernel that fails only when one warp runs ahead is reported with it.
+#[test]
+fn a_failure_under_another_schedule_names_it() {
+    // Running one warp ahead shows the phase aliasing; the default order does not.
+    let args = || vec![KernelArg::buffer(&[0u32; 96])];
+    no_back_pressure().simulate(one_block(64), &mut args()).unwrap_or_else(|e| panic!("{e}"));
+    let e = no_back_pressure().simulate_all_orders(one_block(64), &mut args(), &SimOptions::default()).unwrap_err();
+    assert!(e.message.starts_with("under Schedule::RunToBlock with AsyncCompletion::Late: "), "{e}");
+    assert!(e.message.contains("phase aliasing"), "{e}");
+}
+
 /// A producer that hands three phases through one mbarrier without waiting
 /// for an empty barrier: a schedule that runs it ahead shows the parity
 /// aliasing (the README's three hand-offs that deadlocked on an SM89 GPU).
@@ -223,6 +262,57 @@ fn a_lane_waits_for_lanes_of_its_own_warp() {
     }
 }
 
+/// Divergence inside divergence, with the chain of waits running both ways: lane 0, alone in the
+/// inner `then`, waits for lanes 1 to 15 (the inner `else`); the outer `else` lanes wait for lane 0
+/// to arrive after the inner `if`. Each branch is a convergence group of its own, so every lane
+/// gets through.
+#[test]
+fn nested_divergence_with_waits_in_both_directions() {
+    let k = Kernel::builder("its_nested").block_dim([32, 1, 1]).build(|| {
+        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let bars = alloc_smem::<u64>(2, 8);
+        let (inner, outer) = (bars.clone(), bars.offset(1usize));
+        let lane = lane_idx();
+        if_(lane.eq(0), || {
+            mbarrier_init(&inner, 15);
+            mbarrier_init(&outer, 1);
+        });
+        sync_warp();
+        if_else(
+            lane.lt(16),
+            || {
+                if_else(
+                    lane.eq(0),
+                    || mbarrier_wait(&inner, 0),
+                    || {
+                        out.store(lane, 100u32 + lane.to::<u32>());
+                        mbarrier_arrive(&inner);
+                    },
+                );
+                if_(lane.eq(0), || mbarrier_arrive(&outer));
+            },
+            || {
+                mbarrier_wait(&outer, 0);
+                out.store(lane, 200u32 + lane.to::<u32>());
+            },
+        );
+    });
+    let mut args = vec![KernelArg::buffer(&[0u32; 32])];
+    k.simulate_schedules(one_block(32), &mut args, &SimOptions::default(), &seeds()).unwrap_or_else(|e| panic!("{e}"));
+    let want: Vec<u32> = (0..32)
+        .map(|l| {
+            if l == 0 {
+                0
+            } else if l < 16 {
+                100 + l
+            } else {
+                200 + l
+            }
+        })
+        .collect();
+    assert_eq!(args[0].to_vec::<u32>(), want);
+}
+
 /// `barrier.arrive` without `.aligned` from divergent lanes of warp 0, at two
 /// instructions: the warp's arrival counts once all its lanes have arrived,
 /// and warp 1's `bar.sync` then sees warp 0's writes.
@@ -258,6 +348,18 @@ fn divergent_unaligned_arrivals_complete() {
     // Half the warp arriving is no arrival: warp 1 waits forever.
     let e = build(false).simulate(one_block(64), &mut [KernelArg::buffer(&[0u32; 32])]).unwrap_err();
     assert!(e.message.contains("deadlock") && e.message.contains("warp 1 of block (0,0,0) waits at barrier 1"), "{e}");
+}
+
+/// Half a warp's unaligned arrival left over when its block ends does not carry into the next
+/// block: each block of the grid starts with no lanes counted.
+#[test]
+fn partial_unaligned_arrivals_do_not_outlive_their_block() {
+    let k = Kernel::builder("leftover_arrival").block_dim([64, 1, 1]).build(|| {
+        if_(warp_idx().eq(0) & lane_idx().lt(16), || barrier_arrive_unaligned(1, 64));
+    });
+    let cfg = LaunchConfig::new([3, 1, 1], [64, 1, 1]);
+    let report = k.simulate(cfg, &mut []).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.blocks, 3);
 }
 
 /// A `shfl.sync` whose member mask spans both branches of a divergent `if`:

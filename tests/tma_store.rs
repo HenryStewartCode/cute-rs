@@ -292,6 +292,66 @@ fn split_k_reduce_add_from_several_ctas() {
     }
 }
 
+/// Block `b` TMA-stores a `(16, 32)` Int4 tile (16 bytes a row) into tile `b` of a
+/// `(16, 32 * tiles)` Int4 tensor, so the bytes of consecutive rows are not adjacent: each
+/// row lands in its own place and the other tiles are untouched.
+fn int4_tile_store(tiles: usize) -> Kernel {
+    Kernel::builder("int4_tile_store").block_dim([32, 1, 1]).build(|| {
+        let src = param_tensor::<I4>("src", Layout::row_major((16, 32)));
+        let out = param_tensor_aligned::<I4>("out", Layout::new((16, 32 * tiles), (32 * tiles, 1)), 16);
+        let smem_layout = Layout::new((16, 32), (32, 1));
+        let (atom, tma) =
+            cpasync::make_tiled_tma_atom(cpasync::CopyBulkTensorTileS2GOp, &out, smem_layout.clone(), (16, 32), 1)
+                .into();
+        let s = make_smem_tensor_aligned::<I4>(smem_layout, 128);
+        let t = thread_idx().x;
+        if_(t.lt(16), || {
+            let row = |x: &Tensor<_>| x.slice((t, ..));
+            autovec_copy(&row(&src), &row(&s));
+        });
+        fence_view_async_shared();
+        sync_threads();
+        let g = local_tile(&tma, (16, 32), (0, block_idx().x));
+        let (ts, tg) = cpasync::tma_partition(&atom, 0, &make_layout(1, 0), &s.group_modes(0, 2), &g.group_modes(0, 2));
+        if_(warp_idx().eq(0), || {
+            copy(&atom, &ts, &tg);
+            cp_async_bulk_commit_group();
+            cp_async_bulk_wait_group(0, false);
+        });
+    })
+}
+
+/// Sub-byte elements are gathered into whole bytes and written where the tensor puts them:
+/// the 16 bytes of a row start at that row's stride, not after the previous row's bytes.
+#[test]
+fn sub_byte_tma_store_keeps_the_rows_apart() {
+    let src: Vec<I4> = (0..16 * 32).map(|i| I4::new((i * 5 % 16) as i8 - 8)).collect();
+    let mut args = vec![KernelArg::buffer(&src), KernelArg::buffer(&vec![I4::new(7); 16 * 64])];
+    let report = int4_tile_store(2).simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap();
+    assert_eq!((report.tma_stores, report.tma_store_bytes), (1, 256), "{report}");
+    let got = args[1].to_vec::<I4>();
+    for r in 0..16 {
+        for c in 0..64 {
+            let want = if c < 32 { src[r * 32 + c] } else { I4::new(7) };
+            assert_eq!(got[r * 64 + c], want, "element ({r}, {c})");
+        }
+    }
+}
+
+/// A grid whose clusters run as preferred or fallback shapes in separate runs reports the
+/// totals of all of them: every block TMA-stores one 256-byte tile.
+#[test]
+fn tma_store_totals_add_up_over_mixed_cluster_shapes() {
+    let kernel = int4_tile_store(8);
+    let cfg = LaunchConfig::new([8, 1, 1], [32, 1, 1]).with_fallback_cluster([4, 1, 1], [2, 1, 1]);
+    for seed in 0..8 {
+        let opts = SimOptions { cluster_shapes: ClusterShapes::Mixed { seed }, ..SimOptions::default() };
+        let mut args = vec![KernelArg::buffer(&[I4::new(1); 16 * 32]), KernelArg::buffer(&[I4::new(0); 16 * 256])];
+        let report = kernel.simulate_with(cfg, &mut args, &opts).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        assert_eq!((report.blocks, report.tma_stores, report.tma_store_bytes), (8, 8, 2048), "seed {seed}: {report}");
+    }
+}
+
 /// The installed `mlir-opt`s of LLVM 21 and newer: the discovered one and every
 /// Homebrew or `/workspace` LLVM, each once.
 fn installed_toolchains() -> Vec<Toolchain> {

@@ -74,6 +74,8 @@ enum Fault {
     None,
     /// gemm without the metadata.
     NoMetadata,
+    /// gemm with the metadata read from columns past the end of the TMEM allocation.
+    MetadataPastAllocation,
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +179,10 @@ fn sp_kernel<T: Numeric>(name: &str, c: Case, fault: Fault) -> Kernel {
                 let (aj, bj, ej) = (fa.slice((.., .., j)), fb.slice((.., .., j)), te.slice((.., .., j)));
                 match fault {
                     Fault::NoMetadata => gemm(&mma, &acc, &aj, &bj, &acc),
+                    Fault::MetadataPastAllocation => {
+                        let far = make_tensor(ej.ptr() + 4 * cols, ej.layout().clone());
+                        gemm(&mma, &acc, (&aj, &far), &bj, &acc)
+                    }
                     Fault::None if fields => {
                         mma.set_tensor(Field::METADATA, &ej);
                         gemm(&mma, &acc, &aj, &bj, &acc);
@@ -339,6 +345,20 @@ fn metadata_naming_no_two_positions_is_reported() {
     let mut a = args(c, &h, &metadata_image(c, &h.codes));
     let e = kernel.simulate(launch(c), &mut a).unwrap_err().to_string();
     assert!(e.contains("row 5") && e.contains("0b0011") && e.contains("increasing"), "{e}");
+}
+
+#[test]
+fn metadata_past_the_allocation_is_reported() {
+    let c = case(128, 64, Fmt::F16);
+    let h = host(c, 9);
+    let kernel = sp_kernel::<F16>("sp_far_meta", c, Fault::MetadataPastAllocation);
+    let mut a = args(c, &h, &metadata_image(c, &h.codes));
+    let e = kernel.simulate(launch(c), &mut a).unwrap_err().to_string();
+    // The tile has 128 columns of TMEM; its metadata starts at column 64, so this is 192.
+    assert!(
+        e.contains("the metadata (columns 192 to 192 at TMEM address") && e.contains("not in a live TMEM allocation"),
+        "{e}"
+    );
 }
 
 fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {

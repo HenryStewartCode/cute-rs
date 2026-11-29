@@ -5,7 +5,7 @@
 //! and the mixed forms and `.ue5m3x2` PTX 9.4, so those are checked as MLIR text only.
 
 use cute::prelude::*;
-use cute::tcgen05::{LdRed16x32bx2Op, LdRed32x32bOp, Repetition, St32x32bOp, TmemLoadRedOp};
+use cute::tcgen05::{Ld32x32bOp, LdRed16x32bx2Op, LdRed32x32bOp, Repetition, St32x32bOp, TmemLoadRedOp};
 
 /// A deterministic stream of Float32 test values: random bit patterns of every kind, with the
 /// special values in the first few.
@@ -227,6 +227,40 @@ fn ld_red_reduction_is_pending_until_the_wait() {
     let mut args = args_for(&values(32 * 64, 1), 4);
     let e = kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_err().to_string();
     assert!(e.contains("before a tcgen05.wait::ld"), "{e}");
+}
+
+/// A register a `tcgen05.ld` has not yet completed can be passed on (here as the result of an
+/// `if`); once the warp's `wait::ld` has completed the load, the passed-on value is the loaded
+/// word of its own thread.
+#[test]
+fn a_pending_load_register_passed_on_lands_with_the_load() {
+    let kernel = Kernel::builder("ld_pending_carried").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
+        let input = param_tensor::<u32>("input", Layout::col_major(32));
+        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let slot = alloc_smem::<u32>(1, 4);
+        let t = thread_idx().x;
+        if_(warp_idx().eq(0), || alloc_tmem(32, &slot, None, Arch::Sm100a));
+        sync_threads();
+        let p = retrieve_tmem_ptr::<u32>(16, &slot);
+        let st = make_copy_atom::<u32>(St32x32bOp::new(Repetition::X1));
+        let src = make_fragment::<u32>(1);
+        src.store(0, input.load(t));
+        copy(&st, &src, &make_tensor(p.clone(), Layout::from_modes([Layout::new(32, 1 << 16)])));
+        fence_view_async_tmem_store();
+        sync_threads();
+        let ld = make_copy_atom::<u32>(Ld32x32bOp::new(Repetition::X1));
+        let d = make_fragment::<u32>(1);
+        copy(&ld, &make_tensor(p.clone(), Layout::from_modes([Layout::new(32, 1 << 16)])), &d);
+        let passed = if_else_yield(t.lt(16), || d.load(0), || d.load(0));
+        fence_view_async_tmem_load();
+        out.store(t, passed);
+        sync_threads();
+        if_(warp_idx().eq(0), || dealloc_tmem(&p, 32, None, Arch::Sm100a));
+    });
+    let input: Vec<u32> = (0..32).map(|i| 1000 + 7 * i).collect();
+    let mut args = vec![KernelArg::buffer(&input), KernelArg::buffer(&[0u32; 32])];
+    kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(args[1].to_vec::<u32>(), input);
 }
 
 #[test]
