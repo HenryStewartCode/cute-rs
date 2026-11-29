@@ -24,7 +24,7 @@ use crate::arch::{Dim3, make_warp_uniform};
 use crate::control::Carry;
 use crate::fast_divmod::{FastDivmod, HostFastDivmod, param_fast_divmod};
 use crate::ir::ValueId;
-use crate::layout::{IndexExpr, Layout, Shape, StrideLeaf, Tree, ceil_div, make_layout, round_up, size};
+use crate::layout::{IndexExpr, Layout, Shape, Stride, StrideLeaf, Tree, ceil_div, make_layout, round_up, size};
 use crate::sim::KernelArg;
 use crate::value::{Boolean, Int32, IntoValue};
 
@@ -38,6 +38,21 @@ fn leaf(e: IndexExpr) -> Shape {
 
 fn stride(e: IndexExpr) -> Tree<StrideLeaf> {
     Tree::Leaf(StrideLeaf::Int(e))
+}
+
+/// `l` with a stride of 0 for each mode of a static extent 1, as CuTe DSL's compact
+/// `make_layout` gives it (`(1,1,1):(0,0,0)`); the same map. (The swizzled layouts keep their
+/// strides, as CuTe DSL's do.)
+fn unit_strides_zero(l: Layout) -> Layout {
+    fn zero(shape: &Shape, stride: &Stride) -> Stride {
+        match (shape, stride) {
+            (Tree::Branch(s), Tree::Branch(d)) => Tree::Branch(s.iter().zip(d).map(|(s, d)| zero(s, d)).collect()),
+            (Tree::Leaf(e), _) if e.as_static() == Some(1) => Tree::Leaf(StrideLeaf::Int(IndexExpr::Static(0))),
+            (_, d) => d.clone(),
+        }
+    }
+    let stride = zero(l.shape(), l.stride());
+    Layout::new(l.shape().clone(), stride)
 }
 
 /// The layout over a problem's clusters that orders their visits (CuTe DSL's
@@ -70,7 +85,7 @@ pub fn swizzle_and_rasterize(ncluster_mnl: &Shape, swizzle_size: usize, raster_a
         "cute: swizzle_and_rasterize: the cluster counts {ncluster_mnl} are not (M, N, L)"
     );
     if swizzle_size == 1 {
-        return Layout::col_major(ncluster_mnl.clone());
+        return unit_strides_zero(Layout::col_major(ncluster_mnl.clone()));
     }
     let swz = IndexExpr::Static(swizzle_size);
     let multiple: Shape =
@@ -736,5 +751,33 @@ impl Carry for StaticPersistentRuntimeTileScheduler {
 
     fn rebuild(&self, values: &mut dyn Iterator<Item = ValueId>) -> Self {
         StaticPersistentRuntimeTileScheduler { inner: self.inner.rebuild(values), inner_mode: self.inner_mode }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Grids and cluster layouts CuTe DSL 4.8.1 gives (recorded by cutedsl-check's
+    /// `gen_sched.py`): the unswizzled layout has stride 0 for an extent of 1, the swizzled
+    /// ones keep their strides.
+    #[test]
+    fn cutedsl_recorded_schedules() {
+        let cases: &[((usize, usize, usize), [usize; 3], usize, bool, u32, [u32; 3], &str)] = &[
+            ((1, 1, 1), [1, 1, 1], 1, true, 8, [1, 1, 1], "(1,1,1):(0,0,0)"),
+            ((16, 2, 1), [2, 1, 1], 1, true, 8, [2, 1, 8], "(8,2,1):(1,8,0)"),
+            ((5, 3, 2), [4, 1, 1], 1, true, 8, [4, 1, 8], "(2,3,2):(1,2,6)"),
+            ((5, 3, 2), [2, 1, 1], 2, true, 3, [2, 1, 3], "(3,(2,2),2):(2,(1,6),12)"),
+            ((1, 1, 1), [1, 1, 1], 2, true, 3, [1, 1, 2], "(1,(2,1),1):(2,(1,2),2)"),
+        ];
+        for &(problem, cluster, swizzle_size, raster_along_m, max, grid, layout) in cases {
+            let p = PersistentTileSchedulerParams::new(
+                problem,
+                cluster,
+                PersistentTileSchedulerOptions { swizzle_size, raster_along_m },
+            );
+            assert_eq!(p.get_grid_shape(max), grid, "{problem:?} {cluster:?} {swizzle_size}");
+            assert_eq!(p.problem_layout_ncluster_mnl().to_string().replace(' ', ""), layout);
+        }
     }
 }

@@ -180,6 +180,19 @@ pub(super) fn check_instruction_shape(
     b_dtype: DType,
     b_major_mode: OperandMajorMode,
 ) -> (usize, usize) {
+    let wide_b = b_dtype.bits() == 8 && b_major_mode == OperandMajorMode::MN;
+    check_instruction_shape_steps(name, (m, n), cta_group, wide_b)
+}
+
+/// [`check_instruction_shape`], with N's step doubled where `wide_b` says (an
+/// 8-bit MN-major B, for the MMAs whose step it doubles).
+#[track_caller]
+pub(super) fn check_instruction_shape_steps(
+    name: &str,
+    (m, n): (usize, usize),
+    cta_group: CtaGroup,
+    wide_b: bool,
+) -> (usize, usize) {
     let pair = cta_group == CtaGroup::TWO;
     let (ms, group) = if pair { ([128, 256], "CtaGroup.TWO") } else { ([64, 128], "CtaGroup.ONE") };
     assert!(
@@ -188,7 +201,6 @@ pub(super) fn check_instruction_shape(
         ms[0],
         ms[1]
     );
-    let wide_b = b_dtype.bits() == 8 && b_major_mode == OperandMajorMode::MN;
     let step = (if pair { 16 } else { 8 }) * if wide_b { 2 } else { 1 };
     assert!(
         (step..=256).contains(&n) && n.is_multiple_of(step),

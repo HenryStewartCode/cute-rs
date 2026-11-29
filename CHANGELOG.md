@@ -6,6 +6,13 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- Layouts with negative or scaled-basis strides: `cosize`, `composition`, `left_inverse` and the
+  complement of a basis layout give CuTe DSL's answers. Of 21,600 recorded calls cute-rs had
+  refused 2,172 wrongly and answered 379 differently.
+- `tcgen05::MmaMXF8F6F4Op` with A in shared memory takes N in steps of 8 (16 for a CTA pair)
+  with an MN-major B too.
+- `StaticPersistentTileScheduler`'s unswizzled cluster layout gives extent-1 modes stride 0, as
+  CuTe DSL's does.
 - The XLA FFI handlers answer XLA's metadata request (API version and traits). They ignored
   it, and registering them with jaxlib 0.12.1 failed.
 - `examples/cta_norm.rs` takes `rsqrt.approx.f32`, as CuTe DSL's `cute.rsqrt` does. It took the
@@ -75,6 +82,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check`: negative and scaled-basis strides (`gen_layouts.py --strides`), runtime sizes
+  (`gen_dynamic.py`, `cutedsl-check dynamic`), a sweep of `tcgen05` instruction shapes, the
+  pipeline classes (`gen_pipes.py`, `cutedsl-check pipes`) and the static tile scheduler
+  (`gen_sched.py`, `cutedsl-check sched`); `docs/testing.md`.
 - `scripts/bindings-check`: the TVM-FFI and JAX bindings called through the real `tvm_ffi` and
   `jax.ffi` on a GPU; `docs/testing.md`.
 - `cutedsl-check outputs` with `gen_outputs.py`: the outputs of 15 examples compared with CuTe

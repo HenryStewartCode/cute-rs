@@ -95,13 +95,13 @@ mod warp_named_barrier;
 
 /// One kernel to compare: its name (shared with `gen_ptx.py`), the architecture, and how to
 /// build it.
-struct Pair {
+pub(crate) struct Pair {
     name: &'static str,
     arch: Arch,
     build: fn() -> Kernel,
 }
 
-const fn pair(name: &'static str, arch: Arch, build: fn() -> Kernel) -> Pair {
+pub(crate) const fn pair(name: &'static str, arch: Arch, build: fn() -> Kernel) -> Pair {
     Pair { name, arch, build }
 }
 
@@ -214,9 +214,14 @@ fn pairs() -> Vec<Pair> {
 /// Writes the PTX of every pair (or of those named in `only`) to `out`. Returns the number of
 /// pairs that failed to build or compile.
 pub fn run(out: &Path, only: &[String]) -> Result<usize, String> {
+    write(out, only, pairs())
+}
+
+/// Writes the PTX of every pair of `all` (or of those named in `only`) to `out`. Returns the
+/// number of pairs that failed to build or compile.
+pub(crate) fn write(out: &Path, only: &[String], all: Vec<Pair>) -> Result<usize, String> {
     let toolchain = Toolchain::discover().ok_or("no mlir-opt found (set CUTE_MLIR_OPT)")?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let all = pairs();
     for name in only {
         if !all.iter().any(|p| p.name == name) {
             return Err(format!("no pair named `{name}`"));

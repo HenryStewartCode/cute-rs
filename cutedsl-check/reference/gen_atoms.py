@@ -4,6 +4,7 @@
 tiled copies and tensor partitions, for seeded random cases.
 
     python gen_atoms.py [--seed N] [--scale N] OUT.tsv
+    python gen_atoms.py --umma-sweep OUT.tsv
 
 Needs the `nvidia-cutlass-dsl` package (4.8.1 was used) on Linux; no GPU.
 Each line of OUT.tsv is one question: the query, its arguments and what
@@ -583,6 +584,46 @@ def partition_cases(rng, count):
     return out
 
 
+def umma_sweep():
+    """`--umma-sweep`: whether CuTe DSL builds each tcgen05 MMA atom, for every operation, CTA
+    group, A source, pair of major modes and M, representative element types, and N from 8 to
+    256 in steps of 8 (the question is the atom's `shape_mnk`)."""
+    families = [
+        ("tcgen05.MmaF16BF16Op", [(F16, F32), (BF16, F32), (F16, F16)], 16),
+        ("tcgen05.MmaTF32Op", [()], 8),
+        ("tcgen05.MmaI8Op", [(I8,), (U8,)], 32),
+        ("tcgen05.MmaF8F6F4Op", [(E4M3, E4M3, F32), (E5M2, E4M3, F16), (E2M1, E2M3, F32)], 32),
+        ("tcgen05.MmaMXF8F6F4Op", [(E5M2, E5M2), (E4M3, E4M3), (E3M2, E2M1)], 32),
+        ("tcgen05.MmaMXF4Op", [()], 64),
+        ("tcgen05.MmaMXF4NVF4Op", [(UE8M0,), (E4M3,)], 64),
+        ("tcgen05.MmaF16BF16SparseOp", [(F16, F32)], 32),
+    ]
+    cases = []
+    for name, types, k in families:
+        for ty in types:
+            narrow = any(t in FP6_FP4 for t in ty)
+            for cta in ("ONE", "TWO"):
+                for src in ("SMEM", "TMEM"):
+                    if name in ("tcgen05.MmaMXF4Op", "tcgen05.MmaMXF4NVF4Op"):
+                        majors = [None]
+                    elif narrow:
+                        majors = [("K", "K")]
+                    else:
+                        majors = [(am, bm) for am in ("K", "MN") for bm in ("K", "MN") if src == "SMEM" or am == "K"]
+                    for mm in majors:
+                        for m in (64, 128, 256):
+                            for n in range(8, 257, 8):
+                                shape = (m, n, k)
+                                if mm is None:
+                                    spec = (name,) + ty + (shape, cta, src)
+                                elif name == "tcgen05.MmaF16BF16SparseOp":
+                                    spec = (name,) + ty + (shape, cta, src) + mm + ("TID",)
+                                else:
+                                    spec = (name,) + ty + (shape, cta, src) + mm
+                                cases.append(("sm_100a", "mma_atom.shape_mnk", [S(spec)]))
+    return cases
+
+
 def draw(seed, scale):
     """Every case, in order; the same for a seed and scale."""
     cases = []
@@ -862,9 +903,10 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=20261127)
     ap.add_argument("--scale", type=int, default=8)
+    ap.add_argument("--umma-sweep", action="store_true", help="record the tcgen05 instruction-shape sweep instead")
     ap.add_argument("--answer", help=argparse.SUPPRESS)
     opts = ap.parse_args()
-    cases = draw(opts.seed, opts.scale)
+    cases = umma_sweep() if opts.umma_sweep else draw(opts.seed, opts.scale)
 
     if opts.answer:
         dsl_answers(cases, opts.answer, opts.out)
@@ -875,7 +917,7 @@ def main():
         part = f"{opts.out}.{arch}.part"
         env = dict(os.environ, CUTE_DSL_ARCH=arch)
         cmd = [sys.executable, os.path.abspath(__file__), part, "--seed", str(opts.seed), "--scale", str(opts.scale),
-               "--answer", arch]
+               "--answer", arch] + (["--umma-sweep"] if opts.umma_sweep else [])
         subprocess.run(cmd, env=env, check=True)
         with open(part) as f:
             for line in f:
@@ -886,7 +928,8 @@ def main():
     import cutlass
 
     with open(opts.out, "w") as f:
-        f.write(f"# cute-dsl {getattr(cutlass, '__version__', '?')} seed {opts.seed} scale {opts.scale}\n")
+        what = "umma-sweep" if opts.umma_sweep else f"seed {opts.seed} scale {opts.scale}"
+        f.write(f"# cute-dsl {getattr(cutlass, '__version__', '?')} {what}\n")
         for n, (arch, op, args) in enumerate(cases):
             f.write("\t".join([op, arch] + [arg_text(a) for a in args] + ["=>", results[n]]) + "\n")
     refused = sum(r == "ERR" for r in results.values())

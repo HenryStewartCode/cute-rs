@@ -67,7 +67,15 @@ fn block_scaled(
         );
     }
     super::mma::check_pair_a_source(name, cta_group, a_src);
-    super::mma::check_instruction_shape(name, (m, n), cta_group, b, b_major_mode);
+    // With A in shared memory, a block-scaled MXF8F6F4 MMA takes N in steps of 8 (16 for a
+    // pair) whatever B's major mode, as CuTe DSL and C++ CuTe (`SM100_MMA_MXF8F6F4_SS`,
+    // `SM100_MMA_MXF8F6F4_2x1SM_SS`) do; unlike `.kind::f8f6f4`, an 8-bit MN-major B does not
+    // double the step. With A in tensor memory C++ CuTe has no MXF8F6F4 instruction and CuTe
+    // DSL takes N in steps of 8 there too; cute-rs keeps the doubled step for that form.
+    let wide_b = b.bits() == 8
+        && b_major_mode == OperandMajorMode::MN
+        && !(kind == UmmaDataKind::Mxf8f6f4 && a_src == OperandSource::SMEM);
+    super::mma::check_instruction_shape_steps(name, (m, n), cta_group, wide_b);
     super::mma::check_a_source(name, a_src, a_major_mode, a);
     UmmaKind {
         kind,
@@ -467,6 +475,33 @@ mod tests {
         assert_eq!((k.k(), k.scale_factors()), (96, 6));
         assert_eq!(k.idesc(), 1 << 7 | 1 << 10 | 4 << 17 | 1 << 23 | 8 << 24 | 1 << 31);
         assert_eq!(k.ptx(), "tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.block16");
+    }
+
+    /// An 8-bit MN-major B takes N in steps of 8 (16 for a pair) with A in shared memory, as
+    /// CuTe DSL 4.8.1 and C++ CuTe do; with A in tensor memory, where C++ CuTe has no MXF8F6F4
+    /// instruction, the step stays doubled.
+    #[test]
+    fn mxf8f6f4_mn_major_b_n_steps() {
+        use OperandMajorMode::MN;
+        let (s, t) = (OperandSource::SMEM, OperandSource::TMEM);
+        let e5 = DType::F8E5M2;
+        let op = |n, cta, src| {
+            std::panic::catch_unwind(|| {
+                MmaMXF8F6F4Op::new(e5, e5, (if cta == CtaGroup::TWO { 256 } else { 128 }, n), cta, src, K, MN)
+            })
+            .is_ok()
+        };
+        assert!(op(216, CtaGroup::ONE, s));
+        assert!(op(8, CtaGroup::ONE, s));
+        assert!(op(208, CtaGroup::TWO, s));
+        assert!(!op(200, CtaGroup::TWO, s));
+        assert!(!op(216, CtaGroup::ONE, t));
+        assert!(op(208, CtaGroup::ONE, t));
+        // `.kind::f8f6f4` still doubles it (C++ CuTe's `SM100_MMA_F8F6F4_SS` traits).
+        let f8 = std::panic::catch_unwind(|| {
+            crate::nvgpu::tcgen05::MmaF8F6F4Op::new(e5, e5, DType::F32, (128, 216), CtaGroup::ONE, s, K, MN)
+        });
+        assert!(f8.is_err());
     }
 
     #[test]

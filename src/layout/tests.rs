@@ -2368,23 +2368,27 @@ fn basis_composition_coalesce_and_cosize() {
 fn basis_divides_and_products() {
     // dialect: products of an identity layout.
     let id = make_identity_layout((4, 3));
-    shows(&complement(&id, 120), "(30,40):(4@0,3@1)");
+    // CuTe DSL takes the complement of a basis layout in the cotarget for the
+    // first leaf of the coprofile and in 1 for the others (cutegen gives each
+    // the whole cotarget, `(30,40):(4@0,3@1)` here).
+    shows(&complement(&id, 120), "(30,1):(4@0,3@1)");
     shows(&blocked_product(&id, &lay("(2,5):(1,2)")), "((4,2),(3,5)):((1@0,4@0),(1@1,8@0))");
     shows(&flat_product(&id, &lay("(2,5):(1,2)")), "(4,3,2,5):(1@0,1@1,4@0,8@0)");
     // dialect: a divide of a TMA-like basis layout.
     shows(&flat_divide(&lay("(128,64):(1@1,1@0)"), lay("2:64")), "(2,64,64):(64@1,1@1,1@0)");
     shows(&zipped_divide(&make_identity_layout((8, 8)), (4, 4)), "((4,4),(2,2)):((1@0,1@1),(4@0,4@1))");
-    // A basis layout that covers its cotarget has a trivial complement
-    // (the dialect's complement with no cotarget gives `(1):(3@0)`).
-    shows(&complement(&lay("3:1@0"), 3), "(1):(0)");
+    // A basis layout that covers its cotarget has a complement of extent 1,
+    // at the stride where it ends.
+    shows(&complement(&lay("3:1@0"), 3), "(1):(3@0)");
     // cutegen: ScaledBasisWithCoTarget.
     shows(&complement(&lay("3:1@0"), 6), "(2):(3@0)");
-    // One bucket for each leaf of the coprofile, as cutegen extends the
-    // complement with an integer cotarget: a mode that no stride walks, or
-    // one before a named mode, is covered whole.
-    shows(&complement(&lay("(4,1):(1@0,1@1)"), 8), "(2,8):(4@0,1@1)");
-    shows(&complement(&lay("3:4@2"), 24), "(24,24,(4,2)):(1@0,1@1,(1@2,12@2))");
-    shows(&complement(&lay("(2,5,3):(4@1,5@0,16@1)"), 100), "((5,4),(4,2,3)):((1@0,25@0),(1@1,8@1,48@1))");
+    // One bucket for each leaf of the coprofile, nested like it: the first
+    // leaf in the cotarget, the others in 1 (CuTe DSL 4.8.1's answers).
+    shows(&complement(&lay("(4,1):(1@0,1@1)"), 8), "(2,1):(4@0,1@1)");
+    shows(&complement(&lay("3:4@2"), 24), "(24,1,4):(1@0,1@1,1@2)");
+    shows(&complement(&lay("(2,5,3):(4@1,5@0,16@1)"), 100), "((5,4),(4,2)):((1@0,25@0),(1@1,8@1))");
+    shows(&complement(&lay("2:2@0"), 8), "((2,2)):((1@0,4@0))");
+    shows(&complement(&lay("(2,2):(2@0,1@1)"), 8), "((2,2),1):((1@0,4@0),2@1)");
     shows(&blocked_product(&make_identity_layout((4, 1)), &lay("(2,5):(1,2)")), "((4,2),(1,5)):((1@0,4@0),(1@1,8@0))");
 }
 
@@ -3277,6 +3281,51 @@ fn cutedsl_recorded_vectors() {
     );
 }
 
+/// Calls with negative and with scaled-basis strides that CuTe DSL 4.8.1
+/// answers (recorded by cutedsl-check's `gen_layouts.py --strides signed`
+/// and `--strides basis`) and cute-rs used to refuse or answer differently:
+/// the cosize of negative strides (their magnitude counts), compositions
+/// whose left-hand side has negative or basis strides and that are exact
+/// though a stride does not divide a mode, static negative strides where a
+/// static layout is needed, and the complement of a basis layout (the first
+/// leaf of the coprofile takes the cotarget, the others 1, nested like the
+/// coprofile).
+#[test]
+fn cutedsl_recorded_signed_and_basis_vectors() {
+    assert_eq!(lay("(2,3):(12,-2)").cosize(), 17);
+    assert_eq!(lay("(3):(-1)").cosize(), 3);
+    assert_eq!(lay("(2,(6,5,5)):(-24,(-2,48,240))").cosize(), 1187);
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("composition", "(8,2):(2,-1)", "(2,3):(3,1)", "(2,3):(6,2)"),
+        ("composition", "(4,3):(-8,3)", "2:3", "2:-24"),
+        ("composition", "(8,2):(1@0,1@1)", "(2,3):(3,1)", "(2,3):(3@0,1@0)"),
+        ("logical_product", "(1,1):(0,-12)", "((8,3),5):((16,2),1)", "((1,1),((8,3),5)):((0,-12),((16,2),1))"),
+        ("logical_product", "(6,4):(1@0,1@1)", "(2):(6)", "((6,4),(2)):((1@0,1@1),(36@0))"),
+        ("logical_product", "(3,2,2):(1@0,1@1,2@2)", "(2,1):(1,1)", "((3,2,2),(2,1)):((1@0,1@1,2@2),(3@0,1@2))"),
+        ("flat_product", "(2,(3,2,8)):(3,(1,6,12))", "(4,4):(-2,2)", "(2,(3,2,8),4,4):(3,(1,6,12),-192,192)"),
+        ("make_layout_tv", "(2,1):(1,-2)", "(6):(1)", "((12,1),(2,6):(6,1))"),
+    ];
+    for &(op, a, b, want) in cases {
+        let got = match op {
+            "composition" => lay(a).compose(&lay(b)).to_string(),
+            "logical_product" => logical_product(&lay(a), lay(b)).to_string(),
+            "flat_product" => flat_product(&lay(a), &lay(b)).to_string(),
+            "make_layout_tv" => {
+                let (tiler, tv) = make_layout_tv(&lay(a), &lay(b));
+                format!("({tiler},{tv})")
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(got.replace(' ', ""), want, "{op}({a}, {b})");
+    }
+    assert_eq!(lay("(1,5):(-1,1)").left_inverse().to_string(), "5:1");
+    shows(&complement(&lay("2:8@0@1"), 4), "(4,(8)):(1@0,(1@0@1))");
+    shows(&complement(&lay("(3,2):(1@0,1@1)"), 21), "(7,1):(3@0,2@1)");
+    // The parser reads negative strides, and only strides.
+    assert_eq!(lay("(4,3):(-1,4)").offset_at(1).as_static_signed(), Some(-1));
+    assert!("(-4,3):(1,4)".parse::<Layout>().is_err());
+}
+
 fn panic_message(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
     let payload = std::panic::catch_unwind(f).expect_err("expected a panic");
     payload
@@ -3305,7 +3354,7 @@ fn cosize_of_a_basis_layout_with_a_runtime_extent_names_the_extent() {
 fn complement_of_a_basis_layout_ignores_stride_0_modes() {
     shows(&complement(&lay("(3,2):(1@0,0)"), 6), "(2):(3@0)");
     shows(&complement(&lay("(3,5):(1@0,0)"), 6), "(2):(3@0)");
-    shows(&complement(&lay("(4,2,1):(1@0,0,1@1)"), 8), "(2,8):(4@0,1@1)");
+    shows(&complement(&lay("(4,2,1):(1@0,0,1@1)"), 8), "(2,1):(4@0,1@1)");
 }
 
 /// The modes of a hierarchical layout that a basis tiler does not pick stay

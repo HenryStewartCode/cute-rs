@@ -5,8 +5,11 @@
 //!
 //! ```text
 //! cutedsl-check layouts LAYOUTS.tsv [--show N]
+//! cutedsl-check dynamic DYNAMIC.tsv [--show N]
 //! cutedsl-check atoms ATOMS.tsv [--show N]
+//! cutedsl-check sched SCHED.tsv [--show N]
 //! cutedsl-check ptx OUT_DIR [NAME...]
+//! cutedsl-check pipes OUT_DIR [NAME...]
 //! cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]
 //! ```
 //!
@@ -15,25 +18,30 @@
 //! any call ends in one of the columns that count as a disagreement (see [`Verdict`]).
 //! Calls that CuTe DSL answers but that are ill-posed, and that cute-rs refuses,
 //! have their own column; [`ill_posed`] says how they are recognised. `layouts` replays the
-//! layout algebra (`gen_layouts.py`), `atoms` the MMA and copy atoms, tiled MMAs, tiled copies
+//! layout algebra (`gen_layouts.py`), `dynamic` the layout algebra on runtime values
+//! (`gen_dynamic.py`, see [`dynamic`]), `atoms` the MMA and copy atoms, tiled MMAs, tiled copies
 //! and tensor partitions (`gen_atoms.py`, see [`atoms`]). `ptx` is different: it writes the PTX
 //! of the example kernels that port CuTe DSL examples (see [`ptx`]), which
 //! `reference/cmp_ptx.py` compares with the PTX `reference/gen_ptx.py` records from them.
 
 mod atoms;
+mod dynamic;
 mod ill_posed;
 #[cfg(feature = "cuda")]
 mod outputs;
+mod pipes;
 mod ptx;
+mod sched;
 
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 
 use cute::{
-    IndexExpr, IntTuple, Layout, Tiler, Tree, blocked_product, dice, flat_product, is_congruent, is_weakly_congruent,
-    logical_product, make_composed_layout, make_layout_tv, make_ordered_layout, make_swizzle, max_common_layout,
-    max_common_vector, raked_product, recast_layout, tile_to_shape_ordered, tiled_product, zipped_product,
+    Coord, IndexExpr, IntTuple, Layout, Tiler, Tree, blocked_product, dice, flat_product, is_congruent,
+    is_weakly_congruent, logical_product, make_composed_layout, make_layout_tv, make_ordered_layout, make_swizzle,
+    max_common_layout, max_common_vector, raked_product, recast_layout, tile_to_shape_ordered, tiled_product,
+    zipped_product,
 };
 
 /// How many indices `values` and `swizzle_values` evaluate (the generator's `VALUES`).
@@ -121,13 +129,21 @@ fn tilers(s: &str) -> Tiler {
     Tree::Branch(s.split(';').map(|l| Tree::Leaf(Some(layout(l)))).collect())
 }
 
-fn values(n: usize, at: impl Fn(usize) -> usize) -> String {
+fn values<T: std::fmt::Display>(n: usize, at: impl Fn(usize) -> T) -> String {
     let v: Vec<String> = (0..n.min(VALUES)).map(|i| at(i).to_string()).collect();
     format!("({})", v.join(","))
 }
 
+/// What a layout gives at a coordinate: an offset of either sign, or the tuple its basis strides
+/// sum to. Panics where the value is not static.
+fn value_at(l: &Layout, coord: &Coord) -> String {
+    let v = if l.has_scaled_basis() { l.eval(coord) } else { Tree::Leaf(l.offset(coord)) };
+    assert!(v.leaves().iter().all(|e| e.as_static_signed().is_some()), "the value {v:?} is not static");
+    v.to_string()
+}
+
 /// cute-rs's answer to one recorded call, as CuTe DSL would print it.
-fn answer(op: &str, a: &[&str]) -> String {
+pub(crate) fn answer(op: &str, a: &[&str]) -> String {
     match op {
         "size" => layout(a[0]).size().to_string(),
         "cosize" => layout(a[0]).cosize().to_string(),
@@ -135,7 +151,7 @@ fn answer(op: &str, a: &[&str]) -> String {
         "depth" => layout(a[0]).depth().to_string(),
         "values" => {
             let l = layout(a[0]);
-            values(l.size(), |i| l.call(i))
+            values(l.size(), |i| value_at(&l, &Tree::Leaf(IndexExpr::from(i))))
         }
         "coalesce" => layout(a[0]).coalesce().to_string(),
         "flatten" => layout(a[0]).flatten().to_string(),
@@ -145,7 +161,7 @@ fn answer(op: &str, a: &[&str]) -> String {
         "right_inverse" => layout(a[0]).right_inverse().to_string(),
         "left_inverse" => layout(a[0]).left_inverse().to_string(),
         "idx2crd" => Layout::col_major(tuple(a[1])).idx2crd(int(a[0])).to_string(),
-        "crd2idx" => layout(a[1]).crd2idx(&tuple(a[0])).to_string(),
+        "crd2idx" => value_at(&layout(a[1]), &(&tuple(a[0])).into()),
         "composition" => layout(a[0]).compose(&layout(a[1])).to_string(),
         "complement" => layout(a[0]).complement(int(a[1])).to_string(),
         "logical_divide" => layout(a[0]).logical_divide(&Tiler::from(layout(a[1]))).to_string(),
@@ -180,7 +196,7 @@ fn answer(op: &str, a: &[&str]) -> String {
                 .iter()
                 .map(|e| Tree::Leaf(if e == "_" { None } else { Some(IndexExpr::from(int(e) as i64)) }))
                 .collect();
-            layout(a[0]).slice(&Tree::Branch(coord)).0.to_string()
+            layout(a[0]).slice_and_offset(&Tree::Branch(coord)).0.to_string()
         }
         "make_ordered_layout" => make_ordered_layout(tuple(a[0]), &list(a[1])).to_string(),
         "is_congruent" => is_congruent(&tuple(a[0]), &tuple(a[1])).to_string(),
@@ -207,7 +223,10 @@ fn same_function(a: &str, b: &str) -> bool {
         a.is_static()
             && b.is_static()
             && a.size() == b.size()
-            && (0..a.size().min(4096)).all(|i| a.call(i) == b.call(i))
+            && (0..a.size().min(4096)).all(|i| {
+                let i = Tree::Leaf(IndexExpr::from(i));
+                value_at(&a, &i) == value_at(&b, &i)
+            })
     }))
     .unwrap_or(false)
 }
@@ -250,7 +269,8 @@ fn run(path: &str, show: usize, answer: Answer, classify: Classify) -> Result<bo
             ("ERR" | "CRASH", Err(_)) => Verdict::BothRefuse,
             ("ERR", Ok(_)) => Verdict::OnlyDslRefuses,
             ("CRASH", Ok(_)) => Verdict::DslCrashes,
-            (_, Err(_)) => match classify(op, args) {
+            // A rule that cannot read the call's inputs does not apply to it.
+            (_, Err(_)) => match panic::catch_unwind(AssertUnwindSafe(|| classify(op, args))).ok().flatten() {
                 Some(c) => {
                     *classes.entry(c).or_default() += 1;
                     Verdict::IllPosed
@@ -321,7 +341,7 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]\n       cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]";
+    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check dynamic DYNAMIC.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check sched SCHED.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]\n       cutedsl-check pipes OUT_DIR [NAME...]\n       cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]";
     if args.first().map(String::as_str) == Some("outputs") {
         let Some(dir) = args.get(1) else {
             eprintln!("usage: cutedsl-check outputs DIR [--no-sim] [--no-fp-contract] [NAME...]");
@@ -342,12 +362,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if args.first().map(String::as_str) == Some("ptx") {
+    if let Some(what @ ("ptx" | "pipes")) = args.first().map(String::as_str) {
         let Some(out) = args.get(1) else {
             eprintln!("{usage}");
             return ExitCode::from(2);
         };
-        return match ptx::run(std::path::Path::new(out), &args[2..]) {
+        let out = std::path::Path::new(out);
+        let written =
+            if what == "ptx" { ptx::run(out, &args[2..]) } else { ptx::write(out, &args[2..], pipes::pairs()) };
+        return match written {
             Ok(0) => ExitCode::SUCCESS,
             Ok(_) => ExitCode::from(1),
             Err(e) => {
@@ -362,6 +385,8 @@ fn main() -> ExitCode {
     };
     let (answer, classify): (Answer, Classify) = match what {
         "layouts" => (answer, ill_posed::class),
+        "dynamic" => (dynamic::answer, dynamic::ill_posed),
+        "sched" => (sched::answer, |_, _| None),
         "atoms" => (atoms::answer, atoms::ill_posed),
         _ => {
             eprintln!("{usage}");

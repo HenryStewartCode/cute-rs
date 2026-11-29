@@ -15,7 +15,7 @@
 //! depends on it cannot be computed in one. An [`IntTuple`] is static and
 //! does not take `?`.
 //!
-//! A stride leaf may be a scaled basis element, as CuTe prints one: a scale
+//! A stride leaf may be negative (`"(4,3):(-1,4)"`), or a scaled basis element, as CuTe prints one: a scale
 //! (an integer, `?`, or a ratio `n/d`), then `@` and the mode path,
 //! innermost first: `"(2,3):(1@0,1@1)"`, `"4:2@1@0"` (mode 1 of mode 0),
 //! `"8:1/4@0"`. [`Stride`] parses on its own too.
@@ -139,7 +139,7 @@ impl<'a> Parser<'a> {
                 }
                 Ok(Tree::Branch(children))
             }
-            Some(b'_' | b'0'..=b'9' | b'?') => leaf(self).map(Tree::Leaf),
+            Some(b'_' | b'0'..=b'9' | b'?' | b'-') => leaf(self).map(Tree::Leaf),
             Some(_) => Err(self.error(format!("expected {expected}"))),
             None => Err(self.error(format!("unexpected end; expected {expected}"))),
         }
@@ -166,12 +166,24 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A stride: integers, `?`, and scaled basis elements `scale@m@...`.
+    /// A stride: integers of either sign, `?`, and scaled basis elements
+    /// `scale@m@...`.
     fn stride(&mut self) -> Result<Stride, ParseLayoutError> {
         self.tree(true, &mut |p| {
             let scale = if p.peek() == Some(b'?') {
                 p.pos += 1;
                 BasisScale::Int(placeholder())
+            } else if p.peek() == Some(b'-') {
+                p.pos += 1;
+                if !p.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    return Err(p.error("expected digits after `-`"));
+                }
+                let n = p.integer()?;
+                let Ok(n) = i64::try_from(n) else { return Err(p.error("integer too large")) };
+                if p.peek() == Some(b'/') {
+                    return Err(p.error("a negative ratio is not a stride"));
+                }
+                BasisScale::Int(IndexExpr::from_signed(-n))
             } else {
                 let n = p.integer()?;
                 if p.peek() == Some(b'/') {
@@ -213,6 +225,9 @@ impl<'a> Parser<'a> {
 
     fn integer(&mut self) -> Result<usize, ParseLayoutError> {
         let bytes = self.input.as_bytes();
+        if bytes[self.pos] == b'-' {
+            return Err(self.error("expected a non-negative integer or `(`: a negative integer is only a stride"));
+        }
         if bytes[self.pos] == b'_' {
             self.pos += 1;
         }

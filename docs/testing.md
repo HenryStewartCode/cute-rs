@@ -436,6 +436,34 @@ The generator draws static layouts with non-negative integer strides. Runtime ex
 negative strides and scaled-basis strides are not compared, and nor is anything beyond the
 layout algebra (tensors, atoms, kernels).
 
+### Negative strides, scaled-basis strides and runtime sizes
+
+The calls above draw static layouts with non-negative integer strides. Three more recordings
+(seed 20261126) cover what that leaves out.
+
+| | Calls | Same | Both refuse | Same map | DSL refuses | DSL crashes | Ill-posed | We refuse | Differ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Negative strides | 11,100 | 7,498 | 2,681 | 0 | 22 | 0 | 899 | 0 | 0 |
+| Scaled-basis strides | 10,500 | 9,444 | 910 | 0 | 10 | 0 | 136 | 0 | 0 |
+| Runtime sizes, at three sets of values | 1,890 | 1,455 | 186 | 96 | 7 | 2 | 120 | 0 | 24 |
+
+On the first run cute-rs wrongly refused 1,378 of the negative-stride calls and answered 150
+differently, and 794 and 229 of the basis calls. The causes, now fixed: the cosize of a layout
+with a negative stride (cute-rs follows CuTe DSL, which counts the stride's magnitude, where
+C++ CuTe differs), compositions whose left-hand side has a negative or basis stride, the
+complement of a basis layout, and the parser. The ill-posed calls are mostly operations built
+on the complement of a layout with a negative stride, for which CuTe DSL returns negative
+extents.
+
+A traced CuTe DSL layout prints `?` for a value it does not know, so for runtime sizes
+`gen_dynamic.py` compiles each call as a host function and runs it on the CPU with three sets
+of values, and `cutedsl-check dynamic` evaluates cute-rs's expressions at the same values. 24
+runs differ. In 19 of them cute-rs assumes that a runtime extent is a multiple of what is
+composed into it ([limitations.md](limitations.md)), where CuTe DSL works the pieces out at
+run time; the other 5 are ill-posed at those values. The 96 in "same map" nest or merge
+runtime modes differently and give the same function. The same calls with the values written
+as static integers agree throughout.
+
 ## Checking atoms and partitioning against CuTe DSL
 
 The same record-and-replay method, on which thread holds which element
@@ -477,6 +505,20 @@ memory gave a register fragment instead of the tensor-memory one.
 Not recorded, because CuTe DSL needs real tensors or descriptors to build them: descriptor
 fragments in shared memory, the TMA atoms and `make_tmem_copy`.
 
+### The shapes a tcgen05 MMA accepts
+
+A sweep of 14,592 `tcgen05` MMA atoms (every operation, CTA group, A source and pair of major
+modes, two or three element types, M of 64, 128 and 256, N from 8 to 256 in steps of 8)
+records which instruction shapes CuTe DSL builds: 4,472 the same, 8,608 refused by both, 96
+that only CuTe DSL refuses, 168 ill-posed and 1,248 that only cute-rs refuses. Of the 1,248,
+1,216 are forms cute-rs does not model (a CTA pair, FP6 or FP4 operands or a sparse A in
+tensor memory; sparse MMAs of other than 128 rows per CTA) and 32 are `MmaMXF8F6F4Op` with A
+in tensor memory, for which C++ CuTe has no instruction. One rule was wrong and is fixed:
+`MmaMXF8F6F4Op` with A in shared memory takes N in steps of 8 (16 for a CTA pair) whatever
+B's major mode. On N's step for several other forms (Int8, A in tensor memory with M = 128,
+sparse Float16) CuTe DSL and C++ CuTe's static assertions disagree with each other; cute-rs
+was left as it was there.
+
 ## Comparing the examples' instructions with CuTe DSL's
 
 `cutedsl-check/reference/gen_ptx.py` has CuTe DSL 4.8.1 compile NVIDIA's examples for each
@@ -510,6 +552,22 @@ for these examples does not contain. Two kernels lack the `.minnctapersm 1` hint
 Not compared: the multimem all-reduce, the mixed-input GEMM and the `cute_ext` examples (CuTe
 DSL would not produce PTX for them on the machine used), and the examples that port no DSL
 kernel. The PTX CuTe DSL emits is NVIDIA's output and is not in this repository.
+
+### Pipelines and the tile scheduler on their own
+
+The examples use the pipeline classes in some ways only, so `gen_pipes.py` compiles six small
+kernels, one per class (`PipelineAsync`, `PipelineCpAsync`, `PipelineTmaAsync`,
+`PipelineTmaUmma`, `PipelineUmmaAsync`, `PipelineAsyncUmma`), each with four stages and a
+producer that acquires, commits and runs its tail and a consumer that waits and releases;
+`cutedsl-check pipes` writes the same kernels from cute-rs. All six have the same special
+instructions. Two differ in where the producer's loop and tail are placed, and the only
+one-sided instructions are the ones listed above (`elect.sync`, the `tcgen05` fences).
+
+`StaticPersistentTileScheduler` was compared on 1,008 host configurations (grid shape and
+cluster layout) and on 72 runs on an sm_89 GPU that record the tile coordinates each CTA is
+given (`gen_sched.py`, `cutedsl-check sched`). All 1,080 agree, after one fix: the unswizzled
+cluster layout gave an extent-1 mode a stride other than 0. Not compared: clusters of more
+than one CTA on a device, the CLC and grouped schedulers, and pipelines that move data.
 
 ## Comparing the examples' outputs with CuTe DSL's
 

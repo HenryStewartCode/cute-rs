@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Compare the special instructions in CuTe DSL's and cute-rs's PTX for the same kernels.
 
-    python cmp_ptx.py DIR [--details FILE] [NAME...]
+    python cmp_ptx.py DIR [--details FILE] [--pairs MODULE] [NAME...]
 
 DIR holds what `gen_ptx.py` recorded (RUN.dsl/*.ptx) and what `cutedsl-check
 ptx DIR` wrote (NAME.rs.ptx). For each pair in gen_ptx.PAIRS the DSL kernel is
-picked by its `.entry` name and compared with the cute-rs kernel.
+picked by its `.entry` name and compared with the cute-rs kernel. `--pairs
+gen_pipes` takes the pairs of `gen_pipes.py` (the pipeline kernels, which
+`cutedsl-check pipes DIR` writes) instead.
 
 Only the special instructions are compared: MMAs (mma, wgmma, tcgen05), TMA and
 other asynchronous copies (cp.async*, cp.reduce.async.bulk*, st.async,
@@ -54,7 +56,6 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen_ptx import PAIRS  # noqa: E402
 
 SPECIAL = re.compile(
     r"^(wgmma|tcgen05|cp\.async|cp\.reduce\.async|mbarrier|fence|stmatrix|ldmatrix|setmaxnreg|barrier|bar\.|"
@@ -429,8 +430,10 @@ def main():
     ap.add_argument("dir")
     ap.add_argument("--details", help="write each kernel's normalised lists and counts here")
     ap.add_argument("--markdown", action="store_true", help="print the table as Markdown")
+    ap.add_argument("--pairs", default="gen_ptx", choices=("gen_ptx", "gen_pipes"), help="the module that lists the pairs")
     ap.add_argument("names", nargs="*")
     a = ap.parse_args()
+    PAIRS = __import__(a.pairs).PAIRS
     pairs = [p for p in PAIRS if not a.names or p.name in a.names]
     rows, details, bad = [], [], 0
     for p in pairs:

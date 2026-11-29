@@ -387,11 +387,14 @@ impl Layout {
 
     /// The first dynamic leaf, extents before strides, as a message names
     /// it: `extent %3 at mode [0]`.
+    /// A static negative stride (`-4`) is known when the kernel is built, so it is not one.
     fn dynamic_leaf(&self) -> Option<String> {
         if let Some((path, leaf)) = self.shape.first_dynamic() {
             return Some(format!("extent {leaf:?} at mode {path:?}"));
         }
-        self.stride.first_dynamic().map(|(path, leaf)| format!("stride {leaf:?} at mode {path:?}"))
+        let path = self.stride.find_if(|d, _| !d.is_static() && !is_static_signed(d))?;
+        let leaf = self.stride.get(&path).as_leaf().expect("find_if returns the path of a leaf");
+        Some(format!("stride {leaf:?} at mode {path:?}"))
     }
 
     /// Panic, naming the first dynamic leaf, unless the layout is static.
@@ -878,12 +881,18 @@ impl Layout {
             // A step took a stride smaller than a mode that it does not
             // divide (see `compose_static`): keep the answer only where it is
             // the composition, which needs every value to check.
-            let exact = self.is_static()
-                && rhs.is_static()
-                && !self.has_scaled_basis()
+            // Strides may be negative, and `self` may have basis strides; an
+            // index `rhs` sends below 0 is not in the domain of `self`.
+            let exact = self.shape.is_static()
+                && rhs.shape.is_static()
                 && !rhs.has_scaled_basis()
-                && c.is_static()
-                && (0..rhs.size()).all(|i| c.call(i) == self.call(rhs.call(i)));
+                && (0..rhs.size()).all(|i| {
+                    let j = rhs.offset_at(i).as_static_signed().and_then(|j| usize::try_from(j).ok());
+                    j.is_some_and(|j| {
+                        let ours = static_value(&c, i);
+                        ours.is_some() && ours == static_value(self, j)
+                    })
+                });
             assert!(exact, "{why}");
         }
         c
@@ -966,15 +975,15 @@ impl Layout {
     /// For a layout with basis strides, the complement is taken for each
     /// leaf of the layout's coprofile (the nesting of the tuples it maps to,
     /// so every mode a basis stride names, and the modes before it), in
-    /// depth-first order, as cutegen does with an integer cotarget: the modes
-    /// with strides `v@m` form an integer layout, whose complement in
-    /// `[0, cotarget)` gets the strides `@m` back. So
-    /// `complement((4,3):(1@0,1@1), 120)` is `(30,40):(4@0,3@1)`, which is
-    /// what the products of identity layouts replicate along, and a
-    /// coprofile mode that no stride walks gets all of it:
-    /// `complement((4,1):(1@0,1@1), 8)` is `(2,8):(4@0,1@1)`. The basis
-    /// strides need integer scales; the layout may also have strides of a
-    /// static 0, but no other integer strides.
+    /// depth-first order, as CuTe DSL does with an integer cotarget: the
+    /// modes with strides `v@m` form an integer layout, whose complement gets
+    /// the strides `@m` back, the first leaf's in `[0, cotarget)` and the
+    /// others' in `[0, 1)`. So `complement((4,3):(1@0,1@1), 120)` is
+    /// `(30,1):(4@0,3@1)`, which is what the products of identity layouts
+    /// replicate along, and the first coprofile mode, if no stride walks it,
+    /// gets all of it: `complement((4,1):(1@0,1@1), 8)` is `(2,1):(4@0,1@1)`.
+    /// The basis strides need integer scales; the layout may also have
+    /// strides of a static 0, but no other integer strides.
     #[track_caller]
     pub fn complement(&self, cotarget: impl Into<IndexExpr>) -> Layout {
         let cotarget = cotarget.into();
@@ -994,7 +1003,16 @@ impl Layout {
         Layout::from_flat_expr(&result).coalesce()
     }
 
-    /// [`complement`](Layout::complement) of a layout with basis strides.
+    /// [`complement`](Layout::complement) of a layout with basis strides, as
+    /// CuTe DSL takes it: for each leaf of the coprofile, in depth-first
+    /// order, the complement of the modes with strides `v@m` of that leaf (an
+    /// integer layout), the first leaf in `[0, cotarget)` and every later one
+    /// in `[0, 1)`, so only its gaps, and a last mode of extent 1 at the
+    /// stride where its modes end. Each gets the strides `@m` back, and the
+    /// result is nested like the coprofile, a leaf whose complement has
+    /// several modes holding them as a tuple: `complement((4,3):(1@0,1@1),
+    /// 24)` is `(6,1):(4@0,3@1)` and `complement(2:8@0@1, 4)` is
+    /// `(4,(8)):(1@0,(1@0@1))`. (cutegen gives every leaf the whole cotarget.)
     #[track_caller]
     fn complement_basis(&self, cotarget: IndexExpr) -> Layout {
         // One bucket for each leaf of the coprofile, the value at 0; a
@@ -1030,8 +1048,17 @@ impl Layout {
                  the complement of a runtime stride only when it is the only one"
             )
         }
-        let modes = groups.into_iter().map(|(mode, modes)| {
-            let c = Layout::from_flat_expr(&modes).complement(cotarget.clone());
+        let mut leaves = std::collections::BTreeMap::new();
+        for (k, (mode, modes)) in groups.into_iter().enumerate() {
+            let target = if k == 0 { cotarget.clone() } else { st(1) };
+            let (mut flat, current) = match Layout::from_flat_expr(&modes).complement_prefix() {
+                Some(prefix) => prefix,
+                None => (Vec::new(), st(1)),
+            };
+            flat.push((IndexExpr::ceil_div(target, current.clone()), current.clone()));
+            let c = Layout::from_flat_expr(&flat).coalesce();
+            // A complement of extent 1 keeps the stride where the modes end.
+            let c = if c.shape.as_static() == Some(IntTuple::Leaf(1)) { Layout::new(1, current) } else { c };
             let stride = c.stride.map(&mut |d| {
                 if d.is_zero() {
                     d.clone()
@@ -1039,9 +1066,9 @@ impl Layout {
                     StrideLeaf::Basis(super::basis::ScaledBasis::new(d.int().clone(), mode.clone()))
                 }
             });
-            Layout { shape: c.shape, stride }
-        });
-        Layout::from_modes(modes)
+            leaves.insert(mode, Layout { shape: c.shape, stride });
+        }
+        nest_like(&coprofile, &mut Vec::new(), &leaves)
     }
 
     /// The complement of `self` with no cotarget (cutegen's one-argument
@@ -1360,7 +1387,8 @@ impl Layout {
         if self.has_scaled_basis() {
             return self.basis_inverse(true);
         }
-        if let Some((path, d)) = self.stride.first_dynamic() {
+        if let Some(path) = self.stride.find_if(|d, _| !d.is_static() && !is_static_signed(d)) {
+            let d = self.stride.get(&path).as_leaf().expect("find_if returns the path of a leaf");
             panic!(
                 "left_inverse: layout {self} has the runtime stride {d:?} at mode {path:?}; a left inverse needs static strides"
             );
@@ -2297,6 +2325,58 @@ fn compose_static(
     Layout::from_flat_expr(&result)
 }
 
+/// The layout nested like `profile`, with the layout `leaves` holds for the
+/// path of each leaf.
+fn nest_like(
+    profile: &Coord,
+    path: &mut Vec<usize>,
+    leaves: &std::collections::BTreeMap<Vec<usize>, Layout>,
+) -> Layout {
+    match profile {
+        Tree::Leaf(_) => leaves[path.as_slice()].clone(),
+        Tree::Branch(es) => Layout::from_modes(es.iter().enumerate().map(|(k, e)| {
+            path.push(k);
+            let l = nest_like(e, path, leaves);
+            path.pop();
+            l
+        })),
+    }
+}
+
+/// The value of `l` at index `i`, if it is static: for a layout with basis
+/// strides the non-zero entries of the tuple it gives, by mode path (so that
+/// two tuples that differ only in entries of 0 compare equal), for one with
+/// integer strides the offset, at the empty path.
+fn static_value(l: &Layout, i: usize) -> Option<std::collections::BTreeMap<Vec<usize>, i64>> {
+    fn walk(t: &Coord, path: &mut Vec<usize>, out: &mut std::collections::BTreeMap<Vec<usize>, i64>) -> Option<()> {
+        match t {
+            Tree::Leaf(e) => {
+                let v = e.as_static_signed()?;
+                if v != 0 {
+                    out.insert(path.clone(), v);
+                }
+            }
+            Tree::Branch(es) => {
+                for (k, e) in es.iter().enumerate() {
+                    path.push(k);
+                    walk(e, path, out)?;
+                    path.pop();
+                }
+            }
+        }
+        Some(())
+    }
+    let value = if l.has_scaled_basis() { l.eval(&Tree::Leaf(st(i))) } else { Tree::Leaf(l.offset_at(i)) };
+    let mut out = std::collections::BTreeMap::new();
+    walk(&value, &mut Vec::new(), &mut out)?;
+    Some(out)
+}
+
+/// Whether a stride leaf is a static integer of either sign.
+fn is_static_signed(d: &StrideLeaf) -> bool {
+    d.as_int().is_some_and(|e| e.as_static_signed().is_some())
+}
+
 /// The right-hand side's `value` as a refusal names it (`stride 4`), with
 /// what is left of it after the modes before (`stride 4 (2 after the modes
 /// before it)`) when that is different.
@@ -2306,7 +2386,10 @@ fn with_rest(what: &str, value: &IndexExpr, rest: &IndexExpr) -> String {
 
 /// One past the largest offset of `shape:stride`: `1 + sum((s - 1) * d)`,
 /// or 0 for a statically empty shape. Dynamic extents are assumed to be at
-/// least 1.
+/// least 1. A static negative stride counts with its magnitude, so that the
+/// cosize is the number of offsets the layout spans, as CuTe DSL computes it
+/// (`cosize((2,3):(12,-2))` is 17). C++ CuTe's `cosize` is `layout(size - 1)
+/// + 1`, the same for strides that are not negative but 9 there.
 #[track_caller]
 fn cosize_of(shape: &Shape, stride: &Stride) -> IndexExpr {
     let shapes = shape.flat_leaves();
@@ -2316,7 +2399,11 @@ fn cosize_of(shape: &Shape, stride: &Stride) -> IndexExpr {
     if stride.has_scaled_basis() {
         return coshape_of(shape, stride).product();
     }
-    shapes.into_iter().zip(stride.leaves()).fold(st(1), |acc, (s, d)| acc + (s - st(1)) * d.int().clone())
+    let magnitude = |d: &IndexExpr| match d.as_static_signed() {
+        Some(v) if v < 0 => IndexExpr::from_signed(-v),
+        _ => d.clone(),
+    };
+    shapes.into_iter().zip(stride.leaves()).fold(st(1), |acc, (s, d)| acc + (s - st(1)) * magnitude(d.int()))
 }
 
 /// The coshape of a layout with basis strides: one past its largest value in
