@@ -91,6 +91,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `xla_ffi::launch_stats`: how many launches the XLA handlers made, and how many while XLA's
+  stream was capturing. `scripts/bindings-check` uses it to show that XLA records the call in a
+  CUDA graph and replays it.
 - `Kernel::prove` (`cute::sim::symbolic`): a symbolic run of the simulator that tracks how each
   value is computed from the inputs. For a fixed launch it establishes that no decision depends
   on the data, counts the writes to every output element, and compares each element's term with

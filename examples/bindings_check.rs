@@ -10,7 +10,8 @@
 //!   tensors, with a float, a Boolean and an integer argument after the tensors;
 //! * XLA targets `add2d` (two arrays, one result) and `affine` (one array, one result, the
 //!   attributes `alpha`, `negate` and `shift`, which reach the kernel as scalars in name order;
-//!   the output may alias the input when the call has the attribute `alias`).
+//!   the output may alias the input when the call has the attribute `alias`);
+//! * `cute_rs_launch_stats`, which reads the handler's launch counters (Python's `ctypes`).
 //!
 //! ```text
 //! cargo build --release --features cuda --example bindings_check
@@ -18,7 +19,7 @@
 
 use cute::prelude::*;
 use cute::tvm_ffi::TvmFfiFunction;
-use cute::xla_ffi::{XlaCallSpec, XlaTarget, register_cutlass_call};
+use cute::xla_ffi::{XlaCallSpec, XlaTarget, launch_stats, register_cutlass_call};
 
 cute::xla_ffi_export!();
 
@@ -114,4 +115,20 @@ fn build_affine(spec: &XlaCallSpec) -> Result<XlaTarget, String> {
 pub extern "C" fn cute_rs_register_targets() {
     register_cutlass_call("add2d", build_add2d);
     register_cutlass_call("affine", build_affine);
+}
+
+/// Write the handler's launch counters to `out[0..2]`: kernel launches, and how many of them
+/// found XLA's stream capturing a CUDA graph (`cute::xla_ffi::launch_stats`).
+///
+/// # Safety
+///
+/// `out` points to two writable `u64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cute_rs_launch_stats(out: *mut u64) {
+    let s = launch_stats();
+    // SAFETY: the caller's contract.
+    unsafe {
+        out.write(s.launches);
+        out.add(1).write(s.captured);
+    }
 }

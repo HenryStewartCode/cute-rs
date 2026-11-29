@@ -564,6 +564,25 @@ pub fn call_cache_stats(name: &str) -> CallCacheStats {
     stats().get(name).copied().unwrap_or_default()
 }
 
+static LAUNCHES: AtomicU64 = AtomicU64::new(0);
+static CAPTURED_LAUNCHES: AtomicU64 = AtomicU64::new(0);
+
+/// How often the handler launched a kernel, and how often the stream XLA gave it was being
+/// captured into a CUDA graph at that moment (`cuStreamIsCapturing`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaunchStats {
+    pub launches: u64,
+    pub captured: u64,
+}
+
+/// The launch counters, summed over targets and threads since the process started. A call
+/// that XLA records into a command buffer runs the handler while it captures (the graph
+/// replays afterwards without calling it), so `captured` counts the recordings and
+/// `launches - captured` the calls run directly on the stream.
+pub fn launch_stats() -> LaunchStats {
+    LaunchStats { launches: LAUNCHES.load(Ordering::Relaxed), captured: CAPTURED_LAUNCHES.load(Ordering::Relaxed) }
+}
+
 struct Cache {
     generation: u64,
     entries: HashMap<String, Rc<XlaTarget>>,
@@ -898,6 +917,15 @@ unsafe fn execute(frame: &XlaCallFrame) -> Result<(), XlaFailure> {
         }
         a.stream
     };
+
+    LAUNCHES.fetch_add(1, Ordering::Relaxed);
+    if let Ok(ctx) = crate::tvm_ffi::context(device) {
+        // SAFETY: the stream is XLA's for this device, live for the call.
+        let capturing = unsafe { crate::cuda::CudaStream::from_raw(ctx, stream) }.is_capturing();
+        if capturing.unwrap_or(false) {
+            CAPTURED_LAUNCHES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     let mut tensors = Vec::new();
     for (b, s) in args.iter().zip(&spec.args).chain(rets.iter().zip(&spec.rets)) {

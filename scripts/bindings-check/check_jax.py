@@ -11,6 +11,7 @@ lets XLA capture the compatible handler into CUDA graphs.
 Environment for the kernels' first call: CUTE_MLIR_OPT (path of mlir-opt).
 """
 
+import ctypes
 import os
 import sys
 
@@ -27,13 +28,27 @@ GRAPH = not (len(sys.argv) > 2 and sys.argv[2] == "nograph")
 print("jax", jax.__version__, "devices", jax.devices())
 assert jax.devices()[0].platform == "gpu", jax.devices()
 
-cj.register_ffi(path, allow_cuda_graph=GRAPH)
+lib = cj.register_ffi(path, allow_cuda_graph=GRAPH)
 print("ffi target:", cj.get_cutlass_call_ffi_name(GRAPH), "XLA_FLAGS:", os.environ.get("XLA_FLAGS", ""))
 
 
 def cutlass_call(*args, **kwargs):
     return cj.cutlass_call(*args, allow_cuda_graph=GRAPH, **kwargs)
 
+
+
+def launch_stats():
+    """(kernel launches by the handler, launches made while XLA's stream was capturing a graph)."""
+    out = (ctypes.c_uint64 * 2)()
+    lib.cute_rs_launch_stats(out)
+    return out[0], out[1]
+
+
+def command_buffers_flag():
+    """True or False when XLA_FLAGS sets which commands go into command buffers (True if it
+    names CUSTOM_CALL), None when it does not (XLA's default for this jaxlib applies)."""
+    flags = [f for f in os.environ.get("XLA_FLAGS", "").split() if f.startswith("--xla_gpu_enable_command_buffer=")]
+    return ("CUSTOM_CALL" in flags[-1]) if flags else None
 
 
 def rand(*shape, dtype=np.float32, seed=0):
@@ -230,7 +245,7 @@ def _():
     np.testing.assert_allclose(np.asarray(run(x)), np.asarray(x) + 20, rtol=1e-5)
 
 
-@check("command buffers: a loop of calls with XLA's CUDA-graph capture of custom calls")
+@check("command buffers: two calls (below XLA's minimum graph size), results right with the flags on")
 def _():
     call = cutlass_call("affine", sds((1 << 16,)), alpha=1.0, negate=False, shift=1)
 
@@ -248,6 +263,43 @@ def _():
     ref = h * 2 + 1
     np.testing.assert_allclose(np.asarray(out), ref, rtol=1e-5, atol=1e-5)
     return os.environ.get("XLA_FLAGS", "default flags")
+
+
+@check("command buffers: the handler runs while XLA records the call into a CUDA graph, then not at all")
+def _():
+    # XLA turns a run of commands into a command buffer only when it has at least
+    # --xla_gpu_graph_min_graph_size (default 5) of them, so the function holds six calls.
+    calls = 6
+    call = cutlass_call("affine", sds((1 << 16,)), alpha=1.0, negate=False, shift=1)
+
+    @jax.jit
+    def run(x):
+        y = jnp.tanh(x)
+        for _ in range(calls):
+            y = call(y)
+        return y
+
+    per_run = []
+    for i in range(8):
+        x = rand(1 << 16, seed=40 + i)
+        before = launch_stats()
+        out = run(x).block_until_ready()
+        after = launch_stats()
+        per_run.append((after[0] - before[0], after[1] - before[1]))
+        np.testing.assert_allclose(np.asarray(out), np.tanh(np.asarray(x)) + calls, rtol=1e-5, atol=1e-5)
+    text = "handler launches (captured) per execution: " + ", ".join(
+        f"{n}" if c == 0 else f"{n} ({c})" for n, c in per_run
+    )
+    captured = any(c for _, c in per_run)
+    if GRAPH and (command_buffers_flag() or (command_buffers_flag() is None and captured)):
+        # The first execution runs directly, the next ones record (capture) the graph; the
+        # graph replays afterwards without calling the handler.
+        assert captured, f"XLA never captured the call; {text}"
+        assert all(n == 0 for n, _ in per_run[-3:]), f"the handler still runs on later executions; {text}"
+        return "captured and replayed: " + text
+    assert not captured and all(n == calls for n, _ in per_run), f"unexpected launches; {text}"
+    why = "the handler has no command-buffer trait" if not GRAPH else "CUSTOM_CALL is not in the flag"
+    return f"not captured ({why}): " + text
 
 
 @check("many threads in Python calling jitted functions")

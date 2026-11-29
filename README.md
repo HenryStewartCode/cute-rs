@@ -195,8 +195,8 @@ in the FlashInfer ports had passed them. In particular:
   run time ([docs/limitations.md](docs/limitations.md)).
 * The JAX (`xla_ffi`) and TVM-FFI bindings have been called through the real libraries with one
   version of each (jax 0.12.1, apache-tvm-ffi 0.1.16) on one GPU
-  ([scripts/bindings-check](scripts/bindings-check)). Whether XLA captures the call in a CUDA graph
-  was not verified.
+  ([scripts/bindings-check](scripts/bindings-check)), where XLA was also seen to record the call in
+  a CUDA graph. Other versions are untried.
 * Multicast memory (`MulticastGroup`) has never run: it needs two or more NVLink-connected
   GPUs, and the machines used so far had one.
 

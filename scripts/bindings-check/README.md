@@ -9,7 +9,7 @@ the libraries themselves.
 |---|---|
 | `../../examples/bindings_check.rs` | A `cdylib`: TVM-FFI functions `add2d` (three 2-D Float32 tensors, runtime row stride) and `affine` (two tensors, then a float, a Boolean and an int), the same two as XLA targets (`affine` takes them as attributes), and global registration (`bc.add2d`, `bc.affine`) |
 | `check_tvm_ffi.py` | The TVM-FFI checks, on torch CUDA tensors |
-| `check_jax.py` | The XLA FFI checks, through `jax.ffi.register_ffi_target` and `jax.ffi.ffi_call` (via `python/cute_rs_jax`) |
+| `check_jax.py` | The XLA FFI checks, and whether XLA captures the call into a CUDA graph, through `jax.ffi.register_ffi_target` and `jax.ffi.ffi_call` (via `python/cute_rs_jax`) |
 | `checklib.py` | A small recorder: each check prints PASS or FAIL with the exception as raised; the exit code is 1 if any failed |
 | `run.sh` | Builds the artifacts and runs everything |
 
@@ -73,16 +73,50 @@ XLA FFI (`cute_rs_jax.cutlass_call(...)` over `jax.ffi.ffi_call`, under `jax.jit
 * errors as `JaxRuntimeError` with the target and argument named: column-major input layout,
   `float16` for a Float32 kernel, shape mismatch, wrong argument count, an unknown target,
   missing and wrongly typed attributes; the target works again afterwards;
-* the `nograph` handler, and the default handler under XLA's command-buffer flags.
+* the `nograph` handler, and the default handler under XLA's command-buffer flags;
+* whether XLA records the call into a CUDA graph: the handler counts its launches and asks the
+  driver (`cuStreamIsCapturing`) whether XLA's stream is capturing at each one
+  (`cute::xla_ffi::launch_stats`, read from Python as `cute_rs_launch_stats`). A function with
+  six calls runs eight times: with the command-buffer trait and `CUSTOM_CALL` among the
+  command types, the handler runs for the first executions (the first directly, the next two
+  inside a capture) and not at all afterwards, while the results stay right for new inputs;
+  without either it runs six times on every execution and never inside a capture.
 
-Not checked: whether XLA actually captured the call into a CUDA graph (the results are right
-with the flags on); multi-GPU; `vmap` (this `ffi_call` wants a `vmap_method`, which
+Not checked: multi-GPU; `vmap` (this `ffi_call` wants a `vmap_method`, which
 `cute_rs_jax.cutlass_call` does not pass).
+
+## Is the call captured into a CUDA graph? Yes, for six calls in one function
+
+Measured on jaxlib 0.12.1 (`check_jax.py`, the check "command buffers: the handler runs while
+XLA records the call..."). Handler launches per execution of a jitted function of six calls,
+eight executions, with the number made inside a capture in brackets:
+
+| Handler and `XLA_FLAGS` | Launches per execution |
+|---|---|
+| default handler, no flag (XLA's default command-buffer types) | 6, 6 (6), 6 (6), 0, 0, 0, 0, 0 |
+| default handler, `--xla_gpu_enable_command_buffer=FUSION,CUBLAS,CUDNN,CUSTOM_CALL` | 6, 6 (6), 6 (6), 0, 0, 0, 0, 0 |
+| default handler, `...=FUSION,CUBLAS,CUDNN` (no `CUSTOM_CALL`) or `...=` | 6 on every execution, none captured |
+| `nograph` handler, any flags | 6 on every execution, none captured |
+
+So the handler's trait does what it should: XLA runs it once directly, records it into a CUDA
+graph (the handler runs inside a capture on two executions), and replays the graph without
+calling the handler. The results of the replays are right for new input arrays.
+
+Two details that look like failures and are not:
+
+* A function with fewer than five commands is not turned into a command buffer at all:
+  XLA's `--xla_gpu_graph_min_graph_size` defaults to 5. Two calls in one `jit` (what this check
+  used to run) are launched directly on every execution, flags or not; with
+  `--xla_gpu_graph_min_graph_size=1` they are captured as above. That is the XLA restriction,
+  not the handler.
+* The default handler is captured even without `XLA_FLAGS` on this jaxlib: the default command
+  buffer types already include custom calls. Setting the flag without `CUSTOM_CALL` turns it
+  off.
 
 ## Results (RTX 2000 Ada, sm_89, CUDA 12.8 toolkit, driver 595)
 
 `run.sh` exit 0: `check_tvm_ffi.py` 31 of 31, `check_jax.py` 21 of 21 in each of the three
-modes, and the three example scripts print `ok`.
+modes (22 of 22 since the capture check was added, run on its own with the flag variants above), and the three example scripts print `ok`.
 
 Faults found and fixed by this run:
 

@@ -1159,7 +1159,7 @@ unsafe fn finish(outcome: Result<(), FfiError>, result: *mut TVMFFIAny) -> c_int
 
 /// The primary context of device `device`, retained once per thread and kept for the process.
 #[cfg(feature = "cuda")]
-fn context(device: i32) -> Result<&'static crate::cuda::CudaContext, crate::cuda::CudaError> {
+pub(crate) fn context(device: i32) -> Result<&'static crate::cuda::CudaContext, crate::cuda::CudaError> {
     thread_local! {
         static CONTEXTS: std::cell::RefCell<Vec<(i32, &'static crate::cuda::CudaContext)>> =
             const { std::cell::RefCell::new(Vec::new()) };

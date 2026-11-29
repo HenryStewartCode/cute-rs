@@ -734,8 +734,11 @@ Three more patterns of the tools turned up there. For an sm_90 target, ptxas use
 of a `cvt.rzi.s16` or `.s8` without its sign extension in a following `setp` or `mul.wide`
 (the same PTX for sm_89 is right). It folds `abs.f32` into a following `cvt.f64.f32`, so a NaN
 keeps its sign and payload. And in one generated kernel a `bfe.u32` of a constant with a
-position past the width gave 1, where the instruction alone gives 0; that one has not been
-reduced.
+position past the width gave 1 on the H100, where the instruction alone gives 0. The same
+instructions built for sm_89 are right on an Ada GPU over 65,536 pairs of position and length,
+from ptxas and from the driver's compiler alike; the sm_90 machine code carries the shifted
+value through a uniform register where the sm_89 code does not. So it belongs to the sm_90
+path, and reducing it further needs an sm_90 GPU.
 
 ## Checking the FlashInfer ports against FlashInfer
 
@@ -766,8 +769,15 @@ framework's current stream.
 
 The JAX run found one fault: XLA registers a handler by calling it once with a metadata
 request, which the handlers ignored, so registration failed under jaxlib 0.12.1. They now
-answer it. Not verified: whether XLA captured the call in a CUDA graph (the results are right
-with the flags on, no more than that). `jax.vmap` over a call is not supported.
+answer it. `jax.vmap` over a call is not supported.
+
+XLA does record the call in a CUDA graph. The handlers count their launches and how many
+were made while XLA's stream was capturing: over eight executions of a jitted function of six
+calls, the first makes 6 launches directly, the next two make 6 each under capture, and the
+last five make none, the graph being replayed, with right results on new inputs. With the
+`nograph` handler, or without `CUSTOM_CALL` among XLA's command-buffer types, every execution
+launches 6 and none is captured. A function of fewer than five calls is never captured,
+which is XLA's `--xla_gpu_graph_min_graph_size`.
 
 ## Speed of the Ampere GEMMs on an RTX 2000 Ada
 
