@@ -577,8 +577,8 @@
 * TVM-FFI callables take positional DLPack tensors and scalars only (no TVM-FFI `Array`,
   `Map` or dataclass objects, defaults or keyword arguments), check their arguments on the
   host rather than in compiled code, and build one callable (and load one module) per
-  calling thread. They have been called from C and from Python (`tvm_ffi` 0.1.14 with
-  torch) on the SM89 GPU. `benchmark` times with CUDA events only (no CUPTI or NVTX).
+  calling thread. They have been called from C and from Python (`tvm_ffi` 0.1.14 and 0.1.16
+  with torch) on the SM89 GPU. `benchmark` times with CUDA events only (no CUPTI or NVTX).
 * Tensor memory is modelled per CTA: each simulated CTA has its own 128 x
   576 cells, so co-resident CTAs never share an SM's TMEM (nor contend for its columns or
   the allocation permit). An allocation that can never be served is reported as a deadlock.

@@ -370,8 +370,8 @@ impl TvmFfiRuntime {
 /// Register `f` as the TVM-FFI global function `name` (`TVMFFIFunctionCreate` and
 /// `TVMFFIFunctionSetGlobal` of the already loaded `libtvm_ffi`), so Python finds it with
 /// `tvm_ffi.get_global_func(name)`. With `override_existing` false a name already taken is an
-/// error. The C signatures are those of `c_api.h` of [`TVM_FFI_VERSION`]; this is not run
-/// against a real `libtvm_ffi` in cute-rs' tests (they have none).
+/// error. The C signatures are those of `c_api.h` of [`TVM_FFI_VERSION`]; the functions
+/// registered this way were called through apache-tvm-ffi 0.1.16 by `scripts/bindings-check`.
 #[cfg(unix)]
 pub fn register_global_function(name: &str, f: TVMFFISafeCallType, override_existing: bool) -> Result<(), String> {
     #[repr(C)]

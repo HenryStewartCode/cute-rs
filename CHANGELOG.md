@@ -6,6 +6,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- The XLA FFI handlers answer XLA's metadata request (API version and traits). They ignored
+  it, and registering them with jaxlib 0.12.1 failed.
 - `examples/cta_norm.rs` takes `rsqrt.approx.f32`, as CuTe DSL's `cute.rsqrt` does. It took the
   correctly rounded one, and up to 24% of its Float32 outputs differed from CuTe DSL's in the
   last bits.
@@ -73,6 +75,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `scripts/bindings-check`: the TVM-FFI and JAX bindings called through the real `tvm_ffi` and
+  `jax.ffi` on a GPU; `docs/testing.md`.
 - `cutedsl-check outputs` with `gen_outputs.py`: the outputs of 15 examples compared with CuTe
   DSL's kernels on the same inputs on an RTX 2000 Ada. 87 of 94 runs identical, 7 differ in
   rounding for known reasons; `docs/testing.md`.

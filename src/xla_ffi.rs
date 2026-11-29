@@ -42,13 +42,17 @@
 //!
 //! # Struct layouts
 //!
-//! XLA's header is not part of this repository and the structs follow the API 0.x layout from
-//! memory of `c_api.h`: `struct_size` and `extension_start` open every struct, the API table
-//! lists `Error_Create`, `Error_GetMessage`, `Error_Destroy`, `Handler_Register`, `Stream_Get`
-//! in that order after the version and the internal API pointer, and the call frame holds
-//! the API, the execution context, the stage, the arguments, the results and the attributes.
-//! [`XlaApi`] stops after `Stream_Get`, which is all a handler uses. The layouts are only
-//! exercised by tests that build frames with these same structs, not against a real XLA.
+//! XLA's header is not part of this repository. The structs were checked against `c_api.h` of
+//! XLA FFI API 0.5, as jaxlib 0.12.1 ships it (`jax.ffi.include_dir()`), and the handler ran
+//! under that jaxlib (`scripts/bindings-check`): `struct_size` and `extension_start` open every
+//! struct, the API table lists `Error_Create`, `Error_GetDetails`, `Error_Destroy`,
+//! `Handler_Register`, `Stream_Get` in that order after the version and the internal API
+//! pointer, and the call frame holds the API, the invoke context, the stage, the arguments,
+//! the results, the attributes and the future. [`XlaApi`] stops after `Stream_Get`, which is
+//! all a handler uses. XLA also calls a handler with a call frame that carries the metadata
+//! extension when it registers it, to read its API version and traits: the handlers answer it
+//! ([`XLA_FFI_API_VERSION`], [`TRAITS_COMMAND_BUFFER_COMPATIBLE`]); without that answer XLA
+//! refuses to register the handler.
 //!
 //! Out of scope: sharding (`shard_map`, `custom_partitioning`) is the Python side's job;
 //! typed handler state, futures and non-buffer arguments are not read.
@@ -245,11 +249,48 @@ pub struct XlaArray {
     pub data: *mut c_void,
 }
 
+/// `XLA_FFI_InternalExtension_Type`: the only kind is `XLA_FFI_Extension_Metadata`.
+pub const EXTENSION_METADATA: i32 = 1;
+
+/// `XLA_FFI_InternalExtension`: the header of a call frame's extension (a linked list).
+#[repr(C)]
+pub struct XlaInternalExtension {
+    pub struct_size: usize,
+    pub kind: i32,
+    pub next: *mut XlaInternalExtension,
+}
+
+/// `XLA_FFI_Handler_Traits` bit: calls may be captured into a command buffer (a CUDA graph).
+pub const TRAITS_COMMAND_BUFFER_COMPATIBLE: u32 = 1;
+
+/// `XLA_FFI_Metadata`: what XLA asks a handler about itself, with a call frame that carries
+/// the metadata extension (when it registers the handler).
+#[repr(C)]
+pub struct XlaMetadata {
+    pub struct_size: usize,
+    pub api_version: XlaApiVersion,
+    pub traits: u32,
+    /// `XLA_FFI_TypeId`: 0 (`XLA_FFI_UNKNOWN_TYPE_ID`) for a handler without state.
+    pub state_type_id: i64,
+}
+
+/// `XLA_FFI_Metadata_Extension`.
+#[repr(C)]
+pub struct XlaMetadataExtension {
+    pub extension_base: XlaInternalExtension,
+    pub metadata: *mut XlaMetadata,
+}
+
+/// The XLA FFI API version the handlers report: major 0, and the minor version whose layouts
+/// they read (the call frame up to its attributes, `Error_Create` and `Stream_Get`, which have
+/// been the same since 0.1; XLA refuses a handler of a newer minor version than its own).
+pub const XLA_FFI_API_VERSION: (i32, i32) = (0, 1);
+
 /// `XLA_FFI_CallFrame`.
 #[repr(C)]
 pub struct XlaCallFrame {
     pub struct_size: usize,
-    pub extension_start: *mut c_void,
+    pub extension_start: *mut XlaInternalExtension,
     pub api: *const XlaApi,
     pub ctx: *mut XlaExecutionContext,
     pub stage: i32,
@@ -909,9 +950,41 @@ unsafe fn make_error(api: *const XlaApi, f: &XlaFailure) -> *mut XlaError {
     unsafe { create(&mut args) }
 }
 
+/// Answer XLA's metadata query, if `frame` is one: a call frame whose extension is the
+/// metadata extension asks the handler for its API version and traits (XLA does it when the
+/// handler is registered) instead of running it. Returns whether `frame` was a query.
+///
+/// # Safety
+///
+/// `frame` is a valid [`XlaCallFrame`].
+unsafe fn answer_metadata(frame: &XlaCallFrame, traits: u32) -> bool {
+    // SAFETY: a valid frame's extension list is null or valid.
+    let Some(ext) = (unsafe { frame.extension_start.as_ref() }) else { return false };
+    if ext.kind != EXTENSION_METADATA {
+        return false;
+    }
+    // SAFETY: an extension of this kind is an `XLA_FFI_Metadata_Extension`, whose metadata (if
+    // any) is writable.
+    unsafe {
+        let ext = &*(frame.extension_start as *const XlaMetadataExtension);
+        if let Some(m) = ext.metadata.as_mut() {
+            m.api_version = XlaApiVersion {
+                struct_size: std::mem::size_of::<XlaApiVersion>(),
+                extension_start: std::ptr::null_mut(),
+                major_version: XLA_FFI_API_VERSION.0,
+                minor_version: XLA_FFI_API_VERSION.1,
+            };
+            m.traits = traits;
+            m.state_type_id = 0;
+        }
+    }
+    true
+}
+
 /// The handler body behind the generated symbols: in the execute stage run the call; the
-/// other stages succeed without work. `allow_cuda_graph` is recorded by which symbol XLA
-/// calls, not used here (the launch is capturable: nothing synchronises or allocates).
+/// other stages succeed without work, and a metadata query is answered with the API version
+/// and the command-buffer trait (`TRAITS_COMMAND_BUFFER_COMPATIBLE`: the launch is
+/// capturable, nothing synchronises or allocates).
 ///
 /// # Safety
 ///
@@ -919,11 +992,31 @@ unsafe fn make_error(api: *const XlaApi, f: &XlaFailure) -> *mut XlaError {
 /// call.
 pub unsafe fn handle_call_frame(frame: *mut XlaCallFrame) -> *mut XlaError {
     // SAFETY: the caller's contract.
+    unsafe { handle_frame(frame, TRAITS_COMMAND_BUFFER_COMPATIBLE) }
+}
+
+/// [`handle_call_frame`] for the handler registered without command-buffer compatibility: the
+/// same call, a metadata answer with no traits.
+///
+/// # Safety
+///
+/// As [`handle_call_frame`].
+pub unsafe fn handle_call_frame_nograph(frame: *mut XlaCallFrame) -> *mut XlaError {
+    // SAFETY: the caller's contract.
+    unsafe { handle_frame(frame, 0) }
+}
+
+unsafe fn handle_frame(frame: *mut XlaCallFrame, traits: u32) -> *mut XlaError {
+    // SAFETY: the caller's contract.
     let Some(frame) = (unsafe { frame.as_ref() }) else {
         use std::io::Write;
         let _ = writeln!(std::io::stderr(), "cute: an XLA custom call got a null call frame");
         return std::ptr::null_mut();
     };
+    // SAFETY: a valid frame.
+    if unsafe { answer_metadata(frame, traits) } {
+        return std::ptr::null_mut();
+    }
     if frame.stage != stage::EXECUTE {
         return std::ptr::null_mut();
     }
@@ -950,12 +1043,18 @@ pub unsafe fn handle_call_frame(frame: *mut XlaCallFrame) -> *mut XlaError {
     }
 }
 
-/// A handler that does nothing, for the stages of the bundle that have no work.
+/// A handler that does nothing, for the stages of the bundle that have no work (it still
+/// answers a metadata query, as XLA asks every handler it registers).
 ///
 /// # Safety
 ///
-/// Never reads its argument.
-pub unsafe extern "C" fn noop_handler(_: *mut XlaCallFrame) -> *mut XlaError {
+/// `frame` is null or a valid [`XlaCallFrame`].
+pub unsafe extern "C" fn noop_handler(frame: *mut XlaCallFrame) -> *mut XlaError {
+    // SAFETY: the caller's contract.
+    if let Some(frame) = unsafe { frame.as_ref() } {
+        // SAFETY: a valid frame.
+        unsafe { answer_metadata(frame, TRAITS_COMMAND_BUFFER_COMPATIBLE) };
+    }
     std::ptr::null_mut()
 }
 
@@ -992,7 +1091,7 @@ macro_rules! xla_ffi_export {
             frame: *mut $crate::xla_ffi::XlaCallFrame,
         ) -> *mut $crate::xla_ffi::XlaError {
             // SAFETY: this function's contract.
-            unsafe { $crate::xla_ffi::handle_call_frame(frame) }
+            unsafe { $crate::xla_ffi::handle_call_frame_nograph(frame) }
         }
 
         /// The stage handlers as one bundle.
@@ -1053,6 +1152,105 @@ mod tests {
         assert_eq!(strides_of_layout(&[2, 3, 4], &[1, 2, 0]).unwrap(), vec![12, 1, 3]);
         assert!(strides_of_layout(&[2, 3], &[0]).is_err());
         assert_eq!(TensorSpec::new(DType::F32, &[5, 6]).strides(), vec![6, 1]);
+    }
+
+    /// A call frame that carries XLA's metadata extension, as XLA sends it when it registers a
+    /// handler: the handler must answer with its API version and traits and run nothing.
+    fn metadata_query(handler: unsafe fn(*mut XlaCallFrame) -> *mut XlaError) -> XlaMetadata {
+        let mut metadata = XlaMetadata {
+            struct_size: std::mem::size_of::<XlaMetadata>(),
+            api_version: XlaApiVersion {
+                struct_size: std::mem::size_of::<XlaApiVersion>(),
+                extension_start: std::ptr::null_mut(),
+                major_version: -1,
+                minor_version: -1,
+            },
+            traits: 0xffff_ffff,
+            state_type_id: -1,
+        };
+        let mut ext = XlaMetadataExtension {
+            extension_base: XlaInternalExtension {
+                struct_size: std::mem::size_of::<XlaMetadataExtension>(),
+                kind: EXTENSION_METADATA,
+                next: std::ptr::null_mut(),
+            },
+            metadata: &mut metadata,
+        };
+        let empty_args = XlaArgs {
+            struct_size: std::mem::size_of::<XlaArgs>(),
+            extension_start: std::ptr::null_mut(),
+            size: 0,
+            types: std::ptr::null_mut(),
+            args: std::ptr::null_mut(),
+        };
+        let mut frame = XlaCallFrame {
+            struct_size: std::mem::size_of::<XlaCallFrame>(),
+            extension_start: &mut ext as *mut XlaMetadataExtension as *mut XlaInternalExtension,
+            api: std::ptr::null(),
+            ctx: std::ptr::null_mut(),
+            // XLA sends no meaningful stage with a metadata query.
+            stage: -1,
+            rets: XlaRets {
+                struct_size: std::mem::size_of::<XlaRets>(),
+                extension_start: std::ptr::null_mut(),
+                size: 0,
+                types: std::ptr::null_mut(),
+                rets: std::ptr::null_mut(),
+            },
+            attrs: XlaAttrs {
+                struct_size: std::mem::size_of::<XlaAttrs>(),
+                extension_start: std::ptr::null_mut(),
+                size: 0,
+                types: std::ptr::null_mut(),
+                names: std::ptr::null_mut(),
+                attrs: std::ptr::null_mut(),
+            },
+            args: empty_args,
+            future: std::ptr::null_mut(),
+        };
+        // SAFETY: a valid frame with a valid metadata extension.
+        let err = unsafe { handler(&mut frame) };
+        assert!(err.is_null(), "a metadata query is not an error");
+        metadata
+    }
+
+    #[test]
+    fn handlers_answer_xla_metadata_queries() {
+        unsafe fn graph(f: *mut XlaCallFrame) -> *mut XlaError {
+            // SAFETY: the test passes a valid frame.
+            unsafe { handle_call_frame(f) }
+        }
+        unsafe fn nograph(f: *mut XlaCallFrame) -> *mut XlaError {
+            // SAFETY: the test passes a valid frame.
+            unsafe { handle_call_frame_nograph(f) }
+        }
+        unsafe fn noop(f: *mut XlaCallFrame) -> *mut XlaError {
+            // SAFETY: the test passes a valid frame.
+            unsafe { noop_handler(f) }
+        }
+        for (handler, traits) in [
+            (graph as _, TRAITS_COMMAND_BUFFER_COMPATIBLE),
+            (nograph as _, 0),
+            (noop as _, TRAITS_COMMAND_BUFFER_COMPATIBLE),
+        ] {
+            let m = metadata_query(handler);
+            assert_eq!((m.api_version.major_version, m.api_version.minor_version), XLA_FFI_API_VERSION);
+            assert_eq!(m.api_version.struct_size, std::mem::size_of::<XlaApiVersion>());
+            assert_eq!(m.traits, traits);
+            assert_eq!(m.state_type_id, 0);
+        }
+    }
+
+    #[test]
+    fn abi_sizes_match_c_api_h() {
+        // Sizes of XLA FFI API 0.5's structs on a 64-bit target.
+        assert_eq!(std::mem::size_of::<XlaApiVersion>(), 24);
+        assert_eq!(std::mem::size_of::<XlaInternalExtension>(), 24);
+        assert_eq!(std::mem::size_of::<XlaMetadata>(), 48);
+        assert_eq!(std::mem::size_of::<XlaMetadataExtension>(), 32);
+        assert_eq!(std::mem::size_of::<XlaBuffer>(), 48);
+        assert_eq!(std::mem::size_of::<XlaCallFrame>(), 176);
+        assert_eq!(std::mem::size_of::<XlaHandlerBundle>(), 40);
     }
 
     #[test]

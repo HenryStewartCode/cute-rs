@@ -588,6 +588,26 @@ another token than FlashInfer's.
 [Its README](../flashinfer-check/README.md#results) has the table, the rules and what is not
 compared.
 
+## Checking the JAX and TVM-FFI bindings under the real libraries
+
+The Rust tests of `cute::xla_ffi` and `cute::tvm_ffi` call the handlers with call frames
+built in this repository. [`scripts/bindings-check`](../scripts/bindings-check) calls them
+through the libraries themselves on a GPU: `tvm_ffi.load_module` on torch CUDA tensors, and
+`jax.ffi.register_ffi_target` with `jax.ffi.ffi_call`, comparing results with numpy and torch.
+
+On an RTX 2000 Ada with apache-tvm-ffi 0.1.16 and jax 0.12.1, all 31 TVM-FFI checks pass, and
+the 21 JAX checks pass in each of three modes (the default handler, the `nograph` handler,
+and XLA's command-buffer flags). They cover results for several shapes, strided views and
+empty tensors, scalar arguments and attributes, errors reaching Python as exceptions that name
+the argument (wrong dtype, shape, rank, device, count), use after an error, global
+registration, calls from several threads, and for TVM-FFI that the call runs on the
+framework's current stream.
+
+The JAX run found one fault: XLA registers a handler by calling it once with a metadata
+request, which the handlers ignored, so registration failed under jaxlib 0.12.1. They now
+answer it. Not verified: whether XLA captured the call in a CUDA graph (the results are right
+with the flags on, no more than that). `jax.vmap` over a call is not supported.
+
 ## Results on a B200
 
 One rented B200 (sm_100a, driver 595.112, LLVM 22.1, `ptxas` 12.8), on 2026-11-25.

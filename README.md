@@ -113,8 +113,10 @@ in the FlashInfer ports had passed them. In particular:
 * Apart from the layout algebra, the atoms' layouts, the instructions the examples emit and the outputs of the examples an Ada GPU can run, whether a feature behaves as CuTe DSL's does has been judged
   from CuTe DSL's documentation and examples, not by running the two side by side. The
   layout comparison itself draws static layouts with non-negative strides only.
-* The JAX (`xla_ffi`) and TVM-FFI bindings are tested against hand-built call frames, not
-  under JAX or `libtvm_ffi` themselves.
+* The JAX (`xla_ffi`) and TVM-FFI bindings have been called through the real libraries with one
+  version of each (jax 0.12.1, apache-tvm-ffi 0.1.16) on one GPU
+  ([scripts/bindings-check](scripts/bindings-check)). Whether XLA captures the call in a CUDA graph
+  was not verified.
 * Multicast memory (`MulticastGroup`) has never run: it needs two or more NVLink-connected
   GPUs, and the machines used so far had one.
 

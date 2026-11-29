@@ -177,3 +177,10 @@ required-features = ["cuda"]
 name = "xla_cutlass_call"
 crate-type = ["cdylib"]
 required-features = ["cuda"]
+
+# TVM-FFI functions and XLA FFI targets in one shared library, called by the real
+# `tvm_ffi` and `jax.ffi` packages (scripts/bindings-check).
+[[example]]
+name = "bindings_check"
+crate-type = ["cdylib"]
+required-features = ["cuda"]
