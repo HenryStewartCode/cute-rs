@@ -404,14 +404,34 @@ fn elementwise_apply() {
     }
 }
 
-/// Every operation is IEEE or precise (`rsqrt`), and the reductions' order
-/// is fixed, so the GPU matches the simulator bit for bit.
+/// Every operation but `rsqrt` is IEEE and the reductions' order is fixed. `rsqrt` is the
+/// example's `rsqrt.approx.f32` (within 2^-22.9 relative, which the simulator rounds correctly),
+/// so each output is within one unit in the last place of the simulator's for Float16 and
+/// BFloat16 and four for Float32, at the magnitude of the scaled term before the bias is added
+/// (at most the output's plus the bias's).
 #[test]
 fn cta_norm() {
+    let Some(device) = device() else { return };
+    let close = |kernel: &Kernel, cfg: cta_norm::NormConfig, (mant, min_exp, ulps): (i32, i32, f64)| {
+        for data in [Data::SmallIntegers, Data::Random] {
+            let args = inputs(kernel, data);
+            let bias = if cfg.norm == cta_norm::Norm::Layer { args[2].to_f32() } else { vec![0.0; cfg.n] };
+            let (sim, gpu) = run_both(&device, kernel, cfg.launch(), &args);
+            for (i, (&s, &g)) in sim.iter().zip(&gpu).enumerate() {
+                let scaled = s.abs().max(g.abs()) + bias[i % cfg.n].abs();
+                let bound = ulps * rmsnorm_ulp(scaled, mant, min_exp);
+                assert!(
+                    ((s - g) as f64).abs() <= bound,
+                    "{}: {data:?} element {i}: simulator {s:e}, GPU {g:e}",
+                    kernel.name()
+                );
+            }
+        }
+    };
     for cfg in cta_norm::CONFIGS {
-        check_bit_exact(&cta_norm::cta_norm::<F16>(cfg), cfg.launch());
-        check_bit_exact(&cta_norm::cta_norm::<BF16>(cfg), cfg.launch());
-        check_bit_exact(&cta_norm::cta_norm::<f32>(cfg), cfg.launch());
+        close(&cta_norm::cta_norm::<F16>(cfg), cfg, (10, -14, 1.0));
+        close(&cta_norm::cta_norm::<BF16>(cfg), cfg, (7, -126, 1.0));
+        close(&cta_norm::cta_norm::<f32>(cfg), cfg, (23, -126, 4.0));
     }
 }
 

@@ -511,6 +511,45 @@ Not compared: the multimem all-reduce, the mixed-input GEMM and the `cute_ext` e
 DSL would not produce PTX for them on the machine used), and the examples that port no DSL
 kernel. The PTX CuTe DSL emits is NVIDIA's output and is not in this repository.
 
+## Comparing the examples' outputs with CuTe DSL's
+
+`cutedsl-check/reference/gen_outputs.py` runs NVIDIA's examples under CuTe DSL 4.8.1 on a GPU
+with seeded inputs and keeps the inputs and the outputs; `cutedsl-check outputs` (built with
+`--features cuda`) runs the ports on the same inputs on the same GPU and compares the outputs
+bit for bit.
+
+On an RTX 2000 Ada (sm_89), for the 15 ports whose original that GPU can run, 92 cases and 94
+runs (`runtime_gemm` also runs `tensorop_gemm`'s Float16 cases):
+
+| | Runs |
+| --- | ---: |
+| Identical bit for bit | 87 |
+| Differ in rounding, for a known reason | 7 |
+| Differ otherwise | 0 |
+
+The seven: `block_reduce` and `red` on random floating-point data (four cases), where the
+warps' atomic `red`s land in an order neither side fixes; `call_bypass_dlpack` (two cases, one
+ulp in under 0.2% of the elements), whose port has a stand-in GEMM, as its header says; and
+`cta_norm`'s Float32 RMSNorm at N = 1024 (one ulp in 675 of 8192 elements), where the two
+compilers fuse a sum's first two terms into an FMA in the other order. In each, the two sides'
+errors against a float64 reference are equal or within the bound for a sum in any order.
+
+The comparison found one fault. `cta_norm` took a correctly rounded `rsqrt` where the
+example's `cute.rsqrt` compiles to `rsqrt.approx.f32`, and up to 24% of its Float32 outputs
+differed from CuTe DSL's in the last bits. The port now takes the approximation.
+
+The smallest case of each group is also simulated: 36 of 46 equal the GPU. The other ten are
+the places where the GPU's arithmetic is not IEEE arithmetic in a fixed order: tensor-core
+MMAs (the simulator is nearer the float64 reference, for FP8 inputs by four orders of
+magnitude), FMA contraction, which the simulator does not do, and `rsqrt.approx`, which it
+rounds correctly.
+
+Not compared: `warp_named_barrier`, `pipeline_software_fill` and
+`cp_async_mbarrier_arrive_cta` (CuTe DSL does not compile the originals for sm_89),
+`redux_sync`'s kernels 2 to 4 (sm_100), kernels that only print, `ts_copy_persistent_skip_tile`
+(the port copies Float32, the tutorial Float16), and every Hopper and Blackwell example, which
+need those GPUs.
+
 ## Checking the simulator against a GPU
 
 On a machine with a GPU, every simulated kernel can also be run on the device and

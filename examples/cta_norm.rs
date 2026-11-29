@@ -16,7 +16,8 @@
 //! Boolean predicate `(i * threads + tidx) * 8 < N`. The statistics are
 //! Float32: a sum per thread, a butterfly `warp_reduce`
 //! (`shuffle_sync_bfly`), and a `cta_reduce` through a small shared-memory
-//! array; `factor = rsqrt(var / N + eps)` (precise). The epilogue is
+//! array; `factor = rsqrt(var / N + eps)` with `rsqrt.approx.f32`, which is what the example's
+//! `cute.rsqrt` (no `fastmath`) compiles to. The epilogue is
 //! TensorSSA arithmetic, `(x - mean) * factor * weight + bias` for
 //! LayerNorm and `x * factor * weight` for RMSNorm, promoted to Float32 and
 //! converted back with `.to()`.
@@ -122,7 +123,9 @@ fn statistics(
         val = select(p, sum, val);
     }
     let var = cta_reduce(warp_reduce(val), acc, tidx, warps);
-    (mean, math::rsqrt(var / n as f32 + EPS, false))
+    // `cute.rsqrt(x)` is `rsqrt.approx.f32` (approximate, no flush to zero); `math::rsqrt(x, false)`
+    // would be the correctly rounded one, which gives other bits.
+    (mean, math::rsqrt_with(var / n as f32 + EPS, MathOptions::APPROX))
 }
 
 /// The kernel of `cfg` on `T` elements: parameters `x` (`M x N` row-major),

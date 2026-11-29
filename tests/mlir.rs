@@ -135,6 +135,20 @@ fn cta_norm_kernels() {
     }
 }
 
+/// cta_norm.py's `cute.rsqrt(x)` is `rsqrt.approx.f32` (no flush to zero) in CuTe DSL's PTX, and
+/// so in the port's: with a correctly rounded `rsqrt` the port's outputs differed from the
+/// example's on the GPU (`cutedsl-check outputs`).
+#[test]
+fn cta_norm_rsqrt_is_the_approximation() {
+    let Some(tc) = toolchain() else { return };
+    for cfg in cta_norm::CONFIGS {
+        for p in [ptx(&cta_norm::cta_norm::<F16>(cfg), &tc), ptx(&cta_norm::cta_norm::<f32>(cfg), &tc)] {
+            assert_eq!(count(&p, "rsqrt.approx.f32"), 1, "{cfg:?}\n{p}");
+            assert_eq!(count(&p, "rsqrt.approx.ftz"), 0, "{cfg:?}\n{p}");
+        }
+    }
+}
+
 #[test]
 fn sgemm_kernel() {
     let Some(tc) = toolchain() else { return };

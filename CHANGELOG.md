@@ -6,6 +6,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- `examples/cta_norm.rs` takes `rsqrt.approx.f32`, as CuTe DSL's `cute.rsqrt` does. It took the
+  correctly rounded one, and up to 24% of its Float32 outputs differed from CuTe DSL's in the
+  last bits.
 - A tiled MMA's thread-value layouts write the thread mode flat, `(4,8,4,2)`, as CuTe does (it
   was nested, `((4,8,4),2)`: the same map).
 - `partition_fragment_a` of a tcgen05 MMA with A in tensor memory gives the tensor-memory
@@ -70,6 +73,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check outputs` with `gen_outputs.py`: the outputs of 15 examples compared with CuTe
+  DSL's kernels on the same inputs on an RTX 2000 Ada. 87 of 94 runs identical, 7 differ in
+  rounding for known reasons; `docs/testing.md`.
 - `cutedsl-check ptx` with `gen_ptx.py` and `cmp_ptx.py`: the special instructions of 50 example
   kernels compared with CuTe DSL's PTX for the same examples. No fault found; `docs/testing.md`.
 - Tests for the layout code's blind spots that a mutation test showed (`Ratio`, runtime index

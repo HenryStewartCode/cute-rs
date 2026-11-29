@@ -1,8 +1,9 @@
 # cutedsl-check
 
 Asks NVIDIA's CuTe DSL and cute-rs the same questions and compares the answers. So far it
-covers the layout algebra, atoms and partitioning (which thread holds which element), and the
-special instructions in the PTX of the example kernels.
+covers the layout algebra, atoms and partitioning (which thread holds which element), the
+special instructions in the PTX of the example kernels, and what the example kernels that run
+on an sm_89 GPU compute.
 
 ## How it works
 
@@ -175,9 +176,85 @@ target before compiling the GEMM), and `cute_ext_memcpy`, `cute_ext_sgemm` and
 `cute_ext_dense_gemm_persistent` (`cute_ext.compile` builds for the GPU present and keeps no
 PTX); `gen_ptx.py`'s `NOT_COMPARED` lists the examples with no DSL kernel to compare.
 
+## Kernel outputs
+
+`reference/gen_outputs.py` runs NVIDIA's example kernels on seeded inputs on the GPU present and
+keeps the inputs and outputs (raw little-endian files and a `case.txt` naming the example, its
+parameters and each tensor's type and shape); `cutedsl-check outputs DIR` runs the cute-rs port
+of each case on the same inputs on the same GPU and compares the outputs element by element. It
+needs the `cuda` feature. The script calls each example's own `@cute.jit` host function or kernel
+class with its tensors instead of the example's `main`; examples compiled with `--enable-tvm-ffi`
+are compiled without it, and the `cute_ext` examples, which launch with sm_80's shared-memory
+capacity as dynamic shared memory, are given sm_89's. The example files are not changed.
+
+```bash
+python cutedsl-check/reference/gen_outputs.py --examples cutlass/examples/python/CuTeDSL outputs/
+cargo run --release -p cute-rs-cutedsl-check --features cuda -- outputs outputs/
+```
+
+Where the bits differ, both sides are measured against a float64 reference computed from the
+inputs. A difference counts as explained only when the port is documented to compute the value
+another way and its largest error is at most twice CuTe DSL's; sums whose order neither side
+fixes (`red` from many threads) are held instead to the bound on any order of summation. Any
+other difference is a fault and makes the exit status 1. The smallest case of each group is also
+run in the simulator, and the simulator's outputs compared with the GPU's (reported only). The
+ports are compiled with FMA contraction on, as CuTe DSL compiles; `--no-fp-contract` turns it
+off. The recorded files are NVIDIA's output and are not kept in this repository.
+
+With CuTe DSL 4.8.1 on an RTX 2000 Ada (sm_89), 92 cases, 94 runs of 15 ports: 87 bit-identical, 7 differ
+in the last bits for a documented reason, no fault.
+
+| Example | Cases | Result |
+| --- | --- | --- |
+| elementwise_add, elementwise_add_autotune (64- and 128-bit copies) | Float32, 1024x1024, 300x512, 17x130, 1024x512, 3x12 | identical |
+| elementwise_apply | add, sub, mul, truediv, floordiv, leaky_relu on Float32; add, mul on Float16 and BFloat16; 256x512 | identical |
+| tensorop_gemm, runtime_gemm (same DSL kernel, Float16 only) | Float16, BFloat16, E4M3, E5M2 A and B, Float32 C; 256x256x256, 384x128x512 | identical |
+| ampere_sgemm | A/B/C majors m-n-n, k-k-n, k-n-m; 256x256x64, 144x112x37, 520x392x301 | identical |
+| cta_norm | LayerNorm, RMSNorm on Float16, BFloat16, Float32; N = 1024 (128 threads), 1528 (64 threads) | identical but one: RMSNorm Float32 N = 1024, 675 of 8192 elements one ulp apart |
+| rmsnorm_cluster (one CTA per row on sm_89) | Float16, BFloat16, Float32; 64x4096, 7x1000 | identical |
+| block_reduce | add, max, min on Int32, Float32, Float16; max, min on BFloat16; the example's data and random data | identical but the Float32 and Float16 sums of random data |
+| red | Int32 sum and max, Float32 sum; 4096 and 1000 elements; the example's data and random data | identical but the Float32 sums of random data |
+| redux_sync (kernel 1) | the eight integer reductions | identical |
+| cute_ext_memcpy | 136x7x9, 256x128x2, 1000x65x3 | identical |
+| cute_ext_sgemm | 64x32x32x2, 128x64x200x3 | identical |
+| call_bypass_dlpack | 256x128x64x2, 512x256x128x4 | 63 and 743 Float16 outputs one ulp apart |
+| ts_copy_grid_stride | 1000 and 100,000 Int16 | identical |
+
+The differences:
+
+* **cta_norm, RMSNorm Float32, N = 1024:** both sides compile with FMA contraction. A thread's sum
+  of squares is `0 + x0^2 + x1^2 + ...`; LLVM folds the `0 +` and contracts the rest as
+  `fma(x0, x0, x1^2)`, CuTe DSL's NVVM as `fma(x1, x1, fma(x0, x0, 0))`, so in some rows the
+  sum, and with it every output, is one ulp off. Both sides' largest error against float64 is
+  the same (1.26e-6).
+* **block_reduce and red, sums of random floating-point data:** each warp's (or thread's) value is
+  added with `red` in the order the atomics land, on both sides, so two runs of one side can
+  differ too. Both sides stay well inside the bound for any order.
+* **call_bypass_dlpack:** a one-element-per-thread GEMM (an f32 FMA chain over K) stands in for
+  the tutorial's `TensorOpGemm` (docs/examples.md); the Float32 sums round differently before the
+  Float16 conversion. Both sides' largest error against float64 is the same.
+
+Found and fixed: `cta_norm` computed `rsqrt(var / N + eps)` correctly rounded, where the
+example's `cute.rsqrt` is `rsqrt.approx.f32`; up to a quarter of the Float32 outputs and one
+Float16 output differed. The port now uses `rsqrt.approx.f32`
+(`tests/mlir.rs`, `cta_norm_rsqrt_is_the_approximation`).
+
+The simulator equals the GPU on 36 of the 46 runs it simulated. It differs where the GPU's
+arithmetic is not IEEE in a fixed order: the tensor-core MMAs (tensorop_gemm, runtime_gemm,
+cute_ext_sgemm; the simulator sums the products in Float32, closer to float64 than the GPU), FMA
+contraction (cta_norm LayerNorm; the simulator does not contract) and `rsqrt.approx` (cta_norm
+RMSNorm, rmsnorm_cluster Float32; the simulator rounds it correctly).
+
+Not compared: `warp_named_barrier`, `pipeline_software_fill` and `cp_async_mbarrier_arrive_cta`
+(the DSL examples do not compile for sm_89: their mbarrier waits need sm_90), `redux_sync`
+kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and `cooperative_launch` (the DSL
+kernels print and write no tensor), `ts_copy_persistent_skip_tile` (the port copies Float32
+where the tutorial copies Float16), and the Hopper and Blackwell examples.
+
 ## What it does not cover
 
 The layout generator draws static layouts with non-negative integer strides. Runtime extents,
 negative strides and scaled-basis strides are not compared. Beyond the layout algebra, the
-atoms and the special instructions of the example kernels, nothing is compared: not what the
-kernels compute, and not the rest of the code generated.
+atoms, the special instructions of the example kernels and the outputs of those that run on
+sm_89, nothing is compared: not what the Hopper and Blackwell kernels compute, and not the rest
+of the code generated.

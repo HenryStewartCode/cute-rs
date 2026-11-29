@@ -13,3 +13,7 @@ cute-rs = { path = ".." }
 [[bin]]
 name = "cutedsl-check"
 path = "src/main.rs"
+
+[features]
+# `cutedsl-check outputs`: runs the example ports on a GPU (cute-rs's `cuda` feature).
+cuda = ["cute-rs/cuda"]
