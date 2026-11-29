@@ -128,7 +128,9 @@ fn cta_norm_kernels() {
             (ptx(&cta_norm::cta_norm::<BF16>(cfg), &tc), 1),
             (ptx(&cta_norm::cta_norm::<f32>(cfg), &tc), 2),
         ] {
-            assert_eq!(count(&p, "ld.global.v4"), chunks * tensors * per, "{cfg:?}\n{p}");
+            // LLVM 21 writes some of the 128-bit loads as two 64-bit lanes (`v2.b64`).
+            let loads = count(&p, "ld.global.v4") + count(&p, "ld.global.v2.b64");
+            assert_eq!(loads, chunks * tensors * per, "{cfg:?}\n{p}");
             assert_eq!(count(&p, "st.global.v4"), chunks * per, "{cfg:?}\n{p}");
             assert!(p.contains("shfl.sync.bfly.b32"), "{p}");
         }
@@ -164,10 +166,12 @@ fn tensorop_gemm_kernel() {
     let Some(tc) = toolchain() else { return };
     let p = ptx(&tensorop_gemm::build(tensorop_gemm::GemmConfig::new(256, 256, 256)), &tc);
     assert_eq!(count(&p, "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32"), 64);
-    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x4.shared.b16"), 8);
-    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x2.shared.b16"), 16);
+    // A and B four matrices at a time: 8 each per K tile, and the first k-block's 4 each
+    // before the loop (the register pipeline).
+    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x4.shared.b16"), 24);
+    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x2.shared.b16"), 0);
     assert!(count(&p, "cp.async.cg.shared.global") > 0);
-    assert!(p.lines().any(|l| l.contains("cp.async.wait_group") && l.trim_end().ends_with("1;")));
+    assert!(p.lines().any(|l| l.contains("cp.async.wait_group") && l.trim_end().ends_with("2;")));
     assert!(p.contains(".shared .align 128"));
 }
 
@@ -177,8 +181,8 @@ fn tensorop_gemm_bf16_kernel() {
     let cfg = tensorop_gemm::GemmConfig { ab: DType::BF16, ..tensorop_gemm::GemmConfig::new(256, 256, 256) };
     let p = ptx(&tensorop_gemm::build(cfg), &tc);
     assert_eq!(count(&p, "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"), 64);
-    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x4.shared.b16"), 8);
-    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x2.shared.b16"), 16);
+    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x4.shared.b16"), 24);
+    assert_eq!(count(&p, "ldmatrix.sync.aligned.m8n8.x2.shared.b16"), 0);
 }
 
 /// Every `mma.sync` kind compiles to its PTX instruction.
@@ -882,7 +886,8 @@ fn bit_counts_and_timer() {
 #[test]
 fn pointer_swizzle_gemm_matches_the_composed_form() {
     let Some(tc) = toolchain() else { return };
-    let cfg = tensorop_gemm::GemmConfig::new(256, 256, 256);
+    // Three stages, so that the two buffers fit in static shared memory.
+    let cfg = tensorop_gemm::GemmConfig { stages: 3, ..tensorop_gemm::GemmConfig::new(256, 256, 256) };
     let composed = ptx(&tensorop_gemm::build(cfg), &tc);
     let pointer = ptx(&tensorop_gemm::build(tensorop_gemm::GemmConfig { ptr_swizzle: true, ..cfg }), &tc);
     assert_eq!(count(&pointer, ".align 512"), 2, "{pointer}");
@@ -1238,8 +1243,7 @@ fn every_opt_level_keeps_the_vector_accesses_and_tensor_cores() {
         assert_eq!((wide_accesses(&tiled, "ld"), wide_accesses(&tiled, "st")), (8, 4), "O{level}:\n{tiled}");
         let gemm = ptx(&tensorop_gemm::build(tensorop_gemm::GemmConfig::new(256, 256, 256)));
         assert_eq!(count(&gemm, "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32"), 64, "O{level}");
-        assert_eq!(count(&gemm, "ldmatrix.sync.aligned.m8n8.x4.shared.b16"), 8, "O{level}");
-        assert_eq!(count(&gemm, "ldmatrix.sync.aligned.m8n8.x2.shared.b16"), 16, "O{level}");
+        assert_eq!(count(&gemm, "ldmatrix.sync.aligned.m8n8.x4.shared.b16"), 24, "O{level}");
         assert!(count(&gemm, "cp.async.cg.shared.global") > 0, "O{level}");
         let pipeline = ptx(&single_warp_pipeline::build());
         assert_eq!(count(&pipeline, "mma.sync.aligned.m16n8k16"), 8, "O{level}");

@@ -204,14 +204,16 @@ fn gemm_configs() -> Vec<GemmConfig> {
 /// `tensorop_gemm` rotated by `for_range_pipelined`: the exact CPU result (so
 /// bit-identical to the hand-rotated loop, which `run` holds to the same
 /// sums) under every schedule, and the same copies, waits, barriers,
-/// `ldmatrix`es and MMAs per K tile as the hand-rotated mainloop.
+/// `ldmatrix`es and MMAs per K tile as the hand-rotated mainloop without the
+/// register pipeline.
 #[test]
 fn tensorop_gemm_with_the_helper() {
     for cfg in gemm_configs() {
         let pipelined = GemmConfig { pipelined: true, ..cfg };
         tensorop_gemm::run(pipelined);
         if cfg.k / cfg.bk > cfg.stages - 1 {
-            let (hand, helper) = (tensorop_gemm::build(cfg), tensorop_gemm::build(pipelined));
+            let hand = GemmConfig { reg_pipeline: false, ..cfg };
+            let (hand, helper) = (tensorop_gemm::build(hand), tensorop_gemm::build(pipelined));
             assert_eq!(per_tile_counts(&hand), per_tile_counts(&helper), "{cfg:?}");
         }
     }

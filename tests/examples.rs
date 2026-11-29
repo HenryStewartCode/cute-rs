@@ -257,14 +257,36 @@ fn tensorop_gemm_struct_storage() {
     }
     let kernel = tensorop_gemm::build(GemmConfig { smem_struct: true, ..GemmConfig::new(128, 128, 64) });
     let dump = kernel.dump();
-    assert!(dump.contains("shared smem0: 49152 x u8 (align 1024)"), "{dump}");
-    assert!(dump.contains("struct GemmStorage { s_a:24576:0, s_b:24576:24576 }"), "{dump}");
+    assert!(dump.contains("shared smem0: 65536 x u8 (align 1024)"), "{dump}");
+    assert!(dump.contains("struct GemmStorage { s_a:32768:0, s_b:32768:32768 }"), "{dump}");
 }
 
 #[test]
 fn tensorop_gemm_two_stages_unswizzled() {
     let report = tensorop_gemm::run(GemmConfig { stages: 2, swizzle: false, ..GemmConfig::new(128, 128, 64) });
     assert!(report.bank_conflict_factor() > 2.0, "unswizzled K-major tiles should conflict: {report}");
+}
+
+/// The example's block rasterization and register pipeline (`raster`, `reg_pipeline`): exact
+/// results with fewer, as many and more K tiles than stages, on grids the raster factor
+/// divides (8, 4, 2 and 1 N tiles), f16 and FP8, three and four stages; the same MMAs and no
+/// bank conflicts.
+#[test]
+fn tensorop_gemm_raster_and_register_pipeline() {
+    let base = |cfg: GemmConfig| GemmConfig { raster: true, reg_pipeline: true, ..cfg };
+    let plain = tensorop_gemm::run(GemmConfig::new(256, 256, 128));
+    let report = tensorop_gemm::run(base(GemmConfig::new(256, 256, 128)));
+    assert_eq!(report.mma_instructions, plain.mma_instructions);
+    assert_eq!(report.bank_conflict_factor(), 1.0);
+    for (m, n, k, stages) in [(128, 128, 64, 3), (256, 128, 96, 3), (128, 512, 160, 4), (256, 1024, 32, 4)] {
+        tensorop_gemm::run(base(GemmConfig { stages, ..GemmConfig::new(m, n, k) }));
+    }
+    tensorop_gemm::run(base(GemmConfig::fp8(256, 256, 192, cute::DType::F8E4M3FN)));
+    // B four matrices per ldmatrix: the same MMAs, no bank conflicts, f16 and bf16.
+    let permuted = tensorop_gemm::run(GemmConfig { permute_n: true, ..base(GemmConfig::new(256, 256, 128)) });
+    assert_eq!(permuted.mma_instructions, plain.mma_instructions);
+    assert_eq!(permuted.bank_conflict_factor(), 1.0);
+    tensorop_gemm::run(GemmConfig { permute_n: true, ab: cute::DType::BF16, ..GemmConfig::new(128, 256, 96) });
 }
 
 /// `block_smem_reduce.py`'s kernel for every dtype, operation and lane width

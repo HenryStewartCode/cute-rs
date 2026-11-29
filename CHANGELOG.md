@@ -6,6 +6,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- `tests/mlir.rs` `cta_norm_kernels` counts 128-bit loads that LLVM 21 writes as `v2.b64`
+  (it failed with LLVM 21 since `cta_norm` took `rsqrt.approx.f32`).
 - Layouts with negative or scaled-basis strides: `cosize`, `composition`, `left_inverse` and the
   complement of a basis layout give CuTe DSL's answers. Of 21,600 recorded calls cute-rs had
   refused 2,172 wrongly and answered 379 differently.
@@ -82,6 +84,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check`'s `gemm_speed` binary and `reference/time_gemms.py`: timings of the Ampere
+  GEMM ports, CuTe DSL's builds of the originals and cuBLAS.
 - `cutedsl-check`: negative and scaled-basis strides (`gen_layouts.py --strides`), runtime sizes
   (`gen_dynamic.py`, `cutedsl-check dynamic`), a sweep of `tcgen05` instruction shapes, the
   pipeline classes (`gen_pipes.py`, `cutedsl-check pipes`) and the static tile scheduler
@@ -124,6 +128,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- `examples/tensorop_gemm.rs` has the original's block rasterization, register pipeline, B
+  permutation (four matrices per `ldmatrix`) and 4 stages, by default for Float16 and BFloat16.
+  At 4096^3 Float16 on an RTX 2000 Ada it takes 3.6 ms where it took 6.3; `docs/testing.md`.
 - The README says how the project was built and separates what has been compared with
   CuTe DSL, FlashInfer and real GPUs from what only its own tests cover.
 - Comments and documentation no longer cite the project's internal milestone names.

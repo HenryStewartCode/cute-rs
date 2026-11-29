@@ -262,7 +262,7 @@ are the same in every GEMM.
 | ampere_sgemm, red, redux_sync (4), cta_norm, programmatic_dependent_launch (2), async_pipeline.synced | sm_80 - sm_100a | agree | |
 | block_reduce, cp_async_mbarrier_arrive.cta, pipeline_software_fill, async_pipeline (2), rmsnorm_cluster | sm_80 - sm_100a | form | `barrier.sync`/`bar.sync`, the default `.acquire.cta`; rmsnorm's `cp.async` source size is a register (predicated) in cute-rs |
 | warp_named_barrier, cp_async_mbarrier_arrive.cluster, ts_copy_tma, blackwell_fp16_gemm.0, .1 | sm_90 - sm_100a | layout | warp roles' blocks duplicated or ordered differently; `setmaxnreg` set once per warpgroup |
-| tensorop_gemm, runtime_gemm | sm_80 | by design | 3 stages for 4, no register pipelining, no predication, no shared-memory epilogue (THIRD-PARTY-NOTICES.md); B is read with `ldmatrix.x2` (two per DSL `x4`) |
+| tensorop_gemm, runtime_gemm | sm_80 | by design | no predication, no shared-memory epilogue (THIRD-PARTY-NOTICES.md); the MMAs and `ldmatrix` per K tile are equal (64 and 24) |
 | call_bypass_dlpack | sm_80 | by design | a one-element-per-thread GEMM stands in for `TensorOpGemm` (docs/examples.md) |
 | cooperative_launch | sm_80 | by design | the port counts arrivals with a relaxed atomic where the DSL prints; `atom.add` on a generic address in the DSL, `.global` in cute-rs |
 | tma_copy, tma_transpose | sm_90 | by design | cute-rs commits and waits for the TMA store before the CTA exits (commented in the examples); the DSL does not wait |

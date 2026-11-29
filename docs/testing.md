@@ -538,10 +538,10 @@ with which modifiers, and in what order within each loop body, after undoing loo
 | Differ otherwise | 21 |
 
 The 21 were read one by one, not classified mechanically, and none was found to be a fault.
-They are differences the ports make on purpose and say so (three pipeline stages for four in
-`tensorop_gemm`, a wait for the TMA store before the CTA exits, a 2-d TMA where the DSL's has
+They are differences the ports make on purpose and say so (no predication and no shared-memory
+epilogue in `tensorop_gemm`, a wait for the TMA store before the CTA exits, a 2-d TMA where the DSL's has
 a batch mode, a whole-CTA barrier for a named one) or other ways of writing the same thing
-(`ldmatrix.x2` twice for `.x4` once, a plain two-CTA TMA load for a multicast one with a
+(a plain two-CTA TMA load for a multicast one with a
 one-CTA mask). In every GEMM the MMAs per main-loop iteration are equal, and every fence, wait
 and barrier CuTe DSL emits has a counterpart. Where cute-rs behaves differently it does more:
 it releases a remote `mbarrier` arrive with cluster scope, waits for TMA stores before exit,
@@ -586,7 +586,8 @@ runs (`runtime_gemm` also runs `tensorop_gemm`'s Float16 cases):
 | Differ otherwise | 0 |
 
 The seven: `block_reduce` and `red` on random floating-point data (four cases), where the
-warps' atomic `red`s land in an order neither side fixes; `call_bypass_dlpack` (two cases, one
+warps' atomic `red`s land in an order neither side fixes (a later run had one of them
+identical); `call_bypass_dlpack` (two cases, one
 ulp in under 0.2% of the elements), whose port has a stand-in GEMM, as its header says; and
 `cta_norm`'s Float32 RMSNorm at N = 1024 (one ulp in 675 of 8192 elements), where the two
 compilers fuse a sum's first two terms into an FMA in the other order. In each, the two sides'
@@ -665,6 +666,37 @@ The JAX run found one fault: XLA registers a handler by calling it once with a m
 request, which the handlers ignored, so registration failed under jaxlib 0.12.1. They now
 answer it. Not verified: whether XLA captured the call in a CUDA graph (the results are right
 with the flags on, no more than that). `jax.vmap` over a call is not supported.
+
+## Speed of the Ampere GEMMs on an RTX 2000 Ada
+
+`cutedsl-check`'s `gemm_speed` binary times the ports and `reference/time_gemms.py` times CuTe
+DSL 4.8.1's builds of the originals and cuBLAS (through `torch`) on the same shapes: CUDA
+events around each launch, 20 warm-up and 100 timed launches, the two sides in alternating
+rounds. Medians in milliseconds; rounds repeat within about 2%. The card runs at its 70 W
+limit.
+
+| Kernel | Size | cute-rs before | cute-rs now | CuTe DSL's build | cuBLAS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `tensorop_gemm`, Float16 to Float32 | 2048^3 | 0.456 | 0.420 | 0.451 | 0.40 |
+| | 4096^3 | 6.33 | 3.64 | 3.80 | 3.94 to 4.02 |
+| | 8192^3 | 67.7 | 30.3 | 31.4 | 29.4 to 29.8 |
+| `tensorop_gemm`, BFloat16 | 4096^3 | 6.34 | 3.55 | 3.70 | 3.84 to 3.95 |
+| `tensorop_gemm`, Float8E4M3FN | 4096^3 | 1.91 | 1.96 | 2.04 | 2.08 |
+| `ampere_sgemm`, Float32 | 2048^3 | 2.50 | 2.50 | 2.55 | 2.99 |
+| | 4096^3 | 21.2 | 21.2 | 22.0 | 23.3 |
+
+(cuBLAS: `torch.matmul` with a Float16 result and `torch.mm` with a Float32 one; `_scaled_mm`
+for FP8; Float32 with TF32 off for `ampere_sgemm`.)
+
+"Before" is the port as it was: at 4096^3 it took two thirds longer than the original. The
+cause was not code generation. The port had left out three parts of the original's design:
+its block rasterization (neighbouring blocks share their A and B tiles in the L2 cache; on a
+card with little memory bandwidth this alone took 6.3 ms to about 4.1), its register pipeline
+(the `ldmatrix` of the next k-block issued before the MMAs of the current one), and its
+permutation of B, which loads four matrices per `ldmatrix`. With these the port's main loop
+has the original's 64 MMAs and 24 `ldmatrix` per K tile. `ampere_sgemm` compiles to
+essentially the same main loop as the original and needed nothing. Nothing in the compiler
+was changed.
 
 ## Results on a B200
 
@@ -781,4 +813,8 @@ on the B200; cuBLAS is `torch.matmul` and the attention reference is PyTorch's
 | FMHA, causal, batch 4, 16 heads, 4,096 tokens, head dimension 64 | 0.69 ms (199 TFLOP/s) | PyTorch 0.52 ms (262 TFLOP/s) |
 
 So cute-rs's Hopper GEMM takes about 50% longer than cuBLAS, and its FMHA about 30% longer
-than PyTorch's attention.
+than PyTorch's attention. CuTe DSL's builds of the originals were not timed on the H100. On
+the Ada card (above) a gap of this kind came from parts of the original's design that the
+port had left out, so that is the first thing to compare on a Hopper GPU; one candidate is
+known: ptxas reports that it ignores `hopper_persistent_gemm`'s `setmaxnreg`, because the
+port's PTX lacks the original's `.minnctapersm 1`.

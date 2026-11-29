@@ -3,10 +3,11 @@
 // This kernel follows the design of a CuTe DSL example of NVIDIA CUTLASS 4.8.1:
 //   examples/python/CuTeDSL/cute/ampere/kernel/dense_gemm/tensorop_gemm.py,
 //     Copyright (c) 2025 - 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-// and takes its tile size, its MMA, copy and shared-memory layouts and its
-// swizzle from it. Those parts are under the BSD-3-Clause licence, and the rest
-// of the file is cute-rs's own, under MIT OR Apache-2.0. THIRD-PARTY-NOTICES.md
-// has the licence text and describes what is taken.
+// and takes its tile size, its MMA, copy and shared-memory layouts, its
+// swizzle, its pipelines and its block rasterization from it. Those parts are
+// under the BSD-3-Clause licence, and the rest of the file is cute-rs's own,
+// under MIT OR Apache-2.0. THIRD-PARTY-NOTICES.md has the licence text and
+// describes what is taken.
 
 //! A tensor-core GEMM for SM80 (Ampere), following the design of CuTe DSL's
 //! `ampere/tensorop_gemm` example.
@@ -20,9 +21,15 @@
 //! K-major operands, and C in Float32 or FP8 (`GemmConfig { c, .. }`).
 //!
 //! * 128 threads (4 warps, 2 x 2) compute a `BM x BN` tile of C with
-//!   `mma.sync.m16n8k16`.
-//! * A `stages`-deep `cp.async` pipeline streams `BM x BK` and `BN x BK`
-//!   tiles of A and B into shared memory while earlier tiles are consumed.
+//!   `mma.sync.m16n8k16`, the example's `permutation_mnk` doubling each
+//!   warp's N so that B, like A, is loaded four matrices per `ldmatrix`.
+//! * The blocks are mapped to tiles of C as the example's `raster_tile` maps
+//!   them: blocks that run at the same time share their A and B tiles in L2.
+//! * A `stages`-deep `cp.async` pipeline (4, as in the example; 3 for FP8)
+//!   streams `BM x BK` and `BN x BK` tiles of A and B into shared memory
+//!   while earlier tiles are consumed, and (but for FP8) a register pipeline
+//!   loads the fragments of the next k-block while the MMAs of the current
+//!   one run.
 //! * Shared memory is swizzled (`Swizzle<2,3,3>` over 8 x 32 atoms) so that
 //!   `ldmatrix` reads are free of bank conflicts; the simulator's report
 //!   shows the difference against an unswizzled layout.
@@ -61,8 +68,9 @@ pub struct GemmConfig {
     /// path (SM89) `DType::F8E4M3FN` or `DType::F8E5M2`.
     pub ab: DType,
     /// Rotate the mainloop with [`for_range_pipelined`] (prefetch distance
-    /// `stages - 1`) rather than by hand. Same results and the same
-    /// instructions per K tile.
+    /// `stages - 1`) rather than by hand, without the register pipeline. Same
+    /// results, and the same instructions per K tile as the hand-rotated loop
+    /// with `reg_pipeline` off.
     pub pipelined: bool,
     /// The type of C: `DType::F32`, or with FP8 inputs also an FP8 type
     /// (the accumulators converted with `.satfinite`, as `.to()` does).
@@ -71,6 +79,22 @@ pub struct GemmConfig {
     /// does its GEMM: `range_push`/`range_pop` around the prologue, each K tile's wait and its
     /// issue, and the epilogue (`IketOptions`; off by default, and then the calls emit nothing).
     pub iket: Option<IketOptions>,
+    /// Map the blocks to tiles of C as the example's `raster_tile` does: consecutive blocks
+    /// take `f` neighbouring N tiles of one M tile before the next M tile (`f` 8, 4 or 2, the
+    /// example's factor for the number of N tiles, or the largest of them that divides it),
+    /// so that the blocks running at one time share their A and B tiles in the L2 cache. The
+    /// grid is unchanged (`M / BM` x `N / BN`).
+    pub raster: bool,
+    /// The example's register pipeline: the fragments of k-block `kb + 1` are loaded from
+    /// shared memory before the MMAs of k-block `kb`, the next K tile's first k-block after
+    /// the wait at the last one, so that the `ldmatrix` latency overlaps the MMAs. Needs at
+    /// least two k-blocks per K tile; ignored with `pipelined` or IKET tracing.
+    pub reg_pipeline: bool,
+    /// The example's `permutation_mnk` for f16 and bf16 as well as FP8: `(32, 32, 16)`,
+    /// which doubles each warp's N so that B, like A, is loaded four matrices per `ldmatrix`
+    /// (`LdMatrix8x8x16bOp(False, 4)` for both). Each element of C is the same sum in the
+    /// same order.
+    pub permute_n: bool,
 }
 
 impl GemmConfig {
@@ -82,7 +106,7 @@ impl GemmConfig {
             bm: 128,
             bn: 128,
             bk: 32,
-            stages: 3,
+            stages: 4,
             swizzle: true,
             ptr_swizzle: false,
             smem_struct: false,
@@ -90,13 +114,20 @@ impl GemmConfig {
             c: DType::F32,
             pipelined: false,
             iket: None,
+            raster: true,
+            reg_pipeline: true,
+            permute_n: true,
         }
     }
 
     /// The example's FP8 configuration: `ab` (`DType::F8E4M3FN` or
-    /// `DType::F8E5M2`) inputs, its 128x128x64 tile, Float32 C.
+    /// `DType::F8E5M2`) inputs, its 128x128x64 tile, Float32 C. Unlike the
+    /// example, with 3 stages and no register pipeline: with both, the kernel
+    /// needs 255 registers and spills (CuTe DSL's compiles to 250 without), and
+    /// runs at 0.6 times the speed on an RTX 2000 Ada; with 3 stages, two blocks
+    /// fit on an SM.
     pub fn fp8(m: usize, n: usize, k: usize, ab: DType) -> GemmConfig {
-        GemmConfig { bk: 64, ab, ..GemmConfig::new(m, n, k) }
+        GemmConfig { bk: 64, ab, stages: 3, reg_pipeline: false, ..GemmConfig::new(m, n, k) }
     }
 
     fn is_fp8(&self) -> bool {
@@ -213,7 +244,20 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
         let tid = thread_idx().x;
         let bid = block_idx();
 
-        let cta = (bid.x, bid.y, ..);
+        let cta = if cfg.raster {
+            let (m_tiles, n_tiles) = ((m / bm) as i32, (n / bn) as i32);
+            let want = match n_tiles {
+                t if t > 5 => 8,
+                t if t > 2 => 4,
+                t if t > 1 => 2,
+                _ => 1,
+            };
+            let f = [8, 4, 2, 1].into_iter().find(|&f| f <= want && n_tiles % f == 0).unwrap();
+            let linear = bid.x + bid.y * m_tiles;
+            ((linear / f) % m_tiles, linear % f + (linear / (f * m_tiles)) * f, ..)
+        } else {
+            (bid.x, bid.y, ..)
+        };
         let g_a = local_tile_proj(&a, (bm, bn, bk), cta, &[true, false, true]); // (BM, BK, k)
         let g_b = local_tile_proj(&b, (bm, bn, bk), cta, &[false, true, true]); // (BN, BK, k)
         let g_c = local_tile_proj(&c, (bm, bn, bk), cta, &[true, true, false]); // (BM, BN)
@@ -274,6 +318,10 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
             let perm = |n: usize| Some(Layout::new(n, 1));
             make_tiled_mma(MmaFP8Op::new(AB::DTYPE, DType::F32, (16, 8, 32)), Layout::col_major((2, 2, 1)))
                 .with_permutation_mnk([perm(32), perm(32), perm(32)])
+        } else if cfg.permute_n {
+            let perm = |n: usize| Some(Layout::new(n, 1));
+            make_tiled_mma(MmaF16BF16Op::new(AB::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
+                .with_permutation_mnk([perm(32), perm(32), perm(16)])
         } else {
             make_tiled_mma(MmaF16BF16Op::new(AB::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
         };
@@ -294,7 +342,10 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
         } else {
             (
                 make_tiled_copy_a(&make_copy_atom::<AB>(CopyOp::LdMatrix { num: 4, trans: false }), &mma),
-                make_tiled_copy_b(&make_copy_atom::<AB>(CopyOp::LdMatrix { num: 2, trans: false }), &mma),
+                make_tiled_copy_b(
+                    &make_copy_atom::<AB>(CopyOp::LdMatrix { num: if cfg.permute_n { 4 } else { 2 }, trans: false }),
+                    &mma,
+                ),
             )
         };
         let thr_s2r_a = s2r_a.get_slice(tid);
@@ -347,6 +398,58 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
                     acc
                 },
             );
+            acc
+        } else if cfg.reg_pipeline && cfg.iket.is_none() && k_blocks > 1 {
+            // Prologue: start loading the first `stages - 1` K tiles, wait for the first and
+            // load its first k-block into registers.
+            for s in 0..stages - 1 {
+                if s < k_tiles {
+                    copy(&g2s, &t_a_g.slice((.., .., .., s)), &t_a_s.slice((.., .., .., s)));
+                    copy(&g2s, &t_b_g.slice((.., .., .., s)), &t_b_s.slice((.., .., .., s)));
+                }
+                cp_async_commit_group();
+            }
+            cp_async_wait_group((stages - 2) as u32);
+            sync_threads();
+            // The fragments are carried through the K loop (the first k-block of each tile is
+            // loaded by the iteration before); the other k-blocks start as zeros, unused.
+            r_a.fill(AB::from_bits(0));
+            r_b.fill(AB::from_bits(0));
+            let load = |r_a: &Tensor<AB>, r_b: &Tensor<AB>, kb: usize, stage: Int32| {
+                copy(&s2r_a, &t_a_s_view.slice((.., .., kb, stage)), &thr_s2r_a.retile_d(r_a).slice((.., .., kb)));
+                copy(&s2r_b, &t_b_s_view.slice((.., .., kb, stage)), &thr_s2r_b.retile_d(r_b).slice((.., .., kb)));
+            };
+            load(&r_a, &r_b, 0, Int32::from(0));
+
+            let (acc, _, _) = for_range_carry(0, k_tiles, 1, (acc, r_a, r_b), |k_tile, (acc, r_a, r_b)| {
+                let stage = k_tile % stages as i32;
+                for kb in 0..k_blocks {
+                    if kb == k_blocks - 1 {
+                        // Tile `k_tile + 1` has landed; the barrier also retires every
+                        // thread's reads of this tile's stage, which the next iteration
+                        // refills. Its first k-block is loaded; the last iteration, which has
+                        // no next tile, reloads its own (the values are not used).
+                        cp_async_wait_group((stages - 2) as u32);
+                        sync_threads();
+                        let next = select((k_tile + 1).lt(k_tiles), k_tile + 1, k_tile);
+                        load(&r_a, &r_b, 0, next % stages as i32);
+                    } else {
+                        load(&r_a, &r_b, kb + 1, stage);
+                    }
+                    if kb == 0 {
+                        // Refill the stage the previous iteration read.
+                        let next = k_tile + (stages - 1) as i32;
+                        if_(next.lt(k_tiles), || {
+                            let stage = next % stages as i32;
+                            copy(&g2s, &t_a_g.slice((.., .., .., next)), &t_a_s.slice((.., .., .., stage)));
+                            copy(&g2s, &t_b_g.slice((.., .., .., next)), &t_b_s.slice((.., .., .., stage)));
+                        });
+                        cp_async_commit_group();
+                    }
+                    gemm(&mma, &acc, &r_a.slice((.., .., kb)), &r_b.slice((.., .., kb)), &acc);
+                }
+                (acc, r_a, r_b)
+            });
             acc
         } else {
             // Prologue: start loading the first `stages - 1` K tiles.

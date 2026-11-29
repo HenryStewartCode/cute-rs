@@ -129,7 +129,11 @@ in the FlashInfer ports had passed them. In particular:
   faster, and 40 to 80% faster for the dense GEMM example
   ([docs/testing.md](docs/testing.md#results-on-a-b200)). On an H100 the Hopper GEMMs reach about
   500 TFLOP/s where cuBLAS reaches 750, and the FMHA 199 TFLOP/s where PyTorch's attention
-  reaches 262 ([docs/testing.md](docs/testing.md#results-on-an-h100)).
+  reaches 262 ([docs/testing.md](docs/testing.md#results-on-an-h100)). On an RTX 2000 Ada the
+  Ampere tensor-core GEMM runs level with cuBLAS and with CuTe DSL's build of the original, after
+  the port took on three parts of the original's design that it had left out
+  ([docs/testing.md](docs/testing.md#speed-of-the-ampere-gemms-on-an-rtx-2000-ada)); the Hopper
+  and Blackwell ports have not been gone through in the same way.
 * A CTA pair's block-scaled MMA with M = 128: where it wants B's scale factors is not known,
   so the simulator refuses it, and the 2x2 data path of `make_tmem_layout_sfb` is not laid
   out yet.
