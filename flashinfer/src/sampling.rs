@@ -2582,9 +2582,9 @@ pub fn gather_kernel() -> Kernel {
 /// lengths[i])`. The `k` largest scores of the window (ties at the k-th: some of them) give
 /// local indices `idx` (relative to `row_starts[i]`), unsorted, written to `output [rows, k]`:
 ///
-/// * [`Kind::PageTable`]: `table[b, pt_row_starts[i] + (idx >> s)] << s | (idx & (2^s - 1))`
+/// * [`transform::Kind::PageTable`]: `table[b, pt_row_starts[i] + (idx >> s)] << s | (idx & (2^s - 1))`
 ///   with `b = row_to_batch[i]` and page size `2^s`;
-/// * [`Kind::Ragged`]: `idx + offsets[i]`.
+/// * [`transform::Kind::Ragged`]: `idx + offsets[i]`.
 ///
 /// A row with `lengths[i] <= k` selects every position in order, and positions from `lengths[i]`
 /// on are `-1` (unmapped). The selection is the radix select of [`Op::TopK`] (four 8-bit rounds

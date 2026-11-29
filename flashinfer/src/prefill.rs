@@ -67,7 +67,7 @@
 //! the ragged kernel, with FlashInfer's `SinglePrefillWithKVCacheDispatched` chunk rule
 //! ([`Plan::single`]).
 //!
-//! **Attention variants** ([`Variant`](crate::decode::Variant) in [`KernelSpec`],
+//! **Attention variants** ([`Variant`] in [`KernelSpec`],
 //! build-time, FlashInfer's `DefaultAttention<use_custom_mask, use_sliding_window,
 //! use_logits_soft_cap, use_alibi>`; [`Problem::with_soft_cap`], [`Problem::with_window`],
 //! [`Problem::with_custom_mask`], [`Problem::with_alibi`]), each built only into its own
@@ -238,7 +238,7 @@ impl TileConfig {
         self.smem_elems_hd(HEAD_DIM)
     }
 
-    /// [`TileConfig::smem_elems`] for head dimension `head_dim`.
+    /// `TileConfig::smem_elems` for head dimension `head_dim`.
     pub fn smem_elems_hd(&self, head_dim: usize) -> usize {
         let qkv = self.cta_tile_q * head_dim + 2 * self.cta_tile_kv() * self.kv_vecs_hd(head_dim) * 8;
         let sync = if self.num_warps_kv > 1 {
@@ -309,7 +309,7 @@ pub mod p {
     pub const NUM_KV_HEADS: usize = 16;
     pub const SM_SCALE_LOG2: usize = 17;
     pub const KV_CHUNK_SIZE: usize = 18;
-    /// The scale before the logits transform ([`Variant::scales`]; unread by the plain
+    /// The scale before the logits transform ([`crate::decode::Variant::scales`]; unread by the plain
     /// kernel).
     pub const LOGITS_PRE_SCALE: usize = 19;
     /// FlashInfer's `window_left` (negative: no window; read only with a sliding window).

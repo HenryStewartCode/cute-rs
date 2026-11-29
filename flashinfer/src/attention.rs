@@ -21,7 +21,7 @@
 //!   tile + chunk`, one heap for both tasks, ties broken as libstdc++'s heap does). A tile
 //!   whose KV is longer than the chunk is split, and its packed rows become merge rows.
 //! * **Kernel** (grid `2 * SMs`, 128 threads, a cooperative launch): each CTA runs its
-//!   task-0 work items and then its task-1 items, each the [`prefill`](crate::prefill)
+//!   task-0 work items and then its task-1 items, each the [`prefill`]
 //!   kernel's CTA body (`prefill::body`) on one (request, query tile, KV chunk, KV head),
 //!   as FlashInfer's `BlockBatchPagedAttentionPersistent` is its prefill kernel's
 //!   mainloop. An unsplit item writes `o` and `lse` directly; a split one writes its f32

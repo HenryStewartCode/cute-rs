@@ -366,8 +366,7 @@ The same on the simulator, with a one-in-a-hundred sample spread across `src/sim
 changes, 3 of which did not compile) and the whole test suite: the tests failed on 51 of the 67
 and still passed on 16. The run also made 18 changes that drop a field from an error report
 (its source location, block or step count), and 10 of those went unnoticed. Tests were added
-for 22 of these 26; three cannot alter any result, and one (the step count of a module-level
-error) is still unchecked.
+for 23 of these 26; the other three cannot alter any result.
 
 The atoms have not been sampled this way.
 

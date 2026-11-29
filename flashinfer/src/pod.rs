@@ -8,7 +8,7 @@
 //! two kernels; the prefill is compute-bound and the decodes bandwidth-bound, so running
 //! their CTAs side by side on the same SMs overlaps the two (POD-Attention, Kamath et al.).
 //!
-//! * **The two halves** are the [`prefill`](crate::prefill) kernel's per-CTA body
+//! * **The two halves** are the [`prefill`] kernel's per-CTA body
 //!   (`prefill::body`), built twice, as FlashInfer's POD kernel calls
 //!   `SinglePrefillWithKVCacheDevice` and `BatchPrefillWithPagedKVCacheDevice`:
 //!   * the prefill: contiguous (ragged) K/V, FlashInfer's single-prefill plan

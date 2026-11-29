@@ -271,3 +271,20 @@ fn runtime_assertions_on_the_simulator() {
     assert!(k.param_names().is_empty());
     assert!(off.kernel_arg().is_none() && off.verify(&k).is_ok());
 }
+
+/// A failure found through a simulated module reports the scheduler steps taken before it, the
+/// same as simulating the kernel directly, not zero.
+#[test]
+fn module_level_error_reports_its_steps() {
+    let k = Kernel::builder("steps_before_failure").block_dim([32, 1, 1]).build(|| {
+        let x = param_scalar::<i32>("x");
+        sync_threads();
+        sync_threads();
+        cute::testing::assert_(x.lt(3), "x must be below 3");
+    });
+    let cfg = LaunchConfig::new([1, 1, 1], [32, 1, 1]);
+    let direct = k.simulate(cfg, &mut [KernelArg::scalar(7i32)]).unwrap_err();
+    assert!(direct.steps > 2, "{direct}");
+    let e = k.sim_module().simulate(cfg, &mut [KernelArg::scalar(7i32)]).unwrap_err();
+    assert_eq!(e.steps, direct.steps, "{e}");
+}

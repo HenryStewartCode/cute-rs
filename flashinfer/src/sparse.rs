@@ -4,7 +4,7 @@
 //! `VariableBlockSparseAttentionWrapper` (`flashinfer/sparse.py`, their `fa2` path).
 //!
 //! FlashInfer runs block-sparse attention as a paged prefill: the sparse structure becomes
-//! a page table, and the [`prefill`](crate::prefill) kernel's CTA body (`prefill::body_hd`)
+//! a page table, and the [`prefill`] kernel's CTA body (`prefill::body_hd`)
 //! runs it unchanged.
 //!
 //! * **BSR** ([`Problem::from_bsr`], FlashInfer's `BlockSparseAttentionWrapper`): an `M x

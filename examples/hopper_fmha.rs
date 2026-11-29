@@ -60,7 +60,7 @@
 //! * The example swaps in a spin-limited wait for its mbarrier waits (up to three
 //!   `try_wait`s with a suspend-time hint of 10 ms, then a loop of them); here every
 //!   pipeline wait is one loop of such `try_wait`s
-//!   ([`with_wait_time_limit`](cute::pipeline::with_wait_time_limit)), the same waits
+//!   ([`cute::pipeline::with_wait_time_limit`]), the same waits
 //!   without the first three unrolled.
 //! * Only 16-bit inputs (Float16, BFloat16), Float32 accumulators and the
 //!   `RESIDUAL_MASK`, `WINDOW_MASK` and `WINDOW_MASK_INFERENCE` masks are

@@ -52,7 +52,7 @@
 //! `VEC = 8`, `BDX = 16`, `BDY = 4`, `BDZ = 2`, `tile_size_per_bdx = 1`, 2 stages.
 //!
 //! **FP8 KV** ([`KvDtype`], a build-time choice: [`kernel_variant_kv`],
-//! [`Problem::quantized`], [`gpu::Kernels::with_kv`]): an E4M3 or E5M2 cache with Float16
+//! [`Problem::quantized`], `gpu::Kernels::with_kv`): an E4M3 or E5M2 cache with Float16
 //! queries and output, as FlashInfer's decode with `kv_data_type=torch.float8_e4m3fn`.
 //! The vector width doubles to 16 elements (still 16-byte `cp.async`), so `BDX = 8` and
 //! `BDZ = 4` (128 threads); staged FP8 is widened two at a time with the hardware
@@ -63,7 +63,7 @@
 //! **Attention variants** ([`Variant`], build-time, FlashInfer's `DefaultAttention<
 //! use_custom_mask, use_sliding_window, use_logits_soft_cap, use_alibi>` in
 //! `attention/variants.cuh`; [`kernel_full`], [`Problem::with_soft_cap`],
-//! [`Problem::with_window`], [`Problem::with_alibi`], [`gpu::Kernels::with_variant`]):
+//! [`Problem::with_window`], [`Problem::with_alibi`], `gpu::Kernels::with_variant`):
 //! * logits soft-cap (Gemma 2): the score is `cap * tanh(s * sm_scale / cap)`, with the
 //!   hardware `tanh.approx.f32` as FlashInfer;
 //! * sliding window `window_left` (FlashInfer's `kv_idx + window_left + 1 >= kv_len` for a
@@ -289,7 +289,7 @@ pub mod p {
     pub const CHUNK_TOKENS: usize = 16;
     /// The output scale (FlashInfer's `v_scale`; 1 for a Float16 cache).
     pub const V_SCALE: usize = 17;
-    /// The scale before the logits transform ([`Variant::scales`]; unread by the plain
+    /// The scale before the logits transform ([`crate::decode::Variant::scales`]; unread by the plain
     /// kernel).
     pub const LOGITS_PRE_SCALE: usize = 18;
     /// FlashInfer's `window_left` (negative: no window; read only with a sliding window).

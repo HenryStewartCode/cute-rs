@@ -733,7 +733,7 @@ pub mod ap {
     pub const BATCH_INDICES: usize = 5;
     pub const POSITIONS: usize = 6;
     pub const NNZ: usize = 7;
-    /// Three arguments: the page size's [`KernelArg::fast_divmod`].
+    /// Three arguments: the page size's `KernelArg::fast_divmod`.
     pub const PAGE_SIZE: usize = 8;
     pub const PAGE_STRIDE_VECS: usize = 11;
     pub const V_OFFSET_VECS: usize = 12;
