@@ -1247,7 +1247,7 @@ pub fn reference(gemm: &HopperWgmmaGemmKernel, problem: &Problem) -> Vec<f64> {
     to_memory_order(&c, (m, n, l), major)
 }
 
-/// Check C in `args` against [`reference`]: on integers, bit for bit after
+/// Check C in `args` against [`reference()`]: on integers, bit for bit after
 /// rounding the exact sum to C's type (integer accumulators wrap, which
 /// these sizes never reach); on fractions within `|got - want| <= 0.02 +
 /// 0.01 |want|`, which covers C's rounding (half an ulp: 2^-11 relative for

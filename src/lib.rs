@@ -90,6 +90,10 @@
 //! assert_eq!(args[1].as_f32()[10], 20.0);
 //! ```
 
+// The documentation links to items of `cute::cuda`, which exist only with the `cuda` feature
+// (docs.rs builds with it). Without it those links are plain text, not warnings.
+#![cfg_attr(not(feature = "cuda"), allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links))]
+
 mod abi;
 pub mod aot;
 pub mod arch;

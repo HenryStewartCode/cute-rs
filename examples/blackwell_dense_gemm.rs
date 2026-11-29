@@ -22,7 +22,7 @@
 //!   memory layouts; the stage counts come from [`DenseGemm::compute_stages`] (the
 //!   example's heuristic, filling the shared memory).
 //! - [`cluster_shape_to_tma_atom_a`] and `_b` pick the TMA loads of the cluster shape: A is
-//!   multicast along N and B along M, with the masks of [`create_tma_multicast_mask`].
+//!   multicast along N and B along M, with the masks of `create_tma_multicast_mask`.
 //! - [`get_num_tmem_alloc_cols`] sizes the TMEM allocation, made by a [`TmemAllocator`].
 //! - `PipelineTmaUmma` carries A and B from TMA to the MMA, `PipelineUmmaAsync` the
 //!   accumulator from the MMA to the epilogue, and `PipelineTmaStore` paces the TMA stores of

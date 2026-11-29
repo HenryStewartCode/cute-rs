@@ -17,7 +17,7 @@
 //! D = relu(acc * alpha + C * beta) + X * x_factor
 //! ```
 //!
-//! on [`DenseGemmEfc`](efc::dense_gemm::DenseGemmEfc). All the loads come before the
+//! on [`efc::dense_gemm::DenseGemmEfc`]. All the loads come before the
 //! stores. The tensors are Float32 by default, as in the example; the types can be mixed.
 //!
 //! Run with `cargo run --release --example custom_epilogue_dense_gemm`.

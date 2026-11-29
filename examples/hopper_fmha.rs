@@ -1588,7 +1588,7 @@ pub fn reference(fmha: &HopperFusedMultiHeadAttentionForward, p: &Problem) -> (V
     (o, lse)
 }
 
-/// Check O and the log-sum-exp in `args` against [`reference`] (`|got -
+/// Check O and the log-sum-exp in `args` against [`reference()`] (`|got -
 /// want| <= 0.01 + 0.01 |want|` for O, which covers P's and O's rounding to
 /// 16 bits, `1e-3 (1 + |want|)` for the Float32 log-sum-exp).
 pub fn check(fmha: &HopperFusedMultiHeadAttentionForward, p: &Problem, args: &[KernelArg]) {

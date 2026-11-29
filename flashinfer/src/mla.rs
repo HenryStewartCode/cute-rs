@@ -991,15 +991,9 @@ impl Problem {
     }
 }
 
-/// The larger of two differences; NaN if either is (`f32::max` would drop a NaN, and an output
-/// of NaN would then count as no error).
-fn nan_max(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }
-}
-
-/// Largest `|a - b|`, counting equal infinities as equal.
+/// Largest `|a - b|`, counting equal infinities as equal; NaN if any difference is.
 pub fn max_error(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| if x == y { 0.0 } else { (x - y).abs() }).fold(0.0, nan_max)
+    a.iter().zip(b).map(|(x, y)| if x == y { 0.0 } else { (x - y).abs() }).fold(0.0, crate::check::nan_max)
 }
 
 /// Simulate `p` under a plan for `num_sm` SMs and return the plan and `(max |o - ref|,

@@ -88,6 +88,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `examples/missing_wait.rs`: the simulator reporting a `cp.async` copy read without its wait, a
+  mistake that passes when the copy happens to finish in time. The README opens with it.
 - `tests/random_kernels.rs`: a seeded generator of random kernels for the simulator, compared
   with the device under `CUTE_RS_CROSSCHECK_GPU`, and a triage that traces each difference to
   its first instruction; `docs/testing.md`.

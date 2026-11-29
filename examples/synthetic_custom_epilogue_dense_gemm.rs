@@ -9,7 +9,7 @@
 // licence text and lists what each part ports.
 
 //! The synthetic EFC GEMM (`synthetic_custom_epilogue_dense_gemm.py`): an epilogue generated for any number of read and written tensors, on
-//! [`DenseGemmEfc`](efc::dense_gemm::DenseGemmEfc).
+//! [`efc::dense_gemm::DenseGemmEfc`].
 //!
 //! With parameters `alpha`, `beta`, `read_t0..` and `written_t0..`, the epilogue sums
 //! `beta + read_ti * alpha`, doubles the sum where it is at least 1 (`where` and

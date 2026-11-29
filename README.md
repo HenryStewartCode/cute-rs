@@ -2,7 +2,14 @@
 
 [![CI](https://github.com/HenryStewartCode/cute-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/HenryStewartCode/cute-rs/actions/workflows/ci.yml)
 
-A CuTe-style GPU kernel DSL for Rust.
+**Find the bugs in a GPU kernel on a laptop, before it runs on a GPU.**
+
+cute-rs is a Rust library for writing GPU kernels with the building blocks of NVIDIA's
+[CuTe](https://github.com/NVIDIA/cutlass/tree/main/include/cute) and CuTe DSL, with a
+simulator that runs those kernels on the CPU and checks them as it goes. It reports what a GPU
+keeps to itself: a shared-memory race, a read before an asynchronous copy has finished, an
+access out of bounds or misaligned, a barrier that can never complete. Each report names the
+Rust source line. The same kernel then compiles to PTX and runs on an NVIDIA GPU.
 
 > **Experimental, and mostly machine-written.** Nearly all of cute-rs was written by an AI
 > model (Anthropic's Claude, through Claude Code), directed by one person. At about 285,000
@@ -10,6 +17,41 @@ A CuTe-style GPU kernel DSL for Rust.
 > against, not by its size. [What has been checked](#what-has-been-checked) lists the
 > comparisons with NVIDIA's CuTe DSL, with FlashInfer and with real GPUs, and what has not
 > been checked. Reviews and bug reports are welcome.
+
+## A mistake a GPU can hide
+
+[`examples/missing_wait.rs`](examples/missing_wait.rs) stages data through shared memory with
+`cp.async`, and each thread then reads a value that another thread copied. One call is left
+out:
+
+```rust
+copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&smem));
+cp_async_commit_group();
+// cp_async_wait_group(0);        <- left out
+sync_threads();
+let i = (t + 1) % 32 * 4;
+dst.store(i, smem.load(i));
+```
+
+```text
+$ cargo run --example missing_wait
+Without cp_async_wait_group, copies completing as late as they may (the default):
+  examples/missing_wait.rs:40:27: block (0,0,0) thread (0,0,0): reads smem0[4] while a cp.async is still writing it (missing cp_async_wait_group?)
+
+The same kernel, copies completing at once:
+  no error, and the output is right
+
+With the wait, under every schedule and both ways of completing copies:
+  no error, and the output is right
+```
+
+The second run is why this kind of mistake costs so much to find. When the copy happens to
+finish in time, the kernel gives the right answer, so a run that passes proves little. The
+simulator completes each copy as late as the kernel allows, which finds the read every time,
+and `simulate_all_orders` tries other thread schedules as well. None of it needs a GPU or a
+CUDA installation.
+
+## What it is
 
 You write GPU kernels as ordinary Rust, using the same building blocks as NVIDIA's
 [CuTe](https://github.com/NVIDIA/cutlass/tree/main/include/cute) and CuTe DSL: hierarchical
@@ -42,6 +84,12 @@ assert_eq!(args[1].as_f32()[10], 20.0);
 println!("{}", kernel.to_mlir());
 ```
 
+cute-rs follows the API of CuTe DSL 4.8.1; [the mapping](docs/cutedsl-mapping.md) lists each
+feature and its counterpart. How closely it behaves like CuTe DSL is known only where the two
+have been run side by side: the layout algebra, the atoms, and the instructions and outputs of
+the example kernels. [What has been checked](#what-has-been-checked) has those numbers, the
+runs on real GPUs, and the parts that rest on cute-rs's own tests alone.
+
 ## Getting started
 
 You need:
@@ -56,6 +104,7 @@ You need:
 
 ```bash
 cargo test                                        # the simulator, MLIR and PTX tests
+cargo run --example missing_wait                  # the simulator finding a missing wait
 cargo run --example elementwise_add               # an example, on the simulator
 cargo run --example run_on_gpu --features cuda    # the same pipeline on a real GPU
 ```
@@ -203,7 +252,7 @@ the way C++ CuTe works them out at compile time. From that one representation:
 | | |
 |---|---|
 | [How it works](docs/how-it-works.md) | Kernel arguments, the builder, the simulator and the code generator |
-| [CuTe DSL to cute-rs](docs/cutedsl-mapping.md) | Every CuTe DSL feature and its cute-rs counterpart: start here if you know CuTe DSL |
+| [CuTe DSL to cute-rs](docs/cutedsl-mapping.md) | CuTe DSL's features and their cute-rs counterparts: start here if you know CuTe DSL |
 | [Examples](docs/examples.md) | What each example shows |
 | [Compile options](docs/compile-options.md) | Optimization levels, line information, option strings and environment variables |
 | [Runtime and interop](docs/runtime.md) | Streams, graphs, export to C, TVM-FFI, JAX, external functions and host tensors |

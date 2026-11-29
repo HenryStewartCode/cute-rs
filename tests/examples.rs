@@ -1079,3 +1079,23 @@ fn cute_ext_ports_keep_vector_widths_in_ptx() {
     let ptx = cute_ext_sgemm::build((32, 16, 16, 1)).compile_ptx(&tc, Arch::Sm80).unwrap();
     assert!(ptx.contains("cp.async.ca.shared.global") && ptx.contains("ldmatrix") && ptx.contains("mma.sync"), "{ptx}");
 }
+
+#[path = "../examples/missing_wait.rs"]
+mod missing_wait;
+
+/// The README's demo: the missing wait is reported with its source line, goes unnoticed when
+/// copies complete at once, and the kernel with the wait is clean under every order.
+#[test]
+fn missing_wait_is_reported() {
+    use missing_wait::{args, correct, launch, staged_copy};
+    let e = staged_copy(false).simulate(launch(), &mut args()).unwrap_err();
+    assert!(e.message.contains("while a cp.async is still writing it (missing cp_async_wait_group?)"), "{e}");
+    assert!(e.to_string().contains("examples/missing_wait.rs"), "{e}");
+    let early = SimOptions { async_completion: AsyncCompletion::Early, ..SimOptions::default() };
+    let mut a = args();
+    staged_copy(false).simulate_with(launch(), &mut a, &early).unwrap_or_else(|e| panic!("{e}"));
+    assert!(correct(&a));
+    let mut a = args();
+    staged_copy(true).simulate_all_orders(launch(), &mut a, &SimOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(correct(&a));
+}
