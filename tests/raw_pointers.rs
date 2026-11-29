@@ -106,7 +106,9 @@ fn raw_vector_copy_is_one_vector_each_way() {
     assert_eq!((wide(true), wide(false)), (1, 1));
     if let Some(tc) = Toolchain::discover() {
         let ptx = case.compile_ptx(&tc, Arch::Sm80).unwrap_or_else(|e| panic!("{e}"));
-        assert!(ptx.contains("ld.global.v4.") && ptx.contains("st.global.v4."), "{ptx}");
+        // LLVM 21 writes a 128-bit vector that is only moved as two 64-bit lanes.
+        let wide = |op: &str| ptx.contains(&format!("{op}.global.v4.")) || ptx.contains(&format!("{op}.global.v2.b64"));
+        assert!(wide("ld") && wide("st"), "{ptx}");
     }
 }
 
