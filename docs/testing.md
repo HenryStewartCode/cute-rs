@@ -969,3 +969,8 @@ tile and the same register counts. It came from two differences from the origina
 `setmaxnreg` in the 256-thread persistent kernel, but buys no measurable time. The changed
 kernels were launched 300 to 500 times per configuration on the device with every result
 checked, and their outputs are the ones compared with CuTe DSL's above.
+
+A validation pass of the code as published after these changes (`scripts/gpu-validate.sh`, on
+the same H100) passed: the 7 Hopper device tests and all 2,015 tests of the workspace. In that
+pass's own timings, where the card ran faster than in the table, the dense GEMM took 2.11 ms
+and the persistent GEMM 1.86 ms against 2.52 ms for cuBLAS.
