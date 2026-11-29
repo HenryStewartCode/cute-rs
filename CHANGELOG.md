@@ -6,6 +6,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- The simulator, where random kernels on an RTX 2000 Ada disagreed with it: `mma.sync` gives the
+  canonical NaN, skips a sparse A's pruned elements and adds each product with one rounding; a
+  Float64 NaN keeps its payload when converted to Float16; a 128-bit value yielded by an `if`
+  that splits its warp keeps its high word.
 - `tests/mlir.rs` `cta_norm_kernels` counts 128-bit loads that LLVM 21 writes as `v2.b64`
   (it failed with LLVM 21 since `cta_norm` took `rsqrt.approx.f32`).
 - Layouts with negative or scaled-basis strides: `cosize`, `composition`, `left_inverse` and the
@@ -84,6 +88,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `tests/random_kernels.rs`: a seeded generator of random kernels for the simulator, compared
+  with the device under `CUTE_RS_CROSSCHECK_GPU`, and a triage that traces each difference to
+  its first instruction; `docs/testing.md`.
 - `cutedsl-check`'s `gemm_speed` binary and `reference/time_gemms.py`: timings of the Ampere
   GEMM ports, CuTe DSL's builds of the originals and cuBLAS.
 - `cutedsl-check`: negative and scaled-basis strides (`gen_layouts.py --strides`), runtime sizes

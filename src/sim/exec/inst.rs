@@ -1927,10 +1927,15 @@ impl<'a> Machine<'a> {
                     cm[r][col] = to_f64(tc, self.get(*v, t));
                 }
             }
+            // Which elements of A take part: all of a dense A; of a sparse A only the two of
+            // each chunk of four that its metadata names (the tensor core skips the others, so a
+            // pruned zero times an infinity of B is not a NaN).
+            let mut kept = vec![vec![true; k]; m];
             if let Some(e) = e {
                 // `am` holds the compressed A in its first k / 2 columns:
                 // spread each kept pair to the positions its metadata names.
                 let mut dense = vec![vec![0f64; k]; m];
+                kept = vec![vec![false; k]; m];
                 for (r, row) in dense.iter_mut().enumerate() {
                     for chunk in 0..k / 4 {
                         let (lane, nibble) = sparse_metadata_slot(k, 0, r, chunk);
@@ -1950,6 +1955,8 @@ impl<'a> Machine<'a> {
                         };
                         row[4 * chunk + i0] = am[r][2 * chunk];
                         row[4 * chunk + i1] = am[r][2 * chunk + 1];
+                        kept[r][4 * chunk + i0] = true;
+                        kept[r][4 * chunk + i1] = true;
                     }
                 }
                 am = dense;
@@ -1957,11 +1964,22 @@ impl<'a> Machine<'a> {
             for lane in 0..32 {
                 for (i, v) in d.iter().enumerate() {
                     let (r, col) = mma_c_coord(kind, lane, i);
+                    let terms = (0..k).filter(|&kk| kept[r][kk]);
                     let bits = if tc == DType::F64 {
-                        (0..k).fold(cm[r][col], |acc, kk| acc + am[r][kk] * bm[kk][col]).to_bits()
+                        terms.fold(cm[r][col], |acc, kk| acc + am[r][kk] * bm[kk][col]).to_bits()
                     } else {
-                        let acc = (0..k).fold(cm[r][col] as f32, |acc, kk| acc + (am[r][kk] * bm[kk][col]) as f32);
-                        from_f32(tc, acc)
+                        // Each product (exact in f64) is added to the Float32 sum with one
+                        // rounding: a product past Float32's range is not an infinity of its
+                        // own (an SM89 GPU gives +inf for max * 2 + max * -2, not NaN).
+                        let acc =
+                            terms.fold(cm[r][col] as f32, |acc, kk| (acc as f64 + am[r][kk] * bm[kk][col]) as f32);
+                        // An SM89 GPU's tensor cores give the canonical NaN, whatever NaNs
+                        // the operands hold.
+                        if acc.is_nan() {
+                            if tc == DType::F16 { 0x7fff } else { 0x7fff_ffff }
+                        } else {
+                            from_f32(tc, acc)
+                        }
                     };
                     self.set(*v, base + lane, bits);
                 }

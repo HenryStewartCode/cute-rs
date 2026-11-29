@@ -869,8 +869,9 @@ impl<'a> Machine<'a> {
                     let Op::If { then_region, results, .. } = &inst.op else { unreachable!("an If") };
                     for &t in &frame.lanes {
                         for (r, y) in results.iter().zip(&then_region.yields) {
-                            let bits = self.get(*y, t);
-                            self.set(*r, t, bits);
+                            // All 128 bits (Int128 and Uint128 results have a high word).
+                            let bits = self.get128(*y, t);
+                            self.set128(*r, t, bits);
                             self.carry_pending(*y, *r, t);
                         }
                     }

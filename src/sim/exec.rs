@@ -1323,8 +1323,8 @@ fn cast(from: DType, to: DType, b: u64) -> u64 {
     if from.is_float() && to.is_float() {
         if is_nan(from, b) {
             // As cvt does (checked on SM89 by tests/gpu.rs): f32 <-> f64
-            // keep the sign and the top of the payload and quiet it;
-            // f64 -> f16 gives the quiet NaN of its sign; conversions to the
+            // and f64 -> f16 keep the sign and the top of the payload and
+            // quiet it (checked on SM89 with random kernels); conversions to the
             // 16-bit types from f32 (and so from bf16 and f16, which convert
             // through f32) give the canonical 0x7fff; and f16 -> f32
             // (cvt.f32.f16) gives the canonical 0x7fffffff (checked by the
@@ -1334,7 +1334,7 @@ fn cast(from: DType, to: DType, b: u64) -> u64 {
                 (DType::F16, DType::F32) => 0x7fff_ffff,
                 (DType::F64, DType::F32) => sign << 31 | 0x7fc0_0000 | (b >> 29 & 0x7f_ffff),
                 (DType::F32, DType::F64) => sign << 63 | 0x7ff8_0000_0000_0000 | (b & 0x7f_ffff) << 29,
-                (DType::F64, DType::F16) => sign << 15 | 0x7e00,
+                (DType::F64, DType::F16) => sign << 15 | 0x7e00 | (b >> 42 & 0x3ff),
                 (_, DType::F16 | DType::BF16) => 0x7fff,
                 _ => from_f32(to, to_f32(from, b)),
             };
@@ -2304,6 +2304,18 @@ mod async_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NaN conversions to Float16, as an RTX 2000 Ada (SM89) gives them (`cvt.rn.f16.f64`
+    /// keeps the sign and the top 10 payload bits, quieted; from Float32 the NaN is canonical).
+    #[test]
+    fn nan_to_f16_payloads() {
+        assert_eq!(cast(DType::F64, DType::F16, 0x7ffc_0400_0000_0000), 0x7f01);
+        assert_eq!(cast(DType::F64, DType::F16, 0x7ff4_0000_0000_0001), 0x7f00);
+        assert_eq!(cast(DType::F64, DType::F16, 0xfff0_0400_0000_0000), 0xfe01);
+        assert_eq!(cast(DType::F64, DType::F16, 0xfff8_0000_0000_0000), 0xfe00);
+        assert_eq!(cast(DType::F32, DType::F16, 0x7fa0_0001), 0x7fff);
+        assert_eq!(cast(DType::F32, DType::F16, 0xffc0_0000), 0x7fff);
+    }
 
     /// One element of a TMA reduce store, against the PTX ISA's `cp.reduce.async.bulk`
     /// rules: float adds round to nearest even and keep subnormals (`.f32` included),

@@ -485,11 +485,12 @@ pub(super) fn atomic_add(ty: DType, old: u64, operand: u64, ftz: bool) -> u64 {
 }
 
 /// An f64 rounded to f16 (to nearest even) in one step, as `cvt.rn.f16.f64`
-/// does; a NaN becomes the quiet NaN of its sign.
+/// does; a NaN keeps its sign and the top 10 bits of its payload, quieted
+/// (as an SM89 GPU gives it).
 pub(super) fn f64_to_f16(bits: u64) -> u64 {
     let half = Format::F16;
     match unpack(bits, Format::F64) {
-        Num::Nan => half.sign(bits >> 63 == 1) | 0x7e00,
+        Num::Nan => half.sign(bits >> 63 == 1) | 0x7e00 | (bits >> 42 & 0x3ff),
         Num::Inf(neg) => half.inf(neg),
         Num::Zero(neg) => half.sign(neg),
         Num::Finite { neg, sig, exp } => round_pack(neg, sig, exp, RoundingMode::NearestEven, half),
@@ -996,6 +997,13 @@ mod tests {
         assert_eq!(f64_to_f16((-0f64).to_bits()), 0x8000);
         assert_eq!(f64_to_f16(f64::NAN.to_bits()), 0x7e00);
         assert_eq!(f64_to_f16((-f64::NAN).to_bits()), 0xfe00);
+        // NaN payloads, as an RTX 2000 Ada (SM89) converts them: the sign and the top 10
+        // payload bits are kept and the NaN quieted.
+        assert_eq!(f64_to_f16(0x7ffc_0400_0000_0000), 0x7f01);
+        assert_eq!(f64_to_f16(0x7ff4_0000_0000_0001), 0x7f00, "a signalling NaN is quieted");
+        assert_eq!(f64_to_f16(0xfff0_0400_0000_0000), 0xfe01);
+        assert_eq!(f64_to_f16(0x7fff_ffff_ffff_ffff), 0x7fff);
+        assert_eq!(f64_to_f16(0x7ff0_0000_0000_0001), 0x7e00, "payload bits below the top 10 are dropped");
         for k in -30..16 {
             let v = 2f64.powi(k) * 1.37;
             assert_eq!(f64_to_f16(v.to_bits()), F16::from_f32(v as f32).0 as u64, "{v}: exact in f32, so one rounding");

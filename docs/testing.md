@@ -635,6 +635,74 @@ whole simulator suite becomes a check of the simulator's model of that GPU.
 machine: a simulated kernel that has a saved run with the same inputs is compared with what
 the device gave then, which is how a correction to the simulator is checked without the GPU.
 
+### Random kernels
+
+`tests/random_kernels.rs` builds small kernels from a seed: scalar arithmetic, conversions
+and the PTX integer and floating-point instructions on every type, branches and loops,
+`cp.async`, shared memory and atomics, shuffles, votes, `ldmatrix`, and `mma.sync` of every
+kind an sm_89 GPU has, on inputs that mix edge values (zeros, infinities, NaNs, denormals,
+extreme integers) with random ones. A plain `cargo test` simulates 300 of them in about two
+seconds. With `CUTE_RS_CROSSCHECK_GPU` the same test compares each with the device, and
+`CUTE_RS_RANDOM_SEED`, `CUTE_RS_RANDOM_START` and `CUTE_RS_RANDOM_COUNT` choose a larger run:
+
+```bash
+CUTE_RS_RANDOM_SEED=4 CUTE_RS_RANDOM_COUNT=3000 CUTE_RS_CROSSCHECK_GPU=log CUTE_RS_CROSSCHECK_DUMP=dump \
+    cargo test --release --features cuda --test random_kernels random_kernels
+CUTE_RS_RANDOM_TRIAGE=dump cargo test --release --test random_kernels triage -- --nocapture
+```
+
+The second command reads the saved buffers, follows each differing value back through the
+kernel to the first instruction that differs, and prints a table by cause.
+
+9,000 kernels were run on an RTX 2000 Ada. The simulator refused none that the generator
+holds valid. The run found five faults in the simulator, all fixed, each with a test that
+holds the device's values:
+
+* `mma.sync` gave an operand's NaN payload where the tensor cores give the canonical NaN;
+* a sparse `mma.sync` multiplied the pruned elements of A by B, so an infinity in B made a NaN;
+* `mma.sync` rounded each product to Float32 before adding it, so two products past
+  Float32's range gave NaN where the device gives an infinity;
+* a Float64 NaN converted to Float16 lost its payload;
+* a 128-bit value yielded by an `if` that splits its warp lost its high word.
+
+Most kernels hold at least one instruction whose result may differ, so with the corrected
+simulator 1,937 of the last 3,000 kernels still differ somewhere, in 168,209 values. Every one
+is accounted for:
+
+| Cause | Values that differ first | Values that follow from them | Kernels |
+| --- | ---: | ---: | ---: |
+| Approximate instructions (`sin`, `cos`, `rsqrt`, `ex2`, `lg2`, `tanh`, `rcp`, ...) | 68,249 | 34,808 | 1,160 |
+| Float to integer out of range or of a NaN (undefined in LLVM) | 46,761 | 0 | 1,119 |
+| A NaN that LLVM computes when it compiles | 9,189 | 1,479 | 242 |
+| `MIN / -1` (undefined in LLVM) | 3,584 | 0 | 29 |
+| Tensor-core rounding and overflow | 2,054 | 0 | 177 |
+| Which of several Float64 NaN operands is returned | 171 | 50 | 76 |
+| The assembler or the compiler (below) | 1,110 | 754 | 117 |
+| Unexplained | 0 | 0 | 0 |
+
+The simulator does not report the two undefined cases: it saturates the conversion and wraps
+the division, where a device gives whatever the compiled code happens to do.
+
+In six patterns the device's result is not what the instructions written in the PTX define,
+and the simulator's is. They are properties of the tools, not of cute-rs, seen with ptxas and
+the driver of CUDA 12.8 and with LLVM 22:
+
+* `abs.s16` or `neg.s16` of -32768 followed by `cvt.s32.s16`: the sign extension is dropped,
+  and later instructions see +32768;
+* `add.s32 r2, r3, r8` followed by `sub.sat.s32 r1, r2, r3` is folded to `r8`, which is wrong
+  when the addition wraps;
+* `lop3.b32` with one operand given twice, followed by an `or`, is merged into the wrong
+  function;
+* a comparison of `sin.approx` or `cos.approx` with a value outside [-1, 1] is folded as if
+  the result were always in range, which a NaN is not;
+* `fma.rn.bf16x2` of constants: (-0)(-0) + (-0) is folded to -0;
+* LLVM folds an integer converted to Float16 and then to Float32 or Float64 into one
+  conversion, skipping Float16's overflow to infinity (65536 stays 65536).
+
+Not generated: CuTe layouts and the typed copy and MMA atoms (the kernels are raw IR), masked
+loads with pass-through values, warp operations under a partial mask, and everything that
+needs sm_90 or later.
+
 ## Checking the FlashInfer ports against FlashInfer
 
 [`flashinfer-check/`](../flashinfer-check) gives FlashInfer itself and the `cute-flashinfer`

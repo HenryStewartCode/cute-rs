@@ -31,8 +31,28 @@
 //! what the device gave then (`SAME` or `DIFF`; `NONE` when its saved runs have other inputs).
 //!
 //! The kernel is compiled without floating-point contraction, as the simulator rounds every
-//! operation. Results that depend on how threads interleave (atomics, a racy reduction) and
-//! tensor-core arithmetic on values that are not exactly representable can still differ.
+//! operation. What can still differ:
+//!
+//! * results that depend on how threads interleave (atomics, a racy reduction);
+//! * the hardware approximations (`ex2.approx`, `lg2.approx`, `sin.approx`, `cos.approx`,
+//!   `rsqrt.approx`, `rcp.approx`, `tanh.approx`, `div.approx`, `div.full`, `sqrt.approx`, and
+//!   the unary `exp2`, `log2`, `sin`, `cos`, `rsqrt` and Float32 `rcp`, which are emitted as
+//!   them), which the simulator computes exactly and the device approximates: a few units in
+//!   the last place, and far more outside the range the PTX ISA bounds the error in (`sin`
+//!   and `cos` of large arguments);
+//! * tensor-core arithmetic on values that are not exactly representable: the rounding of
+//!   products and partial sums, and where an intermediate sum overflows (an infinity on one
+//!   side can be a NaN on the other);
+//! * which of two NaN operands a Float64 instruction (`mma.sync` with Float64 included)
+//!   returns, which follows the order the compiled code gives them;
+//! * the payload of a NaN that LLVM computes when it compiles the kernel rather than the
+//!   device running an instruction: an operation with a constant NaN operand, `min(x, x)`, a
+//!   conversion followed by its inverse;
+//! * values LLVM leaves undefined (poison): a float converted to an integer type whose range
+//!   it is outside of, or NaN converted to an integer (the simulator gives the saturated
+//!   value, and zero for NaN, as `cvt.rzi` does), the signed division of the most negative
+//!   value by -1 (the simulator wraps; LLVM may drop the store of the result), and everything
+//!   computed from such a value.
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -101,7 +121,12 @@ pub(crate) fn run(kernel: &Kernel, cfg: LaunchConfig, before: Vec<KernelArg>, si
             None => device,
         };
         let options = CompileOptions::new().gpu_arch(arch).fp_contract(false);
-        let compiled = match kernel.compile_with(toolchain, &options) {
+        // An `mlir-opt` too old for the NVVM form of an instruction (the FP8 `mma.sync`)
+        // compiles it as inline PTX instead.
+        let compiled = match kernel
+            .compile_with(toolchain, &options)
+            .or_else(|e| kernel.compile_with(toolchain, &options.clone().mma_inline_ptx(true)).map_err(|_| e))
+        {
             Ok(compiled) => compiled,
             Err(e) => return log(&format!("SKIP {tag}: compile for {arch}: {}", first_line(&e.to_string()))),
         };
