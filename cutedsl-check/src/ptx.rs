@@ -30,6 +30,8 @@ mod async_pipeline;
 mod blackwell_dense_gemm;
 #[path = "../../examples/blackwell_fp16_gemm.rs"]
 mod blackwell_fp16_gemm;
+#[path = "../../examples/blackwell_mixed_input_gemm.rs"]
+mod blackwell_mixed_input_gemm;
 #[path = "../../examples/blackwell_nvfp4_gemm.rs"]
 mod blackwell_nvfp4_gemm;
 #[path = "../../examples/block_reduce.rs"]
@@ -44,6 +46,12 @@ mod cp_async_mbarrier_arrive;
 mod cta_norm;
 #[path = "../../examples/custom_epilogue_dense_gemm.rs"]
 mod custom_epilogue;
+#[path = "../../examples/cute_ext_dense_gemm_persistent.rs"]
+mod cute_ext_dense_gemm_persistent;
+#[path = "../../examples/cute_ext_memcpy.rs"]
+mod cute_ext_memcpy;
+#[path = "../../examples/cute_ext_sgemm.rs"]
+mod cute_ext_sgemm;
 #[path = "../../examples/elementwise_add.rs"]
 mod elementwise_add;
 #[path = "../../examples/elementwise_add_autotune.rs"]
@@ -128,6 +136,8 @@ fn pairs() -> Vec<Pair> {
         pair("export_to_c.print_tensor", Arch::Sm80, export_to_c::print_tensor_kernel),
         pair("export_to_c.add_one", Arch::Sm80, export_to_c::add_one_kernel),
         pair("fp4_x2_tensor", Arch::Sm80, || fp4_x2_tensor::build(fp4_x2_tensor::Decode::Integer)),
+        pair("cute_ext_memcpy", Arch::Sm80, || cute_ext_memcpy::kernel().kernel().clone()),
+        pair("cute_ext_sgemm", Arch::Sm80, || cute_ext_sgemm::build(cute_ext_sgemm::DEFAULT_MNKL)),
         // sm_89
         pair("ts_copy_grid_stride", Arch::Sm89, || {
             ts_copy_grid_stride::build(ts_copy_grid_stride::NUM_ENTRIES, 8, 1, None)
@@ -205,6 +215,14 @@ fn pairs() -> Vec<Pair> {
             rmsnorm_cluster::rmsnorm::<BF16>(cfg)
         }),
         pair("ts_gemm_simple", Arch::Sm100a, || ts_gemm_simple::build::<F16>(512, 512, 512, None)),
+        pair("cute_ext_dense_gemm_persistent.1sm", Arch::Sm100a, || cute_ext_dense_gemm_persistent::ONE_SM.build()),
+        pair("cute_ext_dense_gemm_persistent.2sm", Arch::Sm100a, || cute_ext_dense_gemm_persistent::TWO_SM.build()),
+        pair("blackwell_mixed_input_gemm.m_scale", Arch::Sm100a, || {
+            blackwell_mixed_input_gemm::MIXED_M_MAJOR_SCALE.build((128, 64, 256))
+        }),
+        pair("blackwell_mixed_input_gemm.k_scale", Arch::Sm100a, || {
+            blackwell_mixed_input_gemm::MIXED_K_MAJOR_SCALE.build((128, 64, 256))
+        }),
         pair("redux_sync.float", Arch::Sm100a, redux_sync::float_reductions),
         pair("redux_sync.shuffle", Arch::Sm100a, || redux_sync::redux_vs_shuffle(true)),
         pair("redux_sync.absmax", Arch::Sm100a, || redux_sync::absmax_quantize(redux_sync::DEFAULT_NUM_ROWS, true)),

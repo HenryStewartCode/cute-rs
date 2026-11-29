@@ -6,6 +6,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- tcgen05's `tile_to_mma_shape` gives the stage count one mode (`2:S`), as CuTe does; it left two,
+  `(1,2):(0,S)`, so the shared-memory layouts and descriptors differed from CuTe DSL's in form.
 - `examples/hopper_fmha.rs` takes the precise logarithm for the log-sum-exp, as the original
   does (it took `lg2.approx`, and a fifth to a half of the rows differed from CuTe DSL's by an
   ulp or two).
@@ -91,6 +93,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check`: the `cute_ext` and mixed-input examples' instructions, the CLC and grouped
+  schedulers, pipelines that move data, and TMA atoms with their tensor maps, descriptor
+  fragments and `make_tmem_copy` (`gen_tma.py`, `cutedsl-check tma`); `docs/testing.md`.
 - `xla_ffi::launch_stats`: how many launches the XLA handlers made, and how many while XLA's
   stream was capturing. `scripts/bindings-check` uses it to show that XLA records the call in a
   CUDA graph and replays it.

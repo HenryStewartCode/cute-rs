@@ -109,10 +109,16 @@ pub enum Class {
     /// divide, which neither side checks at run time. CuTe DSL's answer with the runtime value
     /// is what its formulas give there (it divides with floor where cute-rs rounds up, say).
     UndefinedAtValues,
+    /// A TMA atom for a global tensor with a byte stride that is not a multiple of 16:
+    /// `cuTensorMapEncodeTiled` requires each `globalStrides[i]` to be one (CUDA driver API,
+    /// "Tensor Map Object Management"). CuTe DSL encodes the tensor map itself, a stride in
+    /// units of 16 bytes, and drops the remainder (a 136-byte stride is encoded as 128), so
+    /// its tensor map addresses other rows than the tensor's.
+    TmaStrideNot16,
 }
 
 impl Class {
-    pub const ALL: [Class; 13] = [
+    pub const ALL: [Class; 14] = [
         Class::NonInjective,
         Class::InexactComposition,
         Class::RecastIndivisible,
@@ -126,6 +132,7 @@ impl Class {
         Class::NegativeOffsets,
         Class::NegativeIndex,
         Class::UndefinedAtValues,
+        Class::TmaStrideNot16,
     ];
 
     pub fn name(self) -> &'static str {
@@ -143,6 +150,7 @@ impl Class {
             Class::NegativeOffsets => "complement, inverse or swizzle of negative offsets",
             Class::NegativeIndex => "composition at a negative index",
             Class::UndefinedAtValues => "runtime values the static call is refused for",
+            Class::TmaStrideNot16 => "TMA tensor with a byte stride not a multiple of 16",
         }
     }
 }

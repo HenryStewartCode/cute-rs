@@ -403,6 +403,7 @@ fn runner(example: &str) -> Option<Runner> {
         "ts_copy_tma" => run_ts_copy_tma,
         "ts_merge_copy" => run_ts_merge_copy,
         "programmatic_dependent_launch" => run_programmatic_dependent_launch,
+        "pipe.cp_async.data" => run_pipe_cp_async_data,
         _ => return None,
     })
 }
@@ -1034,6 +1035,19 @@ fn run_warp_named_barrier(case: &Case, dev: &Device, sim: bool) -> Result<Vec<Po
         &[1],
         reference,
     )])
+}
+
+/// `gen_pipes.py`'s `pipe.cp_async.data` (recorded on an sm_90 GPU: CuTe DSL builds
+/// `PipelineCpAsync` for sm_90 and later only): `dst = 2 src + i` for tile `i`.
+fn run_pipe_cp_async_data(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let n: usize = case.param("n");
+    let src = case.input("src");
+    let args = vec![src.arg(), sentinel_arg(case, "dst"), KernelArg::ScalarI32(n as i32)];
+    let reference =
+        vec![src.f64s().iter().enumerate().map(|(i, x)| 2.0 * x + (i / crate::pipes::CP_TILE) as f64).collect()];
+    let kernel = crate::pipes::cp_async_data(n);
+    let cfg = LaunchConfig::new([1, 1, 1], [64, 1, 1]);
+    Ok(vec![simple("pipe.cp_async.data", launch(dev, &kernel, cfg, &args, sim)?, &[1], reference)])
 }
 
 fn run_pipeline_software_fill(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {

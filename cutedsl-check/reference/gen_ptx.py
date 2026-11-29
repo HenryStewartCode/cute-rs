@@ -11,6 +11,18 @@ kernel it compiles leaves its PTX in OUT_DIR/RUN.dsl/. An architecture the GPU
 lacks makes the launch fail after the PTX is written; that is expected, and a
 run counts as recorded when it leaves PTX. Its output is in OUT_DIR/RUN.dsl.log.
 
+`cute.experimental.compile` and `cute.experimental.jit` (the `cute_ext`
+examples) do not read those variables: they build for the GPU present and keep
+no PTX. They, and `cute.compile`, take the options `--gpu-arch ARCH` and
+`--keep-ptx` instead, which leave the PTX in the compiled function's
+`artifacts.PTX`. In a run with `compile` set, each of those three calls on a
+function or class whose name matches `compile` gets the two options, and the
+PTX is written to OUT_DIR/RUN.dsl/. `CUTE_DSL_ARCH` is still set (the tcgen05
+operations check it while the kernel is traced), but for a run with
+`env_arch=False`, so that every other kernel is built for the GPU present and
+runs: the mixed-input GEMM launches a conversion kernel before it compiles the
+GEMM, which built for the target would fail first.
+
 Needs the `nvidia-cutlass-dsl` package, PyTorch and a CUDA GPU (any: the
 examples allocate their tensors on it before compiling). Scripts that ask for
 TVM FFI are run from a copy with it turned off (it changes the host calling
@@ -35,8 +47,11 @@ import sys
 from collections import namedtuple
 
 # A run: the architecture, the script (relative to the examples tree), its
-# arguments, and, for a script with no main, the call to make after loading it.
-Run = namedtuple("Run", "arch script args call", defaults=((), None))
+# arguments, for a script with no main the call to make after loading it, and
+# for a run that passes the architecture as compile options (see above) the
+# regular expression that picks the functions or classes compiled for it, and
+# whether `CUTE_DSL_ARCH` is set in such a run.
+Run = namedtuple("Run", "arch script args call compile env_arch", defaults=((), None, None, True))
 
 # A comparison: the cute-rs kernel NAME (cutedsl-check's name), the run that
 # makes the DSL kernel, a regular expression that picks the kernel among the
@@ -70,6 +85,9 @@ RUNS = {
     "cooperative_launch": Run("sm_80", "dsl_tutorials/cooperative_launch.py"),
     "export_to_c": Run("sm_80", "dsl_tutorials/export/export_to_c.py"),
     "fp4_x2_tensor": Run("sm_80", "cute/tvm_ffi/fp4_x2_tensor.py"),
+    "cute_ext_memcpy": Run("sm_80", "cute_ext/ampere/memcpy_simt_universal_copy.py", ("--mnl", "136", "7", "9"),
+                           compile=r"^memcpy_simt_universal_copy$"),
+    "cute_ext_sgemm": Run("sm_80", "cute_ext/ampere/sgemm.py", call="run_sgemm(64, 32, 32, 2)", compile=r"^sgemm$"),
     # sm_89
     "ts_copy_grid_stride": Run("sm_89", f"{TUT}/01_copy_basics_ts/01_copy_grid_stride.py",
                                ("--num-entries", "1000", "--num-blocks", "3", "--num-warps", "8")),
@@ -140,6 +158,25 @@ RUNS = {
                             "--warmup_iterations", "0", "--skip_ref_check")),
     "ts_gemm_simple": Run("sm_100a", f"{TUT}/02_gemm_simple_ts/01_fp16_bf16_gemm_3.py",
                           ("--mnk", "512,512,512", "--dtype", "fp16")),
+    "cute_ext_dense_gemm_persistent.1sm": Run(
+        "sm_100a", "cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py",
+        ("--mnkl", "256,128,128,1", "--mma_tiler_mn", "128,64", "--cluster_shape_mn", "1,1", "--ab_dtype",
+         "Float16", "--c_dtype", "Float32", "--skip_ref_check"), compile=r"^PersistentDenseGemmKernel$"),
+    "cute_ext_dense_gemm_persistent.2sm": Run(
+        "sm_100a", "cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py",
+        ("--mnkl", "256,128,128,1", "--mma_tiler_mn", "256,64", "--cluster_shape_mn", "2,1", "--ab_dtype",
+         "Float16", "--c_dtype", "Float32", "--use_2cta_instrs", "--skip_ref_check"),
+        compile=r"^PersistentDenseGemmKernel$"),
+    "blackwell_mixed_input_gemm.m_scale": Run(
+        "sm_100a", "cute/blackwell/kernel/mixed_input_gemm/mixed_input_gemm.py",
+        ("--mnkl", "128,64,256,1", "--mma_tiler_mnk", "128,64,64", "--a_major", "m", "--c_dtype", "Float32",
+         "--scale_granularity_m", "1", "--scale_granularity_k", "128", "--use_tma_store", "--skip_ref_check",
+         "--iterations", "0"), compile=r"^MixedInputGemmKernel$", env_arch=False),
+    "blackwell_mixed_input_gemm.k_scale": Run(
+        "sm_100a", "cute/blackwell/kernel/mixed_input_gemm/mixed_input_gemm.py",
+        ("--mnkl", "128,64,256,1", "--mma_tiler_mnk", "128,64,64", "--a_major", "k", "--c_dtype", "Float32",
+         "--scale_granularity_m", "1", "--scale_granularity_k", "128", "--use_tma_store", "--skip_ref_check",
+         "--iterations", "0"), compile=r"^MixedInputGemmKernel$", env_arch=False),
     "redux_sync.float": Run("sm_100a", "experimental/primitives/redux_sync.py", ("--kernel", "2")),
     "redux_sync.shuffle": Run("sm_100a", "experimental/primitives/redux_sync.py", ("--kernel", "3")),
     "redux_sync.absmax": Run("sm_100a", "experimental/primitives/redux_sync.py", ("--kernel", "4")),
@@ -161,6 +198,8 @@ PAIRS = [
     Pair("export_to_c.print_tensor", "export_to_c", r"print_tensor_kernel"),
     Pair("export_to_c.add_one", "export_to_c", r"add_one_kernel"),
     Pair("fp4_x2_tensor", "fp4_x2_tensor", r"kernel"),
+    Pair("cute_ext_memcpy", "cute_ext_memcpy", r"memcpy_simt_universal_copy_kernel"),
+    Pair("cute_ext_sgemm", "cute_ext_sgemm", r"sgemm_kernel"),
     Pair("ts_copy_grid_stride", "ts_copy_grid_stride", r"gmem_copy_kernel"),
     Pair("ts_copy_persistent_skip_tile", "ts_copy_persistent_skip_tile", r"persistent_skip"),
     Pair("warp_named_barrier", "warp_named_barrier", r"kernel"),
@@ -195,6 +234,10 @@ PAIRS = [
     Pair("custom_epilogue_dense_gemm", "custom_epilogue_dense_gemm", r"kernel"),
     Pair("rmsnorm_cluster", "rmsnorm_cluster", r"kernel"),
     Pair("ts_gemm_simple", "ts_gemm_simple", r"kernel"),
+    Pair("cute_ext_dense_gemm_persistent.1sm", "cute_ext_dense_gemm_persistent.1sm", r"PersistentDenseGemmKernel"),
+    Pair("cute_ext_dense_gemm_persistent.2sm", "cute_ext_dense_gemm_persistent.2sm", r"PersistentDenseGemmKernel"),
+    Pair("blackwell_mixed_input_gemm.m_scale", "blackwell_mixed_input_gemm.m_scale", r"MixedInputGemmKernel"),
+    Pair("blackwell_mixed_input_gemm.k_scale", "blackwell_mixed_input_gemm.k_scale", r"MixedInputGemmKernel"),
     Pair("redux_sync.float", "redux_sync.float", r"float_reductions"),
     Pair("redux_sync.shuffle", "redux_sync.shuffle", r"redux_vs_shuffle"),
     Pair("redux_sync.absmax", "redux_sync.absmax", r"absmax"),
@@ -207,10 +250,6 @@ NOT_COMPARED = {
     "tvm_ffi_add": "host-side TVM FFI wrapper of a one-line kernel",
     "persistent_gemm": "cute-rs's own persistent variant of tensorop_gemm; no DSL example builds it",
     "all_reduce_two_shot_multimem": "the DSL example needs the cuda.core package and several GPUs to trace",
-    "blackwell_mixed_input_gemm": "the DSL example launches a conversion kernel built for the target before it "
-                                  "compiles the GEMM, so a GPU of another architecture stops it first",
-    "cute_ext_memcpy, cute_ext_sgemm, cute_ext_dense_gemm_persistent":
-        "cute_ext.compile ignores CUTE_DSL_ARCH (it builds for the GPU present) and leaves no PTX",
     "split_kv_decode": "ports only the host flow (two launches) of mla_decode_fp16.py, not its tcgen05 kernels",
     "grouped_gemm": "no DSL counterpart",
     "single_warp_pipeline": "no DSL counterpart",
@@ -244,9 +283,52 @@ def prepared(text):
 
 # Run before the example: the device it asks about is the target architecture, and the
 # occupancy query that would load a kernel built for that architecture answers 1 cluster.
+# With PTXCHECK_COMPILE set, the compile calls on what it matches get the target and
+# `--keep-ptx` as options, and their PTX is written to PTXCHECK_DUMP.
 PRELUDE = """
-import os, runpy, sys
-arch = os.environ["CUTE_DSL_ARCH"]
+import os, re, runpy, sys
+arch = os.environ.get("CUTE_DSL_ARCH") or os.environ["PTXCHECK_ARCH"]
+if os.environ.get("PTXCHECK_COMPILE"):
+    import functools
+    import cutlass.cute as cute
+    _match, _dump, _n = re.compile(os.environ["PTXCHECK_COMPILE"]), os.environ["PTXCHECK_DUMP"], [0]
+
+    def _name(fn):
+        return getattr(fn, "__name__", None) or type(fn).__name__
+
+    def _keeping(compile_fn):
+        def compile_(fn, *args, **kwargs):
+            name = _name(fn)
+            if not _match.search(name):
+                return compile_fn(fn, *args, **kwargs)
+            kwargs["options"] = (kwargs.get("options") or "") + f" --gpu-arch {arch} --keep-ptx"
+            compiled = compile_fn(fn, *args, **kwargs)
+            _n[0] += 1
+            with open(os.path.join(_dump, f"{name}_{_n[0]}.{arch}.ptx"), "w") as f:
+                f.write(compiled.artifacts.PTX)
+            print(f"ptxcheck: wrote the PTX of {name} for {arch}", flush=True)
+            return compiled
+        return compile_
+
+    cute.compile = _keeping(cute.compile)
+    _ext = cute.experimental
+    _ext_jit, _ext.compile = _ext.jit, _keeping(_ext.compile)
+
+    def _jit(fn=None, **kw):
+        if fn is None:
+            return lambda f: _jit(f, **kw)
+        jitted = _ext_jit(fn, **kw)
+        if not _match.search(_name(fn)):
+            return jitted
+
+        @functools.wraps(fn)
+        def call(*args, **kwargs):
+            kwargs.pop("no_cache", None)
+            return _ext.compile(jitted, *args, **kwargs)(*args)
+        call.__name__ = _name(fn)
+        return call
+
+    _ext.jit = _jit
 cc = (int(arch[3:-1]) // 10, int(arch[3:-1]) % 10) if arch.endswith("a") else (int(arch[3:]) // 10, int(arch[3:]) % 10)
 import torch
 torch.cuda.get_device_capability = lambda *a, **k: cc
@@ -285,7 +367,13 @@ def record(name, run, examples, out, python, timeout):
     dump = os.path.join(out, name + ".dsl")
     shutil.rmtree(dump, ignore_errors=True)
     os.makedirs(dump)
-    env = dict(os.environ, CUTE_DSL_ARCH=run.arch, CUTE_DSL_KEEP_PTX="1", CUTE_DSL_DUMP_DIR=dump)
+    if run.compile:
+        env = dict(os.environ, PTXCHECK_ARCH=run.arch, PTXCHECK_COMPILE=run.compile, PTXCHECK_DUMP=dump)
+        env.pop("CUTE_DSL_ARCH", None)
+        if run.env_arch:
+            env["CUTE_DSL_ARCH"] = run.arch
+    else:
+        env = dict(os.environ, CUTE_DSL_ARCH=run.arch, CUTE_DSL_KEEP_PTX="1", CUTE_DSL_DUMP_DIR=dump)
     with open(os.path.join(out, name + ".dsl.log"), "w") as log:
         log.write(f"# {run.arch} {run.script} {' '.join(run.args)}\n")
         log.flush()

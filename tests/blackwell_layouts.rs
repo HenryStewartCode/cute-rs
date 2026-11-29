@@ -147,6 +147,20 @@ fn sparse_atoms_match_the_cpp_aliases() {
     );
 }
 
+/// The stage mode of `tile_to_mma_shape` is one mode, as CuTe DSL's `make_smem_layout_a/b`
+/// give it (recorded from CuTe DSL 4.8.1 by `cutedsl-check/reference/gen_tma.py --frag`:
+/// `S<3,4,3> o 0 o ((128,16),1,4,2):((64,1),0,16,8192)` for K-major Float16 A of a
+/// (128, 64, 64) tile in two stages, the swizzle on bytes), not `(1,2):(0,8192)`.
+#[test]
+fn tile_to_mma_shape_stages_are_one_mode() {
+    let atom = make_smem_layout_atom::<F16>(K_SW128);
+    let staged = tile_to_mma_shape(&atom, Shape::from(((128, 16), 1, 4, 2)), Some(&[0, 1, 2]));
+    assert_eq!(staged.outer().to_string(), "((128,16),1,4,2):((64,1),0,16,8192)");
+    let mn =
+        tile_to_mma_shape(&make_smem_layout_atom::<F16>(MN_SW128), Shape::from(((64, 16), 1, 4, 2)), Some(&[1, 0, 2]));
+    assert_eq!(mn.outer().to_string(), "((64,16),1,4,2):((1,64),0,1024,4096)");
+}
+
 /// The element offset of `(m, k, stage)` in an atom tiled to `(M, K,
 /// stages)` in the mode order `order`, written out: the atom's own offset
 /// plus the atom's cosize times the repeat's index, counted in `order`.

@@ -504,6 +504,25 @@ memory gave a register fragment instead of the tensor-memory one.
 Not recorded, because CuTe DSL needs real tensors or descriptors to build them: descriptor
 fragments in shared memory, the TMA atoms and `make_tmem_copy`.
 
+### TMA atoms, descriptor fragments and tensor-memory copies
+
+These need real tensors, which `gen_tma.py` takes from PyTorch on the pod (tracing for sm_90a
+and sm_100a, compiling without launching). For 137 TMA atoms (five element types, row- and
+column-major, ragged, padded and 3-d tensors, every SM90 shared-memory layout atom, loads,
+stores, multicast to 2 and 4 CTAs) it records the atom's type, its layouts, the partitions of
+the first and last CTA, and the tensor map CuTe DSL encodes (rank, dimensions, strides, box
+and swizzle, read out of the compiled host code): 1,112 lines, 984 the same, 128 ill-posed
+and none different. The ill-posed lines are 16 atoms over 8-bit tensors whose row stride is
+not a multiple of 16 bytes, for which CuTe DSL encodes another stride (128 bytes for 136)
+without a word. For WGMMA partitions and descriptor fragments, tcgen05's shared-memory
+layouts, descriptor fragments and accumulators, and `make_tmem_copy`: 743 lines, 698 the
+same, 36 refused by both, 9 the same map written differently.
+
+One fault was found and fixed: tcgen05's `tile_to_mma_shape` left the stage count as two
+modes, `(1,S)`, where CuTe has one, so all 27 tcgen05 shared-memory layouts and their
+descriptors differed in form. Not compared: the tensor map's fill, interleave and element
+strides, and im2col, gather and reduction TMA.
+
 ### The shapes a tcgen05 MMA accepts
 
 A sweep of 14,592 `tcgen05` MMA atoms (every operation, CTA group, A source and pair of major
@@ -527,16 +546,16 @@ kernels (the MMAs, `cp.async` and bulk copies, `mbarrier` operations, fences, `l
 `stmatrix`, barriers, cluster and `griddepcontrol` instructions, `setmaxnreg`): which occur,
 with which modifiers, and in what order within each loop body, after undoing loop unrolling.
 
-50 kernels of 36 examples were compared, on sm_80, sm_89, sm_90, sm_90a and sm_100a:
+56 kernels of 40 examples were compared, on sm_80, sm_89, sm_90, sm_90a and sm_100a:
 
 | | Kernels |
 | --- | ---: |
-| Agree | 18 |
+| Agree | 19 |
 | Differ in spelling only (`barrier.sync` for `bar.sync`, a default modifier written out) | 7 |
-| Differ in the order of blocks only | 5 |
-| Differ otherwise | 20 |
+| Differ in the order of blocks only | 6 |
+| Differ otherwise | 24 |
 
-The 20 were read one by one, not classified mechanically, and none was found to be a fault.
+The 24 were read one by one, not classified mechanically, and none was found to be a fault.
 They are differences the ports make on purpose and say so (no predication and no shared-memory
 epilogue in `tensorop_gemm`, a wait for the TMA store before the CTA exits, a 2-d TMA where the DSL's has
 a batch mode, a whole-CTA barrier for a named one) or other ways of writing the same thing
@@ -549,9 +568,13 @@ and emits the `tcgen05` thread-sync fences and `tcgen05.wait::ld`, which CuTe DS
 for these examples does not contain. Two kernels lack the `.minnctapersm 1` hint.
 [`cutedsl-check/README.md`](../cutedsl-check/README.md) has the kernel-by-kernel table.
 
-Not compared: the multimem all-reduce, the mixed-input GEMM and the `cute_ext` examples (CuTe
-DSL would not produce PTX for them on the machine used), and the examples that port no DSL
-kernel. The PTX CuTe DSL emits is NVIDIA's output and is not in this repository.
+The `cute_ext` examples are among them: their compile entry points ignore the environment
+variables that keep the PTX and take options instead. There CuTe DSL does three things the
+ports do not: it prefetches its tensor maps (`prefetch.tensormap`), its pipelines wait and
+arrive `.relaxed`, and it initialises barriers from several lanes.
+
+Not compared: the multimem all-reduce, which needs several GPUs, and the examples that port
+no DSL kernel. The PTX CuTe DSL emits is NVIDIA's output and is not in this repository.
 
 ### Pipelines and the tile scheduler on their own
 
@@ -567,8 +590,19 @@ one-sided instructions are the ones listed above (`elect.sync`, the `tcgen05` fe
 cluster layout) and on 72 runs on an sm_89 GPU that record the tile coordinates each CTA is
 given (`gen_sched.py`, `cutedsl-check sched`), and on an H100 in clusters of 2x1, 1x2, 2x2, 4x1
 and 1x4 (240 more lines, padding tiles included). All 1,320 agree, after one fix: the
-unswizzled cluster layout gave an extent-1 mode a stride other than 0. Not compared: the CLC
-and grouped schedulers, and pipelines that move data.
+unswizzled cluster layout gave an extent-1 mode a stride other than 0.
+
+The grouped-GEMM scheduler agrees on all 216 recorded lines (1 to 40 groups, three cluster
+shapes). The CLC scheduler agrees on 468 of 960 host lines and 348 of 576 lines of tiles: every
+difference is a swizzle that does not divide the clusters, where cute-rs departs from CuTe DSL
+on purpose (`ClcDynamicPersistentTileSchedulerParams::get_grid_shape`). CuTe DSL launches too
+few clusters there, and in 220 of the 228 schedules that differ some tiles are never handed
+out; cute-rs's list of tiles begins with CuTe DSL's in every one. The CLC loop itself needs
+sm_100, so it is compared by its PTX only.
+
+Two pipelines that move data (`PipelineCpAsync` with `cp.async` copies, `PipelineTmaAsync`
+with TMA loads) have the same special instructions but for spelling. Their outputs are not
+compared: CuTe DSL builds `PipelineCpAsync` for sm_90 or later only.
 
 ## Comparing the examples' outputs with CuTe DSL's
 

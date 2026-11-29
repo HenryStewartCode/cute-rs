@@ -458,8 +458,9 @@ fn sparse_layouts_unit_values() {
     let se = make_sparse_smem_layout_e(&mma, (128, 64, K), DType::F16, 1);
     let bytes = recast_layout_from_sparse(se.layout_ref(), make_sparse_e_dtype(DType::F16), 8);
     assert_eq!((bytes.size(), bytes.cosize()), (2048, 2048));
-    // Compressed A: K / 2 per tile, SW128 for 64 Float16 values per row.
+    // Compressed A: K / 2 per tile, SW128 for 64 Float16 values per row; the two stages are one
+    // mode, as `tile_to_mma_shape` gives them.
     let sa = make_sparse_smem_layout_a(&mma, (128, 64, K), DType::F16, 2, 2);
-    assert_eq!(sa.layout_ref().shape().to_string(), "((128,16),1,4,(1,2))");
+    assert_eq!(sa.layout_ref().shape().to_string(), "((128,16),1,4,2)");
     let _ = SmemLayoutAtomKind::K_SW128;
 }

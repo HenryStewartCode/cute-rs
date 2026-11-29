@@ -8,6 +8,7 @@
 //! cutedsl-check dynamic DYNAMIC.tsv [--show N]
 //! cutedsl-check atoms ATOMS.tsv [--show N]
 //! cutedsl-check sched SCHED.tsv [--show N]
+//! cutedsl-check tma TMA.tsv [--show N]
 //! cutedsl-check ptx OUT_DIR [NAME...]
 //! cutedsl-check pipes OUT_DIR [NAME...]
 //! cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]
@@ -20,7 +21,9 @@
 //! have their own column; [`ill_posed`] says how they are recognised. `layouts` replays the
 //! layout algebra (`gen_layouts.py`), `dynamic` the layout algebra on runtime values
 //! (`gen_dynamic.py`, see [`dynamic`]), `atoms` the MMA and copy atoms, tiled MMAs, tiled copies
-//! and tensor partitions (`gen_atoms.py`, see [`atoms`]). `ptx` is different: it writes the PTX
+//! and tensor partitions (`gen_atoms.py`, see [`atoms`]), `sched` the tile schedulers
+//! (`gen_sched.py`, see [`sched`]) and `tma` the TMA atoms and their tensor maps (`gen_tma.py`,
+//! see [`tma`]). `ptx` is different: it writes the PTX
 //! of the example kernels that port CuTe DSL examples (see [`ptx`]), which
 //! `reference/cmp_ptx.py` compares with the PTX `reference/gen_ptx.py` records from them.
 
@@ -32,6 +35,7 @@ mod outputs;
 mod pipes;
 mod ptx;
 mod sched;
+mod tma;
 
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -341,7 +345,7 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check dynamic DYNAMIC.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check sched SCHED.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]\n       cutedsl-check pipes OUT_DIR [NAME...]\n       cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]";
+    let usage = "usage: cutedsl-check layouts LAYOUTS.tsv [--show N]\n       cutedsl-check dynamic DYNAMIC.tsv [--show N]\n       cutedsl-check atoms ATOMS.tsv [--show N]\n       cutedsl-check sched SCHED.tsv [--show N]\n       cutedsl-check tma TMA.tsv [--show N]\n       cutedsl-check ptx OUT_DIR [NAME...]\n       cutedsl-check pipes OUT_DIR [NAME...]\n       cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]";
     if args.first().map(String::as_str) == Some("outputs") {
         let Some(dir) = args.get(1) else {
             eprintln!("usage: cutedsl-check outputs DIR [--no-sim | --sim-only] [--no-fp-contract] [NAME...]");
@@ -387,6 +391,7 @@ fn main() -> ExitCode {
         "layouts" => (answer, ill_posed::class),
         "dynamic" => (dynamic::answer, dynamic::ill_posed),
         "sched" => (sched::answer, |_, _| None),
+        "tma" => (tma::answer, tma::ill_posed),
         "atoms" => (atoms::answer, atoms::ill_posed),
         _ => {
             eprintln!("{usage}");

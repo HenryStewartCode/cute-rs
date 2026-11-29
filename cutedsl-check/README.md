@@ -2,10 +2,12 @@
 
 Asks NVIDIA's CuTe DSL and cute-rs the same questions and compares the answers. So far it
 covers the layout algebra (with static, negative, scaled-basis and runtime strides and extents),
-atoms and partitioning (which thread holds which element), the tcgen05 instruction shapes, the
-special instructions in the PTX of the example kernels and of small kernels for each pipeline
-class, the static persistent tile scheduler (on an H100 in clusters of up to four CTAs), and
-what the example kernels that run on an sm_89 or an sm_90 GPU compute.
+atoms and partitioning (which thread holds which element), the tcgen05 instruction shapes, TMA
+atoms and the tensor maps CuTe DSL encodes for them, shared-memory descriptor fragments and
+TMEM copies, the special instructions in the PTX of the example kernels and of small kernels
+for each pipeline class (some of them moving data), the static persistent, cluster launch
+control and grouped GEMM tile schedulers, and what the example kernels that run on an sm_89 or
+an sm_90 GPU compute.
 
 ## How it works
 
@@ -194,8 +196,8 @@ Two faults of form were found in cute-rs and fixed: a tiled MMA's thread mode wa
 (`((4,8,4),2)` for `(4,8,4,2)`), and `partition_fragment_a` of a tcgen05 MMA with A in tensor
 memory gave a register fragment instead of the tensor-memory one.
 
-Not recorded, because CuTe DSL needs real tensors or descriptors to build them: descriptor
-fragments in shared memory, the TMA atoms and `make_tmem_copy`.
+The TMA atoms, the descriptor fragments in shared memory and `make_tmem_copy`, which CuTe DSL
+builds only from real tensors, are compared by `gen_tma.py` (below).
 
 ### tcgen05 instruction shapes
 
@@ -222,6 +224,75 @@ Int8 MMAs whose N C++ CuTe refuses. Compared with the static assertions of C++ C
 C++ CuTe disagree on some forms (A in tensor memory with M = 128, Int8 N, the M of a CTA pair's
 MXF8F6F4 MMA, sparse N); cute-rs follows one of them there. Fixed: with A in shared memory,
 `MmaMXF8F6F4Op` takes N in steps of 8 (16 for a pair) with an 8-bit MN-major B, as both do.
+
+### TMA atoms, descriptor fragments and TMEM copies
+
+`reference/gen_tma.py` makes TMA atoms with `cpasync.make_tiled_tma_atom` for PyTorch tensors on
+the GPU (through `from_dlpack`), traced for sm_90a and compiled, not launched, with a kernel
+that issues them: 137 atoms of Float16, BFloat16, Float32, Int8 and Float8E4M3FN tensors, row-
+and column-major, ragged (200x136), padded and batched (3-D), with shared-memory layouts from
+the eight SM90 layout atoms (`make_smem_layout_atom`, so no swizzle and the 32-, 64- and 128-byte
+swizzles) tiled with `tile_to_shape`, plain ones and a 3-D tile, loads, stores and multicast
+loads to 2 and 4 CTAs. For each it records the atom's MLIR type (the box's bits, `tma_gbasis`,
+`tma_format`), the thread-value layouts, the TMA tensor, what `tma_partition` gives the first
+and the last CTA of the multicast group, and the tensor map. CuTe DSL encodes a static tensor's
+tensor map itself, in the host code, so its 128 bytes are constants of the compiled host
+function; `gen_tma.py` reads them from the IR and decodes the rank, global extents, byte
+strides, box and swizzle (its docstring has the bit layout, found by changing one parameter at a
+time; the driver cannot encode a tensor map on an sm_89 GPU, so there is nothing to check the
+decoding against but the parameters). `cutedsl-check tma FILE` makes the same atoms in cute-rs
+while it builds a kernel, and compares the descriptor cute-rs encodes at a launch.
+
+`gen_tma.py --frag` records, from kernels traced for sm_90a and sm_100a, the partitions and
+descriptor fragments (`make_fragment_A/B`) of warpgroup MMAs with A and B in shared memory (four
+element types, three pairs of major modes, N = 64 and 256, one and two MMA warpgroups, every
+layout atom), the tcgen05 `make_smem_layout_a/b`, descriptor fragments and accumulators
+(`make_fragment_C`) of `make_trivial_tiled_mma` (Float16, BFloat16, TFloat32; three pairs of
+majors; 128x64, 128x256 and 64x128 tiles), and `make_tmem_copy` of `Ld32x32bOp` atoms over the
+tutorial GEMM's epilogue subtiles: its thread-value layout, tiler and two threads' `partition_S`
+of the accumulator and `partition_D` of a coordinate tensor.
+
+```bash
+python cutedsl-check/reference/gen_tma.py tma.tsv --words tma-words.txt
+python cutedsl-check/reference/gen_tma.py --frag frag.tsv
+cargo run --release -p cute-rs-cutedsl-check -- tma tma.tsv
+cargo run --release -p cute-rs-cutedsl-check -- tma frag.tsv
+```
+
+With CuTe DSL 4.8.1 on the RTX 2000 Ada:
+
+| | TMA atoms | Fragments and TMEM copies |
+| --- | ---: | ---: |
+| same | 984 | 698 |
+| both refuse | 0 | 36 |
+| same map | 0 | 9 |
+| ill-posed | 128 | 0 |
+| differ | 0 | 0 |
+
+* **ill-posed (128, 16 atoms):** Int8 and Float8 tensors of 136 and 200 columns, whose row
+  stride is not a multiple of 16 bytes, which `cuTensorMapEncodeTiled` requires. CuTe DSL
+  encodes the stride in units of 16 bytes and drops the remainder (136 bytes becomes 128), so
+  its tensor map reads other rows than the tensor's; cute-rs refuses the atom
+  (`TmaStrideNot16` in `src/ill_posed.rs`).
+* **same map (9):** the tcgen05 accumulator of an M = 64 tile, whose two extent-1 modes have
+  stride 1 in cute-rs and 0 in CuTe DSL.
+* **both refuse (36):** `Ld32x32bOp` copies of M = 64 accumulators, and repetitions wider than
+  the subtile.
+
+Found and fixed: `tile_to_mma_shape` (and so the tcgen05 `make_smem_layout_a/b/c`) left the
+stage mode as `(1,2):(0,S)` where CuTe DSL, like C++ CuTe's `tile_to_shape`, coalesces it to
+`2:S` (`tests/blackwell_layouts.rs`, `tile_to_mma_shape_stages_are_one_mode`); all 27 tcgen05
+shared-memory layouts and their descriptor fragments differed in that nesting.
+
+What is printed differently and normalised by `cutedsl-check tma`, not counted: CuTe DSL's
+composed layouts swizzle byte addresses and cute-rs's element offsets, so cute-rs's shared-memory
+layouts are printed with the swizzle restated on bytes (`Swizzle::to_bytes`); cute-rs keeps the
+zero origin of a TMA tensor as one `0`, printed as `(0,0)`. The tensor map's data-type field is
+not compared: it holds the driver API's code for Float16, Float32 and Uint8, but 10 for
+BFloat16, where the API's is 9 (the type is compared by name in `tma.type`). Bit 21 of the
+second word is set only for tensors of more than 64 KiB, possibly an L2 promotion that CuTe DSL
+chooses by size (cute-rs always asks for 128-byte promotion, as C++ CuTe does); it is not
+decoded. The tensor-map fill, interleave and element strides are not decoded either.
 
 ## Special instructions in the example kernels
 
@@ -279,11 +350,25 @@ barriers and `tcgen05.wait::ld` after TMEM loads, and `elect_one` is not `elect.
 (docs/blackwell.md, docs/limitations.md); the CuTe DSL 4.8.1 PTX of these examples has
 neither fence, and `tcgen05.wait::ld` only in ts_gemm_simple.
 
+The `cute_ext` examples compile through `cute.experimental.compile` and
+`cute.experimental.jit`, which ignore `CUTE_DSL_KEEP_PTX` and `CUTE_DSL_DUMP_DIR` and build for
+the GPU present; given the options `--gpu-arch ARCH --keep-ptx` they build for ARCH and keep the
+PTX in the compiled function's `artifacts.PTX`. The mixed-input GEMM launches a conversion
+kernel before it compiles the GEMM, which built for sm_100a fails first on another GPU. Runs
+with `compile` set in `gen_ptx.py` handle both: the compile calls on the kernel named get the
+two options and their PTX is written out, and for the mixed-input GEMM `CUTE_DSL_ARCH` is left
+unset, so that the conversion is built for the GPU present and runs. Six more kernels, read by
+hand:
+
+| Kernel | Arch | Class | Why |
+| --- | --- | --- | --- |
+| cute_ext_memcpy | sm_80 | agree | no special instructions on either side |
+| cute_ext_sgemm | sm_80 | layout | the same instructions per K tile; the port is built for a static K and unrolls it, the DSL loops over a runtime K; the DSL's `cp.async` carries its source size (4, the copy size) |
+| cute_ext_dense_gemm_persistent.1sm, .2sm | sm_100a | by design | 2-d TMA for 3-d (no batch mode), the producers' tails drain their pipelines (both in the example's header); the DSL prefetches the three tensor maps (`prefetch.tensormap`), the port does not; the `cute_ext` pipelines' waits and arrives are `.relaxed` where cute-rs's are the default acquire and release; the DSL initialises the barriers from several lanes |
+| blackwell_mixed_input_gemm.m_scale, .k_scale | sm_100a | by design | 2-d TMA for 3-d, no `setmaxnreg` (the warps keep their budget), other named-barrier ids (all in the example's header); the DSL initialises its 64 or 94 barriers unrolled where cute-rs loops |
+
 Not compared: `all_reduce_two_shot_multimem` (the DSL example needs `cuda.core` and several
-GPUs), `blackwell_mixed_input_gemm` (the DSL example launches a conversion kernel built for the
-target before compiling the GEMM), and `cute_ext_memcpy`, `cute_ext_sgemm` and
-`cute_ext_dense_gemm_persistent` (`cute_ext.compile` builds for the GPU present and keeps no
-PTX); `gen_ptx.py`'s `NOT_COMPARED` lists the examples with no DSL kernel to compare.
+GPUs); `gen_ptx.py`'s `NOT_COMPARED` lists the examples with no DSL kernel to compare.
 
 ## Pipelines and the tile scheduler
 
@@ -305,6 +390,22 @@ same instructions, LLVM placing the producer's loop and tail in other blocks). A
 `elect.sync` and the tcgen05 fences, which cute-rs emits by design (above), each operation is
 the same instructions on both sides.
 
+Three more kernels move data or schedule tiles: `pipe.cp_async.data` (sm_90: a producer warp
+copies each tile with 16-byte `cp.async` and commits it with `cp.async.mbarrier.arrive.noinc`, a
+consumer warp reads the stage and writes `2 x + i`), `pipe.tma_async.data` (sm_90a: TMA loads of
+64x64 Float16 tiles through a `PipelineTmaAsync`, a consumer warp summing columns) and
+`sched.clc` (sm_100a: the CLC scheduler's loop, a worker warp walking tiles and a scheduler
+warp issuing `clusterlaunchcontrol.try_cancel` through a one-stage `PipelineClcFetchAsync`). The
+two data pipelines are `form` (the DSL's `cp.async` carries its source size, its TMA load an L2
+cache hint). `sched.clc` differs only where the DSL's `PipelineClcFetchAsync` arrives on its
+barriers through the cluster window (`mapa`, `.shared::cluster`) where cute-rs, for a one-CTA
+cluster, arrives on the CTA's own; and NVVM drops the scheduler warp's `get_first_ctaid` queries,
+whose coordinates that warp does not use, where cute-rs keeps them. CuTe DSL builds
+`PipelineCpAsync` for sm_90 and later only, so the cp.async kernel's output could not be compared
+on the RTX 2000 Ada; on an sm_90 GPU `gen_pipes.py` saves it under `OUT_DIR/cases/` and
+`cutedsl-check outputs OUT_DIR/cases` compares it. The TMA-UMMA and UMMA pipelines with data are
+the tutorial GEMMs `blackwell_fp16_gemm.0` and `ts_gemm_simple` of the table above.
+
 `reference/gen_sched.py` records, for `StaticPersistentTileScheduler`, the grid
 `get_grid_shape` gives and the params' cluster layout for 1,008 host configurations (problem,
 cluster shape, swizzle, raster order, active clusters), and the tiles each CTA is given, from a
@@ -322,8 +423,44 @@ python cutedsl-check/reference/gen_sched.py sched.tsv
 cargo run --release -p cute-rs-cutedsl-check -- sched sched.tsv
 ```
 
-`--only host|device|clusters` records one kind of line and `--cluster 2x1` the clustered lines
-of one shape, so that a shared GPU is held in short runs; the files can be concatenated.
+`--only host|device|clusters|clc|grouped` records one kind of line and `--cluster 2x1` the
+clustered lines of one shape, so that a shared GPU is held in short runs; the files can be
+concatenated.
+
+`--only clc` and `--only grouped` record the cluster launch control scheduler and the grouped
+GEMM's, each from `cutlass.utils` and, with `--examples`, from the examples' `helpers` package
+that cute-rs ports. For CLC: the params' cluster layout and `get_grid_shape` for 480
+configurations (ten problems, six cluster shapes, swizzles 1 to 4, both raster orders), and the
+tile `initial_work_tile_info` gives each CTA of the grid, from a kernel run on the GPU, for 288.
+A CLC query's answer is the first CTA of a cancelled cluster, which the scheduler maps with the
+same function, so these tiles are every tile a schedule can hand out; which cluster is
+cancelled is the hardware's choice, and the query needs sm_100 (its PTX is compared above). For
+the grouped scheduler: 216 runs of a one-warp kernel walking its tiles (`tile_idx`, the group,
+the tile's M and N in it, the group's shape and K tiles), over four sets of groups (one group;
+three; four with a K = 0 and a 1x1x1 group; 40 groups of ragged shapes, more than a warp has
+lanes), three cluster shapes, two CTA tiles, 1, 3 and 8 active clusters, with and without
+`use_cached_problem_shapes`. Both schedulers take a CTA's place in its cluster from its block
+index, so the kernels run without clusters on the RTX 2000 Ada.
+
+```bash
+python cutedsl-check/reference/gen_sched.py --only clc --examples cutlass/examples/python/CuTeDSL sched-clc.tsv
+python cutedsl-check/reference/gen_sched.py --only grouped --examples cutlass/examples/python/CuTeDSL sched-grouped.tsv
+cargo run --release -p cute-rs-cutedsl-check -- sched sched-clc.tsv
+```
+
+| | `clc_grid` | `clc_tiles` | `grouped` |
+| --- | ---: | ---: | ---: |
+| same | 468 | 348 | 216 |
+| differ | 492 | 228 | 0 |
+
+Every line that differs is swizzled (swizzle 2, 3 or 4 that does not divide the clusters along
+the swizzled mode), and the same for both copies of the scheduler: CuTe DSL launches the
+clusters of the unpadded problem (`get_grid_shape`'s z), which its padded cluster layout then
+maps partly onto padding clusters, so 220 of the 228 schedules leave real tiles unvisited
+(problem (3,2,1), swizzle 2 along N: tile (2,1,0) is never handed out, (3,0,0), past M, is).
+cute-rs launches the padded layout's clusters (documented on
+`ClcDynamicPersistentTileSchedulerParams::get_grid_shape`); its list of tiles starts with
+CuTe DSL's in every line.
 
 ## Kernel outputs
 
@@ -456,7 +593,10 @@ GPUs) and the Blackwell examples (no sm_100 GPU).
 
 Basis strides are drawn only for the first layout of a call, with integer scales; runtime
 values only for 21 operations, and the comparison of traced answers is of their text. The
-pipeline kernels move no data, and the other schedulers (CLC, grouped) are not compared.
-Beyond these, the atoms, the special instructions of the example kernels and the outputs of
-those that run on sm_89 and sm_90, nothing is compared: not what the Blackwell kernels compute,
-and not the rest of the code generated.
+tensor maps are compared only as far as their bytes were decoded (rank, extents, strides, box,
+swizzle), of static tensors, and only for tiled TMA atoms (no im2col, gather or reduction
+stores); the output of the pipeline that moves data with `cp.async` needs an sm_90 GPU, and the
+CLC scheduler is compared on the host, by the tiles it starts each CTA on and by its PTX, not
+in a run. Beyond these, the atoms, the special instructions of the example kernels and the
+outputs of those that run on sm_89 and sm_90, nothing is compared: not what the Blackwell
+kernels compute, and not the rest of the code generated.

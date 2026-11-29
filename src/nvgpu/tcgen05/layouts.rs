@@ -201,7 +201,9 @@ pub fn make_sparse_smem_layout_atom_dtype(
 /// `order` (0-based, a permutation of the modes of that shape, as
 /// [`tile_to_shape_ordered`] takes; `None` is column-major) and divided
 /// back into MMA tiles: the result is `((MMA_MN, MMA_K), REST_MN, REST_K,
-/// ...)`. A composed atom keeps its swizzle.
+/// ...)`. A composed atom keeps its swizzle. Each further mode is coalesced,
+/// as C++ CuTe's `tile_to_shape` coalesces its result to the target's profile:
+/// two stages of an atom of two modes are `2:S`, not `(1,2):(0,S)`.
 ///
 /// The shape must be static and of rank 3 or more with a rank-2 first mode.
 #[track_caller]
@@ -225,5 +227,8 @@ pub fn tile_to_mma_shape<X: Tileable>(atom: &X, mma_tile_shape: impl Into<Shape>
     let order = order.unwrap_or(&default);
     let tiled = tile_to_shape_ordered(atom, Shape::from(&mn_shape), order);
     let mma = first.product_each();
-    tiled_divide(&tiled, Tiler::from(&mma))
+    let divided = tiled_divide(&tiled, Tiler::from(&mma));
+    let l = divided.layout_ref();
+    let modes = (0..l.rank()).map(|i| if i >= 3 { l.mode(i).coalesce() } else { l.mode(i) });
+    divided.with_layout(Layout::from_modes(modes))
 }

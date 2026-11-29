@@ -190,7 +190,7 @@ fn wgmma_src(s: &str) -> warpgroup::OperandSource {
 }
 
 /// `x1` to `x128`.
-fn repetition(s: &str) -> tcgen05::Repetition {
+pub(crate) fn repetition(s: &str) -> tcgen05::Repetition {
     use tcgen05::Repetition::*;
     match s {
         "x1" => X1,
@@ -245,7 +245,7 @@ fn tilers(s: &str) -> Tiler {
 // ----------------------------------------------------------------- printing
 
 /// A coordinate tensor as CuTe DSL prints one with an integer iterator.
-fn tensor_text(t: &Tensor<Ident>) -> String {
+pub(crate) fn tensor_text(t: &Tensor<Ident>) -> String {
     format!("tensor<{}o{}>", t.origin(), t.layout())
 }
 
@@ -257,7 +257,7 @@ pub fn split_tensor(s: &str) -> Option<(&str, &str)> {
 }
 
 /// A tiler as CuTe DSL prints a tiled copy's: `(8:1,32:1)`.
-fn tiler_text(t: &Tiler) -> String {
+pub(crate) fn tiler_text(t: &Tiler) -> String {
     match t {
         Tree::Leaf(Some(l)) => l.to_string(),
         Tree::Leaf(None) => "_".to_string(),
@@ -268,7 +268,7 @@ fn tiler_text(t: &Tiler) -> String {
 // ------------------------------------------------------------------- MMAs
 
 /// The cute-rs operation of a CuTe DSL MMA operation.
-fn mma_op(s: &str) -> MmaOp {
+pub(crate) fn mma_op(s: &str) -> MmaOp {
     let (name, a) = spec(s);
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     match name {
