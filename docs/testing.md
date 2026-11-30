@@ -756,13 +756,35 @@ loads with pass-through values, warp operations under a partial mask, clusters, 
 instructions return the Ada's values bit for bit. The tensor cores are not the same on the two
 GPUs. The H100's `mma.sync` with a Float16 accumulator gives the simulator's results where the
 Ada's differed, and where a sum of TF32 products overflows part-way the H100 returns the exact
-sum (0 for max * 2 + max * -2) and the Ada an infinity; the simulator follows the Ada.
+sum (0 for max * 2 + max * -2) and the Ada an infinity.
 
 With `CUTE_RS_RANDOM_ARCH=sm_90` the generator adds what sm_90 has: BFloat16 `add`, `sub` and
 `ex2`, `s8` to BFloat16, `stmatrix`, `mbarrier` initialisation, arrivals, `expect_tx` and
 waits, BFloat16 atomics, and `elect`, `activemask` and named barriers. Two seeds of 3,000
 kernels each leave nothing unexplained, and of the added instructions only `ex2.approx`
 differs. No fault was found in the simulator on the H100.
+
+**The tensor cores, modelled.** The operands and results that those runs saved were then
+fitted, and one rule with two sets of parameters reproduces them. In one step the hardware
+adds the accumulator and a block of exact products: every term is lined up to the largest
+exponent in the block (for a product, the sum of its factors' exponents) and cut toward zero
+a fixed number of bits below it; the cut terms are summed exactly and the sum rounded once,
+toward zero for a Float32 accumulator (past the range it becomes an infinity) and to nearest
+even for a Float16 one. NaN results are canonical. The Ada takes blocks of 8 products of
+Float16 or BFloat16, 4 of TF32 and 16 of FP8, cut 24 bits down (13 for FP8); the H100 takes
+one block of 16, or 8 of TF32, cut 25 bits down. Float64 `mma.sync` is a chain of fused
+multiply-adds on both.
+
+`SimOptions::mma_model` (or `CUTE_RS_SIM_MMA`) chooses the model: `Ada` (the default, since
+the tests that name a device name that one), `Hopper`, or `Sequential`, what the simulator
+did before. With the matching model the Ada's 2,054 differing `mma.sync` values of seed 4
+become 0 (all 175,680 values of the run are reproduced), and the H100's 2,179 become 35, all
+of them FP8, for which none of the rules tried is exact. Either model on the other GPU's run
+leaves several hundred. As a check on data the fit never saw, the H100's saved run of
+`runtime_gemm`, tens of thousands of outputs from long chains of `mma.sync`, is reproduced
+bit for bit by the Hopper model, where the sequential one left 13,349 and 29,458 values
+different. `wgmma` and `tcgen05` are not modelled this way: the saved runs hold no inexact
+operands of theirs to fit.
 
 Three more patterns of the tools turned up there. For an sm_90 target, ptxas uses the result
 of a `cvt.rzi.s16` or `.s8` without its sign extension in a following `setp` or `mul.wide`

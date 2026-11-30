@@ -1,16 +1,30 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Kernels the random runs found the simulator wrong on, reduced to one instruction, with
-//! what an RTX 2000 Ada (SM89) gave for them written down.
+//! what an RTX 2000 Ada (SM89), or an H100 (SM90) where it says so, gave for them written down.
 
 use cute::ir::*;
 use cute::prelude::*;
+
+use cute::sim::{MmaModel, SimOptions};
 
 use super::prog::{Prog, Slot, Tol};
 
 /// The D fragments of every lane after one `mma.sync` of `kind` on fragments given per lane
 /// and value, in the simulator.
 pub fn mma_d(
+    kind: MmaKind,
+    a: &dyn Fn(usize, usize) -> u128,
+    b: &dyn Fn(usize, usize) -> u128,
+    c: &dyn Fn(usize, usize) -> u128,
+    e: Option<u32>,
+) -> Vec<Vec<u128>> {
+    mma_d_as(MmaModel::Ada, kind, a, b, c, e)
+}
+
+/// [`mma_d`] with the tensor cores of `model`.
+pub fn mma_d_as(
+    model: MmaModel,
     kind: MmaKind,
     a: &dyn Fn(usize, usize) -> u128,
     b: &dyn Fn(usize, usize) -> u128,
@@ -45,7 +59,8 @@ pub fn mma_d(
     let cfg = p.cfg();
     let (ir, mut f) = p.finish();
     let arg = f.outs[0].arg;
-    Kernel::from_ir(ir).unwrap().simulate(cfg, &mut f.args).unwrap();
+    let opts = SimOptions { mma_model: model, ..SimOptions::default() };
+    Kernel::from_ir(ir).unwrap().simulate_with(cfg, &mut f.args, &opts).unwrap();
     let KernelArg::Bytes { data, .. } = &f.args[arg] else { unreachable!() };
     let words: Vec<u128> = data
         .chunks(tc.bytes())
@@ -134,6 +149,131 @@ pub fn check_mma() {
     );
     for (lane, d) in d.iter().enumerate() {
         assert_eq!(d, &[0x4100_0000; 4], "sparse m16n8k16 lane {lane}");
+    }
+}
+
+/// One element of D, `c + sum(a[k] * b[k])`, from a row of A, a column of B and an element
+/// of C (the bits of each), put at D[0][0] of a dense `mma.sync` of `kind` whose other
+/// elements are zero.
+pub fn mma_element(model: MmaModel, kind: MmaKind, a: &[u128], b: &[u128], c: u128) -> u128 {
+    let k = kind.shape_mnk().2;
+    assert_eq!((a.len(), b.len()), (k, k), "{kind:?}");
+    let nc = kind.fragment_sizes().2;
+    let coords = fragment_coords(kind);
+    let d = mma_d_as(
+        model,
+        kind,
+        &|lane, i| match coords.a[lane][i] {
+            (0, j) => a[j],
+            _ => 0,
+        },
+        &|lane, i| match coords.b[lane][i] {
+            (j, 0) => b[j],
+            _ => 0,
+        },
+        &|lane, i| if coords.c[lane][i] == (0, 0) { c } else { 0 },
+        None,
+    );
+    let (lane, i) =
+        (0..32).flat_map(|l| (0..nc).map(move |i| (l, i))).find(|&(l, i)| coords.c[l][i] == (0, 0)).unwrap();
+    d[lane][i]
+}
+
+/// Where value `i` of lane `lane` of the A, B and C fragments of a dense `mma.sync` sits, as
+/// (row, column) (PTX ISA, "Matrix Fragments for mma.m16n8k*"), for the kinds the vectors
+/// below use.
+struct Coords {
+    a: Vec<Vec<(usize, usize)>>,
+    b: Vec<Vec<(usize, usize)>>,
+    c: Vec<Vec<(usize, usize)>>,
+}
+
+fn fragment_coords(kind: MmaKind) -> Coords {
+    use MmaKind::*;
+    let (na, nb, nc) = kind.fragment_sizes();
+    let a = |lane: usize, i: usize| {
+        let (g, t) = (lane >> 2, lane % 4);
+        match kind {
+            M16N8K16F32F16 | M16N8K16F16F16 | M16N8K16F32BF16 => {
+                (g + 8 * ((i >> 1) & 1), 2 * t + (i & 1) + 8 * (i >> 2))
+            }
+            M16N8K8F32F16 | M16N8K8F32BF16 => (g + 8 * (i >> 1), 2 * t + (i & 1)),
+            M16N8K8Tf32 => (g + 8 * (i & 1), t + 4 * (i >> 1)),
+            M16N8K16F32E4M3 => (g + 8 * (i >> 2), 4 * t + (i & 3)),
+            M8N8K4F64 => (g, t),
+            _ => unimplemented!("{kind:?}"),
+        }
+    };
+    let b = |lane: usize, i: usize| {
+        let (g, t) = (lane >> 2, lane % 4);
+        match kind {
+            M16N8K16F32F16 | M16N8K16F16F16 | M16N8K16F32BF16 => (2 * t + (i & 1) + 8 * (i >> 1), g),
+            M16N8K8F32F16 | M16N8K8F32BF16 => (2 * t + (i & 1), g),
+            M16N8K8Tf32 => (t + 4 * i, g),
+            M16N8K16F32E4M3 => (4 * t + i, g),
+            M8N8K4F64 => (t, g),
+            _ => unimplemented!("{kind:?}"),
+        }
+    };
+    let c = |lane: usize, i: usize| {
+        let (g, t) = (lane >> 2, lane % 4);
+        if kind == M8N8K4F64 { (g, 2 * t + i) } else { (g + 8 * (i >> 1), 2 * t + (i & 1)) }
+    };
+    let table = |n: usize, f: &dyn Fn(usize, usize) -> (usize, usize)| -> Vec<Vec<(usize, usize)>> {
+        (0..32).map(|lane| (0..n).map(|i| f(lane, i)).collect()).collect()
+    };
+    Coords { a: table(na, &a), b: table(nb, &b), c: table(nc, &c) }
+}
+
+/// An element of D each GPU gave, with A's row, B's column and C's element it came from, out
+/// of the random kernels named (`kernel warp D[row][col]`). Each is one the other models get
+/// wrong.
+type Vector = (MmaKind, &'static [u128], &'static [u128], u128, u128);
+
+/// RTX 2000 Ada (SM89) results.
+#[rustfmt::skip]
+const ADA: [(&str, Vector); 7] = [
+    // Products cut 24 bits below the largest exponent and the sum cut toward zero (the
+    // sequential sum gives 0x49e47b80).
+    ("rk_4_2667 0 D[9][6]", (MmaKind::M16N8K8F32F16, &[0xcdc8, 0xfbff, 0x4100, 0xd7a6, 0x21ce, 0x5bf8, 0xd808, 0x9e14], &[0x8f89, 0xd59e, 0x5c00, 0x7800, 0xd808, 0x2d40, 0x51ee, 0xa28], 0x212b835c, 0x49e47b81)),
+    ("rk_4_264 3 D[2][0]", (MmaKind::M16N8K8F32BF16, &[0x3f00, 0xc2dd, 0xc301, 0x4300, 0x1, 0x80, 0x8000, 0x807f], &[0x4f00, 0xc2f5, 0x807f, 0x7e6, 0x80, 0xc301, 0x4380, 0xc020], 0x421f8000, 0x4e800069)),
+    // TF32 in two blocks of four.
+    ("rk_4_2673 0 D[8][2]", (MmaKind::M16N8K8Tf32, &[0x43800000, 0x47600000, 0x5528aebd, 0xc0200000, 0x3f800000, 0x41ec0000, 0xc2ade000, 0xcf000001], &[0x43e80000, 0x40200000, 0x0, 0xcf000000, 0x42e8a000, 0xc7000100, 0xc2010000, 0xc26b4000], 0x4effffff, 0x51f93fa9)),
+    // Float16 accumulation rounds to Float16 after each block of eight: the first block
+    // overflows to +inf, which the second does not bring back.
+    ("rk_4_2685 5 D[15][3]", (MmaKind::M16N8K16F16F16, &[0x34a0, 0x4100, 0x1, 0xbc00, 0x5800, 0x51d0, 0x927a, 0x7800, 0x5800, 0x7800, 0xcefc, 0x7800, 0xd232, 0x515e, 0x50fc, 0x8000], &[0x7838, 0x83f, 0x526e, 0xd808, 0xd6a1, 0xd535, 0x40e0, 0x50b2, 0x5800, 0xd808, 0x2e66, 0xd21c, 0x5800, 0xd7ce, 0x91ec, 0x5bf8], 0x5648, 0x7c00)),
+    // FP8 keeps 13 bits of fraction.
+    ("rk_4_2821 0 D[10][0]", (MmaKind::M16N8K16F32E4M3, &[0xca, 0x10, 0x0, 0x6d, 0x0, 0x12, 0xb8, 0x1d, 0x42, 0x7, 0xbc, 0x1, 0x9b, 0x47, 0x1, 0x7e], &[0x8, 0x1, 0x7, 0xa9, 0x8, 0x1, 0x38, 0x9f, 0x80, 0x7, 0x10, 0xd9, 0xb8, 0x25, 0xa3, 0xb8], 0xc2f36000, 0xc415d000)),
+    // Float64: a NaN of C goes before one of A.
+    ("rk_4 Float64 NaN", (MmaKind::M8N8K4F64, &[0xc05d640000000000, 0x7ff4000000000001, 0x4c1b5d0a3a2be66a, 0x36a0000000000000], &[0xc060200000000000, 0x4048480000000000, 0xc055940000000000, 0x10000000000000], 0xfff8000000000000, 0xfff8000000000000)),
+    // Float64: infinity times zero gives 0xfff8000000000000.
+    ("rk_4 Float64 invalid", (MmaKind::M8N8K4F64, &[0x405aec0000000000, 0x40effe0000000000, 0x7ff0000000000000, 0x47f0000000000000], &[0x40effffccccccccd, 0xdf4a29cad045d33, 0x8000000000000000, 0x43e0000000000000], 0x3916c883f33b78dc, 0xfff8000000000000)),
+];
+
+/// H100 (SM90) results, of kernels built for sm_89.
+#[rustfmt::skip]
+const HOPPER: [(&str, Vector); 3] = [
+    // One block of 16, cut 25 bits below the largest.
+    ("rk_4_57 0 D[4][0]", (MmaKind::M16N8K16F32F16, &[0x4100, 0x4d4e, 0x0, 0x5800, 0x5b6e, 0xcab8, 0x3e00, 0x3800, 0x3555, 0x3555, 0x46f0, 0xb02a, 0x2953, 0x83ff, 0xbf9, 0x3c00], &[0x4100, 0x5bf8, 0x5bf8, 0x8000, 0x5046, 0xbc00, 0x2e66, 0x50b0, 0x3c00, 0x3e00, 0xd808, 0x3555, 0x1, 0xd808, 0x4d10, 0x5021], 0xbf800000, 0x4646ad5f)),
+    // TF32 in one block of eight: products past Float32's range sum to -inf, where blocks of
+    // four (the Ada) give +inf and then NaN.
+    ("rk_4_93 0 D[1][6]", (MmaKind::M16N8K8Tf32, &[0x7f7fffff, 0x4245c000, 0x42374000, 0x3a83126f, 0xc0200000, 0x6b4f0845, 0x437f8000, 0xb9448004], &[0x42cf0000, 0xc0200000, 0x3dcccccd, 0x800000, 0xc3010000, 0x42f10000, 0x43e00000, 0x7f800000], 0x40920000, 0xff800000)),
+    ("rk_4_416 0 D[0][7]", (MmaKind::M16N8K16F32BF16, &[0x42d6, 0x80, 0x3f80, 0x43e0, 0xc297, 0x7f7f, 0x3fc0, 0x43e0, 0xc27f, 0x4780, 0x4380, 0x3fc0, 0xff80, 0x636d, 0x7f7f, 0x4f00], &[0x4123, 0x7f7f, 0x2455, 0x3fc0, 0x3fc0, 0x3fe6, 0xc2db, 0x3f80, 0x477f, 0xcb80, 0x6fb9, 0x4b86, 0x4380, 0x2fdf, 0xc28a, 0xc297], 0xc672851a, 0xff800000)),
+];
+
+/// The tensor-core models give what each GPU gave, and the other models do not.
+pub fn check_mma_models() {
+    for (gpu, model, vectors) in [("Ada", MmaModel::Ada, &ADA[..]), ("H100", MmaModel::Hopper, &HOPPER[..])] {
+        for (name, (kind, a, b, c, want)) in vectors {
+            let got = mma_element(model, *kind, a, b, *c);
+            assert_eq!(got, *want, "{gpu} {name} {kind:?}: {got:#x}");
+            // Float64 is the same on both GPUs; the sequential model has the host's NaNs.
+            if *kind != MmaKind::M8N8K4F64 {
+                let other = if model == MmaModel::Ada { MmaModel::Hopper } else { MmaModel::Ada };
+                assert_ne!(mma_element(other, *kind, a, b, *c), *want, "{gpu} {name}: the other GPU's model");
+                assert_ne!(mma_element(MmaModel::Sequential, *kind, a, b, *c), *want, "{gpu} {name}: sequential");
+            }
+        }
     }
 }
 

@@ -160,6 +160,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- The simulator's `mma.sync` follows the hardware's block sums: `SimOptions::mma_model`
+  (`CUTE_RS_SIM_MMA`) is `Ada` by default, which reproduces every value an RTX 2000 Ada gave in
+  the random-kernel runs, or `Hopper`, which reproduces an H100's except for FP8, or `Sequential`,
+  the model it had. Float64 `mma.sync` is a chain of FMAs with the hardware's NaN precedence.
 - The Hopper ports follow the originals in three more ways, and on an H100 now run level with
   CuTe DSL's builds of them (`docs/testing.md`): `hopper_gemm` and `hopper_persistent_gemm`
   release a peer CTA's stage with a CTA-scope arrive (12 to 15% faster; `peer_release_cluster_scope`

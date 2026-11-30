@@ -502,6 +502,65 @@ pub struct SimOptions {
     /// such a kernel's result is undefined. Off, the simulator models a
     /// collector that always holds the filled tile.
     pub collector_source_check: bool,
+    /// Whose tensor-core arithmetic `mma.sync` follows: [`MmaModel::Ada`] by default, or
+    /// what the environment variable `CUTE_RS_SIM_MMA` names (`ada`, `hopper` or
+    /// `sequential`), so that a whole test suite, the cross-check's replay of a saved run and
+    /// its triage can be simulated as one GPU computes.
+    pub mma_model: MmaModel,
+}
+
+/// How `mma.sync` sums its products ([`SimOptions::mma_model`]). The tensor cores do not
+/// round each product or partial sum. In one step they add the accumulator and a block of
+/// products (exact): each term is aligned to the largest exponent among them (a product's is
+/// the sum of its factors' exponents) and cut toward zero a fixed number of bits below it, the
+/// cut terms are added exactly, and the sum is rounded once (to Float32 toward zero, with an
+/// infinity past its range, or to Float16 to nearest even), giving the next step's
+/// accumulator. A NaN result is the canonical NaN. Float64 (`m8n8k4`) is a chain of fused
+/// multiply-adds in the order of K on both GPUs: a NaN operand gives itself, quieted (B's
+/// before the accumulator's before A's), and an invalid operation `0xfff8000000000000`.
+///
+/// The models were fitted to every `mma.sync` result of the random kernels run on each GPU
+/// (`tests/random_kernels`), and the kernel's target does not choose them: an sm_89 kernel
+/// running on an H100 gives the H100's results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MmaModel {
+    /// An RTX 2000 Ada (sm_89), which every saved result reproduces: blocks of 8 products
+    /// for Float16 and BFloat16 and of 4 for TF32, cut 24 bits below the largest; blocks of
+    /// 16 for FP8, cut 13 bits below the largest, whose Float32 sums keep 13 bits of
+    /// fraction. The default: the simulator's reference GPU, which its other recorded device
+    /// values come from.
+    #[default]
+    Ada,
+    /// An H100 (sm_90): one block for the whole instruction (16 products for Float16 and
+    /// BFloat16, 8 for TF32), cut 25 bits below the largest. Its FP8 results follow no rule
+    /// found: they are given the Float16 rule, which leaves about one in a thousand a few
+    /// units in the last place away (or an infinity or NaN for a finite value).
+    Hopper,
+    /// No GPU's: each product, exact, is added to the Float32 sum in the order of K with
+    /// one rounding to nearest even (the Float16 result is rounded from it at the end), and
+    /// a Float64 product and sum are rounded apart, with the host's NaNs. A NaN result of the
+    /// other kinds is the canonical NaN.
+    Sequential,
+}
+
+impl MmaModel {
+    /// The model `CUTE_RS_SIM_MMA` names, or the default without it.
+    ///
+    /// # Panics
+    ///
+    /// If the variable holds anything other than `ada`, `hopper` or `sequential` (or `sm_89`
+    /// and `sm_90`).
+    pub fn from_env() -> MmaModel {
+        static MODEL: std::sync::OnceLock<MmaModel> = std::sync::OnceLock::new();
+        *MODEL.get_or_init(|| match std::env::var("CUTE_RS_SIM_MMA").as_deref() {
+            Err(_) | Ok("") => MmaModel::default(),
+            Ok("ada" | "sm_89") => MmaModel::Ada,
+            Ok("hopper" | "sm_90") => MmaModel::Hopper,
+            Ok("sequential") => MmaModel::Sequential,
+            Ok(other) => panic!("CUTE_RS_SIM_MMA={other}: the simulator knows ada, hopper and sequential"),
+        })
+    }
 }
 
 /// The shapes of a launch's clusters when it has a preferred and a fallback shape
@@ -576,6 +635,7 @@ impl Default for SimOptions {
             cluster_shapes: ClusterShapes::default(),
             clc_launch_seed: None,
             collector_source_check: true,
+            mma_model: MmaModel::from_env(),
         }
     }
 }

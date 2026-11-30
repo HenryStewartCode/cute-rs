@@ -883,6 +883,142 @@ fn one(f: Format) -> u64 {
     (f.bias() as u64) << f.mant
 }
 
+/// How a tensor core sums the products of an `mma.sync`, as fitted to a GPU's results (see
+/// [`MmaModel`](super::MmaModel)): the accumulator and the next `block` products are summed in
+/// one step. Each term is aligned to the largest exponent among them (a product's exponent is
+/// the sum of its factors' exponents, before normalising, and a subnormal's is its format's
+/// smallest) and cut toward zero to `align` bits below it, the cut terms are added exactly, and
+/// the sum is rounded to the accumulator's format: Float32 toward zero, keeping `frac` bits of
+/// fraction (23, or fewer), with an infinity past its range, or Float16 to nearest even. The
+/// result is the accumulator of the next step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BlockSum {
+    pub block: usize,
+    pub align: i32,
+    pub frac: i32,
+}
+
+/// A term of a tensor-core sum: `(-1)^neg * sig * 2^exp` (`sig` zero for a zero), aligned by
+/// the exponent `top`.
+#[derive(Clone, Copy, Debug)]
+enum Term {
+    Nan,
+    Inf(bool),
+    Value { neg: bool, sig: u128, exp: i32, top: i32 },
+}
+
+/// A tensor-core operand or accumulator of type `ty` (Float32 bits for TF32, already cut to
+/// TF32's precision).
+fn term(ty: DType, bits: u64) -> Term {
+    let (f, nan) = match ty {
+        DType::F8E4M3FN => (Format { mant: 3, exp_bits: 4 }, bits & 0x7f == 0x7f),
+        DType::F8E5M2 => (Format { mant: 2, exp_bits: 5 }, false),
+        _ => (Format::of(ty), false),
+    };
+    if nan {
+        return Term::Nan;
+    }
+    let neg = bits & f.sign(true) != 0;
+    let biased = (bits >> f.mant) & f.max_biased();
+    let frac = (bits & ((1 << f.mant) - 1)) as u128;
+    // E4M3 has no infinities: its largest exponent holds finite values.
+    if biased == f.max_biased() && ty != DType::F8E4M3FN {
+        return if frac == 0 { Term::Inf(neg) } else { Term::Nan };
+    }
+    let emin = 1 - f.bias();
+    let (sig, top) = if biased == 0 { (frac, emin) } else { (frac | 1 << f.mant, biased as i32 - f.bias()) };
+    Term::Value { neg, sig, exp: top - f.mant as i32, top }
+}
+
+fn product(x: Term, y: Term) -> Term {
+    match (x, y) {
+        (Term::Nan, _) | (_, Term::Nan) => Term::Nan,
+        (Term::Inf(_), Term::Value { sig: 0, .. }) | (Term::Value { sig: 0, .. }, Term::Inf(_)) => Term::Nan,
+        (Term::Inf(a), Term::Inf(b)) => Term::Inf(a ^ b),
+        (Term::Inf(a), Term::Value { neg, .. }) | (Term::Value { neg, .. }, Term::Inf(a)) => Term::Inf(a ^ neg),
+        (Term::Value { neg: na, sig: sa, exp: ea, top: ta }, Term::Value { neg: nb, sig: sb, exp: eb, top: tb }) => {
+            Term::Value { neg: na ^ nb, sig: sa * sb, exp: ea + eb, top: ta + tb }
+        }
+    }
+}
+
+/// One step of a [`BlockSum`]: `acc` (bits of `acc_ty`, Float32 or Float16) plus `products`.
+fn block_step(rule: BlockSum, acc_ty: DType, acc: u64, products: &[Term]) -> u64 {
+    let f = Format::of(acc_ty);
+    let terms: Vec<Term> = std::iter::once(term(acc_ty, acc)).chain(products.iter().copied()).collect();
+    let mut infs = (false, false);
+    for t in &terms {
+        match t {
+            Term::Nan => return f.nan(),
+            Term::Inf(true) => infs.1 = true,
+            Term::Inf(false) => infs.0 = true,
+            Term::Value { .. } => {}
+        }
+    }
+    match infs {
+        (true, true) => return f.nan(),
+        (true, false) => return f.inf(false),
+        (false, true) => return f.inf(true),
+        (false, false) => {}
+    }
+    let values = terms.iter().filter_map(|t| match *t {
+        Term::Value { neg, sig, exp, top } => Some((neg, sig, exp, top)),
+        _ => None,
+    });
+    let Some(emax) = values.clone().filter(|v| v.1 != 0).map(|v| v.3).max() else {
+        // Zeros only: -0 if every one is -0.
+        return f.sign(values.clone().all(|v| v.0));
+    };
+    let q = emax - rule.align;
+    let mut sum = 0i128;
+    for (neg, sig, exp, _) in values {
+        let cut = match exp - q {
+            s if s >= 0 => sig << s,
+            s if s <= -128 => 0,
+            s => sig >> -s,
+        } as i128;
+        sum += if neg { -cut } else { cut };
+    }
+    if sum == 0 {
+        return 0;
+    }
+    let (neg, mut mag) = (sum < 0, sum.unsigned_abs());
+    if acc_ty == DType::F16 {
+        return round_pack(neg, mag, q, RoundingMode::NearestEven, f);
+    }
+    let msb = q + bit_length(mag) - 1;
+    if msb > f.bias() {
+        return f.inf(neg);
+    }
+    let lsb = msb.max(1 - f.bias()) - rule.frac;
+    if lsb > q {
+        let s = (lsb - q) as u32;
+        mag = mag >> s << s;
+    }
+    round_pack(neg, mag, q, RoundingMode::Zero, f)
+}
+
+/// `c + sum(a[i] * b[i])` by a tensor core summing by `rule`: `ab` the operand type (Float16,
+/// BFloat16, Float32 holding TF32, or an FP8 type), `acc_ty` the accumulator's (Float32 or
+/// Float16). A NaN result is the canonical NaN.
+pub(super) fn tensor_core_dot(rule: BlockSum, ab: DType, acc_ty: DType, c: u64, a: &[u64], b: &[u64]) -> u64 {
+    let products: Vec<Term> = a.iter().zip(b).map(|(&x, &y)| product(term(ab, x), term(ab, y))).collect();
+    products.chunks(rule.block.max(1)).fold(c, |acc, chunk| block_step(rule, acc_ty, acc, chunk))
+}
+
+/// One step of a Float64 `mma.sync` (m8n8k4) on an SM89 or SM90 GPU: `a * b + acc` fused,
+/// rounded to nearest even. A NaN operand gives itself, quieted (`b`'s before `acc`'s before
+/// `a`'s); an invalid operation (an infinity times zero, opposite infinities) gives
+/// `0xfff8000000000000`.
+pub(super) fn dmma_step(acc: u64, a: u64, b: u64) -> u64 {
+    let f = Format::F64;
+    if let Some(x) = [b, acc, a].into_iter().find(|&x| nan_in(f, x)) {
+        return x | 1 << 51;
+    }
+    let r = fma(a, b, acc, RoundingMode::NearestEven, f);
+    if nan_in(f, r) { 0xfff8_0000_0000_0000 } else { r }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1455,5 +1591,34 @@ mod tests {
             ),
             0
         );
+    }
+
+    #[test]
+    fn tensor_core_block_sums() {
+        let ada = BlockSum { block: 4, align: 24, frac: 23 };
+        let hopper = BlockSum { block: 8, align: 25, frac: 23 };
+        let one = 1f32.to_bits() as u64;
+        // 1 + 1.5 * 2^-24: cut toward zero, where rounding to nearest gives 1 + 2^-23.
+        let d = tensor_core_dot(ada, DType::F16, DType::F32, one, &[0x0e00], &[0x0c00]);
+        assert_eq!(d, one);
+        // TF32 max * 2 + max * -2: in one block the products cancel; in two (a product in
+        // each) the first overflows to +inf, even though the sum is cut toward zero.
+        let (max, two, minus_two) = (0x7f7f_e000u64, 2f32.to_bits() as u64, (-2f32).to_bits() as u64);
+        let (a, b) = ([max, 0, 0, 0, max, 0, 0, 0], [two, 0, 0, 0, minus_two, 0, 0, 0]);
+        assert_eq!(tensor_core_dot(hopper, DType::F32, DType::F32, 0, &a, &b), 0);
+        assert_eq!(tensor_core_dot(ada, DType::F32, DType::F32, 0, &a, &b), 0x7f80_0000);
+        // Zeros: -0 only if every term is -0.
+        let neg_zero = 0x8000_0000u64;
+        assert_eq!(tensor_core_dot(ada, DType::F16, DType::F32, neg_zero, &[0x8000], &[0x3c00]), neg_zero);
+        assert_eq!(tensor_core_dot(ada, DType::F16, DType::F32, neg_zero, &[0x0000], &[0x3c00]), 0);
+        // A NaN is the canonical one; E4M3 has no infinity (0x7e is 448), and 0x7f is NaN.
+        let fp8 = BlockSum { block: 16, align: 13, frac: 13 };
+        assert_eq!(tensor_core_dot(fp8, DType::F8E4M3FN, DType::F32, 0, &[0x7e], &[0x38]), 448f32.to_bits() as u64);
+        assert_eq!(tensor_core_dot(fp8, DType::F8E4M3FN, DType::F16, 0, &[0x7f], &[0x38]), 0x7fff);
+        // Float64: B's NaN before the accumulator's before A's, quieted.
+        let (na, nb, nc) = (0x7ff0_0000_0000_0001u64, 0x7ff0_0000_0000_0002u64, 0xfff0_0000_0000_0003u64);
+        assert_eq!(dmma_step(nc, na, nb), nb | 1 << 51);
+        assert_eq!(dmma_step(nc, na, 0), nc | 1 << 51);
+        assert_eq!(dmma_step(0, f64::INFINITY.to_bits(), 0), 0xfff8_0000_0000_0000);
     }
 }

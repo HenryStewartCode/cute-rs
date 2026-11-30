@@ -40,11 +40,17 @@
 //!   them), which the simulator computes exactly and the device approximates: a few units in
 //!   the last place, and far more outside the range the PTX ISA bounds the error in (`sin`
 //!   and `cos` of large arguments);
-//! * tensor-core arithmetic on values that are not exactly representable: the rounding of
-//!   products and partial sums, and where an intermediate sum overflows (an infinity on one
-//!   side can be a NaN on the other);
-//! * which of two NaN operands a Float64 instruction (`mma.sync` with Float64 included)
-//!   returns, which follows the order the compiled code gives them;
+//! * `mma.sync` on a GPU whose tensor cores the simulator's model
+//!   ([`SimOptions::mma_model`](crate::sim::SimOptions::mma_model), or `CUTE_RS_SIM_MMA`) is
+//!   not of: how products and partial sums are cut and rounded, and where an intermediate sum
+//!   overflows (an infinity on one side can be a NaN or a finite value on the other). The
+//!   default model reproduces an RTX 2000 Ada's results exactly, and `CUTE_RS_SIM_MMA=hopper`
+//!   an H100's except FP8, where about one result in a thousand still differs (by a few units
+//!   in the last place, or an infinity or NaN for a finite value);
+//! * the same for `wgmma` and `tcgen05.mma`, which the simulator sums in the order of K in
+//!   Float32, as no device model is fitted for them;
+//! * which of two NaN operands a Float64 instruction returns, which follows the order the
+//!   compiled code gives them;
 //! * the payload of a NaN that LLVM computes when it compiles the kernel rather than the
 //!   device running an instruction: an operation with a constant NaN operand, `min(x, x)`, a
 //!   conversion followed by its inverse;

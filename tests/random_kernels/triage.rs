@@ -607,7 +607,8 @@ fn special_pattern(case: &Case, slot: &super::prog::Slot, defs: &HashMap<ValueId
     }
 }
 
-pub fn triage(dir: &Path) -> String {
+/// The kernels a dump directory holds saved buffers for: (file stem, seed, index).
+fn saved_kernels(dir: &Path) -> Vec<(String, u64, u64)> {
     let mut stems: BTreeSet<String> = BTreeSet::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
@@ -617,20 +618,116 @@ pub fn triage(dir: &Path) -> String {
             stems.insert(stem.to_string());
         }
     }
+    stems
+        .into_iter()
+        .filter_map(|stem| {
+            let (_, name) = stem.split_once("_rk_")?;
+            let mut parts = name.split('_');
+            let seed = parts.next()?.parse().ok()?;
+            let index = parts.next()?.parse().ok()?;
+            Some((stem, seed, index))
+        })
+        .collect()
+}
+
+/// Every `mma.sync` of the saved kernels, one line per warp: the kind, the kernel, the warp,
+/// then the fragments of A, B, C (and the metadata E) and of D from the device and from the
+/// simulator, each as lane-major hexadecimal bits (`lane * n + i`), for fitting a model of
+/// the tensor cores outside the test.
+pub fn mma_samples(dir: &Path) -> String {
+    let mut out = String::new();
+    for (stem, seed, index) in saved_kernels(dir) {
+        let case = generate(seed, index);
+        let load = |what: &str| -> Vec<Vec<u8>> {
+            (0..case.args.len())
+                .map(|i| std::fs::read(dir.join(format!("{stem}.arg{i}.{what}.bin"))).unwrap_or_default())
+                .collect()
+        };
+        let (gpu, inputs) = (load("gpu"), load("in"));
+        // A run saved by an older generator: its kernel is not the one regenerated now.
+        let regenerated = case.args.iter().enumerate().all(|(i, a)| match a {
+            cute::sim::KernelArg::Bytes { data, .. } => {
+                inputs[i].is_empty() || inputs[i] == *data || case.outs.iter().any(|o| o.arg == i)
+            }
+            _ => true,
+        });
+        if !regenerated {
+            continue;
+        }
+        let mut args = case.args.clone();
+        let sim: Vec<Vec<u8>> = match case.kernel.simulate(case.cfg, &mut args) {
+            Ok(_) => args
+                .iter()
+                .map(|a| match a {
+                    cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
+                    _ => Vec::new(),
+                })
+                .collect(),
+            Err(_) => load("sim"),
+        };
+        let ir = case.kernel.ir();
+        let input = |v: ValueId, t: usize| -> Option<u128> {
+            let place = case.places.get(&v)?;
+            element(inputs.get(place.arg)?, ir.dtype(v), t * place.per + place.index)
+        };
+        let stored = |side: &[Vec<u8>], v: ValueId, t: usize| -> Option<u128> {
+            case.outs.iter().find_map(|o| {
+                let j = o.slots.iter().position(|s| s.value == v)?;
+                element(side.get(o.arg)?, o.ty, t * o.slots.len() + j)
+            })
+        };
+        fn mmas<'a>(r: &'a Region, found: &mut Vec<&'a Op>) {
+            for i in &r.insts {
+                if matches!(i.op, Op::Mma { .. }) {
+                    found.push(&i.op);
+                }
+                for sub in i.op.regions() {
+                    mmas(sub, found);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        mmas(&ir.body, &mut found);
+        for op in found {
+            let Op::Mma { kind, d, a, b, c, e } = op else { continue };
+            for warp in 0..case.threads / 32 {
+                let field = |vs: &[ValueId], f: &dyn Fn(ValueId, usize) -> Option<u128>| -> Option<String> {
+                    let mut words = Vec::new();
+                    for lane in 0..32 {
+                        for &v in vs {
+                            words.push(format!("{:x}", f(v, warp * 32 + lane)?));
+                        }
+                    }
+                    Some(words.join(","))
+                };
+                let e: Vec<ValueId> = e.iter().copied().collect();
+                let fields = [
+                    field(a, &input),
+                    field(b, &input),
+                    field(c, &input),
+                    field(&e, &input),
+                    field(d, &|v, t| stored(&gpu, v, t)),
+                    field(d, &|v, t| stored(&sim, v, t)),
+                ];
+                let [Some(fa), Some(fb), Some(fc), Some(fe), Some(fg), Some(fs)] = fields else { continue };
+                out.push_str(&format!(
+                    "{kind:?} rk_{seed}_{index} {warp} A={fa} B={fb} C={fc} E={fe} GPU={fg} SIM={fs}\n"
+                ));
+            }
+        }
+    }
+    out
+}
+
+pub fn triage(dir: &Path) -> String {
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     let mut notes: Vec<String> = Vec::new();
     let (mut kernels, mut total) = (0usize, 0usize);
-    for stem in &stems {
-        let Some((_, name)) = stem.split_once("_rk_") else { continue };
-        let mut parts = name.split('_');
-        let (Some(Ok(seed)), Some(Ok(index))) =
-            (parts.next().map(str::parse::<u64>), parts.next().map(str::parse::<u64>))
-        else {
-            continue;
-        };
+    for (stem, seed, index) in saved_kernels(dir) {
+        let stem = &stem;
         kernels += 1;
         let case = generate(seed, index);
-        let kname = format!("rk_{name}");
+        let kname = format!("rk_{seed}_{index}");
         let load = |what: &str| -> Vec<Vec<u8>> {
             (0..case.args.len())
                 .map(|i| std::fs::read(dir.join(format!("{stem}.arg{i}.{what}.bin"))).unwrap_or_default())

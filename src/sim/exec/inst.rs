@@ -3,6 +3,7 @@
 //! The instruction interpreter: `inst`, the big `inst_exec` match on `Op`, and `mma`.
 
 use super::*;
+use crate::sim::MmaModel;
 
 impl<'a> Machine<'a> {
     pub(super) fn inst(&mut self, inst: &'a Inst, active: &[usize]) -> R {
@@ -1914,30 +1915,32 @@ impl<'a> Machine<'a> {
         let bases = self.full_warps(active, if kind.is_sparse() { "mma.sp" } else { "mma.sync" })?;
         let (m, n, k) = kind.shape_mnk();
         let (ta, tb, tc) = kind.dtypes();
+        let model = self.opts.mma_model;
         // TF32 operands: the tensor core ignores the low 13 mantissa bits.
-        let tf32 = |x: f64| -> f64 { if kind.is_tf32() { tf32_truncate(x) } else { x } };
+        let tf32 = |bits: u64| if kind.is_tf32() { bits & 0xffff_e000 } else { bits };
         // FP8 operands decode exactly (their products are exact in f32).
         let to_f64 = |ty: DType, bits: u64| match ty.float_format() {
             Some(f) if ty.is_narrow_float() => crate::numeric::decode(f, bits as u32),
             _ => to_f64(ty, bits),
         };
         for base in bases {
-            let mut am = vec![vec![0f64; k]; m];
-            let mut bm = vec![vec![0f64; n]; k];
-            let mut cm = vec![vec![0f64; n]; m];
+            // The operands' bits by row and column (TF32 cut to its precision).
+            let mut am = vec![vec![0u64; k]; m];
+            let mut bm = vec![vec![0u64; n]; k];
+            let mut cm = vec![vec![0u64; n]; m];
             for lane in 0..32 {
                 let t = base + lane;
                 for (i, v) in a.iter().enumerate() {
                     let (r, col) = mma_a_coord(kind, lane, i);
-                    am[r][col] = tf32(to_f64(ta, self.get(*v, t)));
+                    am[r][col] = tf32(self.get(*v, t));
                 }
                 for (i, v) in b.iter().enumerate() {
                     let (kk, col) = mma_b_coord(kind, lane, i);
-                    bm[kk][col] = tf32(to_f64(tb, self.get(*v, t)));
+                    bm[kk][col] = tf32(self.get(*v, t));
                 }
                 for (i, v) in c.iter().enumerate() {
                     let (r, col) = mma_c_coord(kind, lane, i);
-                    cm[r][col] = to_f64(tc, self.get(*v, t));
+                    cm[r][col] = self.get(*v, t);
                 }
             }
             // Which elements of A take part: all of a dense A; of a sparse A only the two of
@@ -1947,7 +1950,7 @@ impl<'a> Machine<'a> {
             if let Some(e) = e {
                 // `am` holds the compressed A in its first k / 2 columns:
                 // spread each kept pair to the positions its metadata names.
-                let mut dense = vec![vec![0f64; k]; m];
+                let mut dense = vec![vec![0u64; k]; m];
                 kept = vec![vec![false; k]; m];
                 for (r, row) in dense.iter_mut().enumerate() {
                     for chunk in 0..k / 4 {
@@ -1978,20 +1981,31 @@ impl<'a> Machine<'a> {
                 for (i, v) in d.iter().enumerate() {
                     let (r, col) = mma_c_coord(kind, lane, i);
                     let terms = (0..k).filter(|&kk| kept[r][kk]);
-                    let bits = if tc == DType::F64 {
-                        terms.fold(cm[r][col], |acc, kk| acc + am[r][kk] * bm[kk][col]).to_bits()
-                    } else {
-                        // Each product (exact in f64) is added to the Float32 sum with one
-                        // rounding: a product past Float32's range is not an infinity of its
-                        // own (an SM89 GPU gives +inf for max * 2 + max * -2, not NaN).
-                        let acc =
-                            terms.fold(cm[r][col] as f32, |acc, kk| (acc as f64 + am[r][kk] * bm[kk][col]) as f32);
-                        // An SM89 GPU's tensor cores give the canonical NaN, whatever NaNs
-                        // the operands hold.
-                        if acc.is_nan() {
-                            if tc == DType::F16 { 0x7fff } else { 0x7fff_ffff }
-                        } else {
-                            from_f32(tc, acc)
+                    let bits = match (model, mma_rule(model, kind)) {
+                        (MmaModel::Sequential, _) if tc == DType::F64 => terms
+                            .fold(f64::from_bits(cm[r][col]), |acc, kk| {
+                                acc + f64::from_bits(am[r][kk]) * f64::from_bits(bm[kk][col])
+                            })
+                            .to_bits(),
+                        (MmaModel::Sequential, _) => {
+                            // Each product (exact in f64) is added to the Float32 sum with one
+                            // rounding: a product past Float32's range is not an infinity of its
+                            // own.
+                            let acc = terms.fold(to_f64(tc, cm[r][col]) as f32, |acc, kk| {
+                                (acc as f64 + to_f64(ta, am[r][kk]) * to_f64(tb, bm[kk][col])) as f32
+                            });
+                            // The tensor cores give the canonical NaN, whatever NaNs the
+                            // operands hold.
+                            if acc.is_nan() {
+                                if tc == DType::F16 { 0x7fff } else { 0x7fff_ffff }
+                            } else {
+                                from_f32(tc, acc)
+                            }
+                        }
+                        (_, None) => terms.fold(cm[r][col], |acc, kk| float::dmma_step(acc, am[r][kk], bm[kk][col])),
+                        (_, Some(rule)) => {
+                            let (x, y): (Vec<u64>, Vec<u64>) = terms.map(|kk| (am[r][kk], bm[kk][col])).unzip();
+                            float::tensor_core_dot(rule, ta, tc, cm[r][col], &x, &y)
                         }
                     };
                     self.set(*v, base + lane, bits);
@@ -2001,4 +2015,22 @@ impl<'a> Machine<'a> {
         }
         Ok(())
     }
+}
+
+/// How the tensor cores of `model` sum an `mma.sync` of `kind`, or `None` for Float64 (and
+/// for [`MmaModel::Sequential`]), from the fits [`MmaModel`] describes.
+fn mma_rule(model: MmaModel, kind: MmaKind) -> Option<float::BlockSum> {
+    let (ab, _, acc) = kind.dtypes();
+    let hopper = model == MmaModel::Hopper;
+    let (block, align, frac) = match ab {
+        _ if model == MmaModel::Sequential || acc == DType::F64 => return None,
+        // The H100's FP8 results are not reproduced exactly: its Float16 rule comes closest.
+        DType::F8E4M3FN | DType::F8E5M2 if hopper => (16, 25, 23),
+        DType::F8E4M3FN | DType::F8E5M2 => (16, 13, 13),
+        _ if kind.is_tf32() && hopper => (8, 25, 23),
+        _ if kind.is_tf32() => (4, 24, 23),
+        _ if hopper => (16, 25, 23),
+        _ => (8, 24, 23),
+    };
+    Some(float::BlockSum { block, align, frac })
 }

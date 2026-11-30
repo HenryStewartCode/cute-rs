@@ -13,7 +13,13 @@
 //! * `CUTE_RS_RANDOM_REPORT=<file>`: append the run's summary to a file;
 //! * `CUTE_RS_RANDOM_TRIAGE=<directory>`: instead of running, read the buffers that
 //!   `CUTE_RS_CROSSCHECK_DUMP` saved for the kernels that differed, regenerate each kernel,
-//!   and print the instructions whose results differ while their operands agree.
+//!   and print the instructions whose results differ while their operands agree;
+//! * `CUTE_RS_RANDOM_MMA_SAMPLES=<directory>`: print every `mma.sync` of those kernels with
+//!   its operands and both results, one line per warp, for fitting a tensor-core model.
+//!
+//! The simulator's tensor cores are an RTX 2000 Ada's unless `CUTE_RS_SIM_MMA` names another
+//! model (`hopper` for an H100's results, `sequential`), which the triage of a run on that GPU
+//! needs.
 //!
 //! A kernel is named `rk_<seed>_<index>`, so a `DIFF` line of the cross-check log names
 //! what to regenerate:
@@ -124,6 +130,17 @@ fn triage_saved_differences() {
     print!("{}", triage::triage(std::path::Path::new(&dir)));
 }
 
+/// With `CUTE_RS_RANDOM_MMA_SAMPLES=<dump directory>`, print every `mma.sync` of the saved
+/// kernels with its operands and both results (see [`triage::mma_samples`]).
+#[test]
+fn mma_samples_of_saved_run() {
+    let Ok(dir) = std::env::var("CUTE_RS_RANDOM_MMA_SAMPLES") else { return };
+    if dir.is_empty() {
+        return;
+    }
+    print!("{}", triage::mma_samples(std::path::Path::new(&dir)));
+}
+
 /// The same seed and index give the same kernel, inputs and listing.
 #[test]
 fn generation_is_deterministic() {
@@ -141,5 +158,6 @@ fn generation_is_deterministic() {
 #[test]
 fn recorded_gpu_values() {
     rk::recorded::check_mma();
+    rk::recorded::check_mma_models();
     rk::recorded::check_if_128();
 }
