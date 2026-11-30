@@ -653,9 +653,9 @@ fifth to a half of the rows differed. The port now takes the precise one.
 
 Not compared on the Ada card: `warp_named_barrier`, `pipeline_software_fill` and
 `cp_async_mbarrier_arrive_cta` (CuTe DSL does not compile the originals for sm_89),
-`redux_sync`'s kernels 2 to 4 (sm_100), kernels that only print, `ts_copy_persistent_skip_tile`
-(the port copies Float32, the tutorial Float16), and every Blackwell example, which needs
-an sm_100 GPU.
+`redux_sync`'s kernels 2 to 4 (sm_100), kernels that only print, and every Blackwell example,
+which needs an sm_100 GPU. (`ts_copy_persistent_skip_tile`, whose port copied Float32 where the
+tutorial copies Float16, was corrected afterwards and is identical on the Ada.)
 
 ## Checking the simulator against a GPU
 

@@ -120,6 +120,28 @@ RUNS = {
                                   ("--mnkl", "384,256,128,1", "--tile_shape_mn", "128,128",
                                    "--cluster_shape_mn", "2,1", "--a_dtype", "Float16", "--b_dtype", "Float16",
                                    "--c_dtype", "Float16", "--acc_dtype", "Float32", "--skip_ref_check")),
+    # The FP8 inputs of these two are made on the GPU by a kernel compiled for the target
+    # architecture, so they compile the GEMM from tensors made here (the PTX does not depend on values).
+    "hopper_fp8_2xacc_gemm": Run(
+        "sm_90a", "cute/hopper/kernel/dense_gemm/dense_gemm_fp8_2xacc.py",
+        call="cute.compile(HopperFP8WarpSpecialized2xAccGemmKernel((128, 128), (1, 2), 1, True, 4),"
+             " ptxcheck_tensor((256, 512), cutlass.Float8E4M3FN), ptxcheck_tensor((256, 512), cutlass.Float8E4M3FN),"
+             " ptxcheck_tensor((256, 256), cutlass.Float16), ptxcheck_scale(1.0), ptxcheck_scale(1.0), 1,"
+             " ptxcheck_stream())"),
+    "hopper_fp8_gelu_persistent_gemm": Run(
+        "sm_90a", "cute/hopper/kernel/dense_gemm/dense_gemm_fp8_gelu_persistent.py",
+        call="cute.compile(HopperFP8GeluPersistentGemmKernel(cutlass.Float32, (128, 128), (1, 1), 1, True),"
+             " ptxcheck_tensor((256, 256), cutlass.Float8E4M3FN), ptxcheck_tensor((256, 256), cutlass.Float8E4M3FN),"
+             " ptxcheck_tensor((256, 256), cutlass.Float16), 0.9375, True, 1, ptxcheck_stream(), erf_gelu)"),
+    # compile only (--skip_ref_check with no iterations): the default SMEM tensor-map mode
+    "hopper_grouped_gemm.1x1": Run("sm_90a", "cute/hopper/kernel/grouped_gemm/grouped_gemm.py",
+                                   ("--num_groups", "2", "--problem_sizes_mnkl", "(256,256,64,1),(128,128,128,1)",
+                                    "--tile_shape_mn", "128,128", "--cluster_shape_mn", "1,1",
+                                    "--skip_ref_check", "--iterations", "0")),
+    "hopper_grouped_gemm.2x1": Run("sm_90a", "cute/hopper/kernel/grouped_gemm/grouped_gemm.py",
+                                   ("--num_groups", "2", "--problem_sizes_mnkl", "(256,256,64,1),(128,128,128,1)",
+                                    "--tile_shape_mn", "128,128", "--cluster_shape_mn", "2,1",
+                                    "--skip_ref_check", "--iterations", "0")),
     "hopper_fmha": Run("sm_90a", "cute/hopper/kernel/attention/fmha.py",
                        ("--q_shape", "1,128,16,128", "--k_shape", "1,128,16,128", "--mma_tile_shape_mn", "64,128",
                         "--skip_ref_check")),
@@ -217,6 +239,10 @@ PAIRS = [
     Pair("cta_norm", "cta_norm", r"CtaNorm"),
     Pair("hopper_gemm", "hopper_gemm", r"HopperWgmmaGemmKernel"),
     Pair("hopper_persistent_gemm", "hopper_persistent_gemm", r"HopperWgmmaGemmPersistentKernel"),
+    Pair("hopper_fp8_2xacc_gemm", "hopper_fp8_2xacc_gemm", r"HopperFP8WarpSpecialized2xAccGemmKernel"),
+    Pair("hopper_fp8_gelu_persistent_gemm", "hopper_fp8_gelu_persistent_gemm", r"HopperFP8GeluPersistentGemmKernel"),
+    Pair("hopper_grouped_gemm.1x1", "hopper_grouped_gemm.1x1", r"HopperGroupedGemmPersistentKernel"),
+    Pair("hopper_grouped_gemm.2x1", "hopper_grouped_gemm.2x1", r"HopperGroupedGemmPersistentKernel"),
     Pair("hopper_fmha", "hopper_fmha", r"HopperFusedMultiHeadAttentionForward"),
     Pair("ts_copy_tma", "ts_copy_tma", r"tma_copy_kernel"),
     Pair("ts_merge_copy", "ts_merge_copy", r"merge_copy_kernel"),
@@ -345,11 +371,39 @@ try:
     cutlass.utils.HardwareInfo.get_max_active_clusters = lambda self, *a, **k: 1
 except (ImportError, AttributeError):
     pass
+
+def ptxcheck_tensor(shape, ty):
+    # An (m, k, 1) tensor of K-major `ty` made without the example's converting kernel (which is
+    # compiled for the target architecture and cannot run on a GPU that lacks it): bytes of zeros
+    # for an 8-bit float type, a torch tensor otherwise.
+    import cutlass, torch
+    from cutlass.cute.runtime import from_dlpack
+    eight = ty in (cutlass.Float8E4M3FN, cutlass.Float8E5M2)
+    dev = torch.zeros((1,) + tuple(shape), dtype=torch.uint8 if eight else torch.float16, device="cuda")
+    t = from_dlpack(dev.permute(1, 2, 0), assumed_align=16)
+    if eight:
+        t.element_type = ty
+    return t.mark_layout_dynamic(leading_dim=1)
+
+
+def ptxcheck_scale(value):
+    import torch
+    from cutlass.cute.runtime import from_dlpack
+    return from_dlpack(torch.tensor([value], dtype=torch.float32, device="cuda"), assumed_align=16).mark_layout_dynamic()
+
+
+def ptxcheck_stream():
+    import torch
+    import cuda.bindings.driver as cuda
+    return cuda.CUstream(torch.cuda.Stream().cuda_stream)
+
+
 script, call = sys.argv[1], sys.argv[2]
 sys.argv = [script] + sys.argv[3:]
 sys.path.insert(0, os.path.dirname(os.path.abspath(script)))
 g = runpy.run_path(script, run_name="__main__" if not call else "__ptxcheck__")
 if call:
+    g.update({k: v for k, v in globals().items() if k.startswith("ptxcheck_")})
     eval(call, g)
 """
 

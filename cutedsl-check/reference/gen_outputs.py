@@ -460,6 +460,23 @@ def ts_copy_grid_stride(gen, n, blocks, warps):
     return c
 
 
+def ts_copy_persistent_skip_tile(gen, rows, cols, overlaunch):
+    """The task-scheduling tutorial's persistent Float16 copy that skips over-launched tiles
+    (`tma_copy_persistent_skip_kernel_host`, 128-column tiles, one CTA per scheduled tile)."""
+    mod = load("experimental/task_scheduling/blackwell/tutorial/03_persistent_scheduling_dynamic_domain_ts/"
+               "01_copy_persistent_skip_tile.py")
+    c = Case("ts_copy_persistent_skip_tile", rows=rows, cols=cols, overlaunch=overlaunch)
+    a = c.input("a", "f16", normal(gen, (rows, cols), "f16")).cuda()
+    b = sentinel((rows, cols), "f16")
+    a_, b_ = from_dlpack(a), from_dlpack(b)
+    fn = cute.compile[cute.FrontendNext](mod.tma_copy_persistent_skip_kernel_host, (rows, cols), a_, b_,
+                                         cols // 128, overlaunch)
+    fn((rows, cols), a_, b_)
+    torch.cuda.synchronize()
+    c.output("b", "f16", b)
+    return c
+
+
 # ---------------------------------------------------------------------------
 # The cases that need sm_90
 # ---------------------------------------------------------------------------
@@ -720,6 +737,9 @@ for mnkl in [(256, 128, 64, 2), (512, 256, 128, 4)]:
                                                                            n=mnkl[1], k=mnkl[2], l=mnkl[3])
 for n, blocks, warps in [(1000, 3, 8), (100000, 16, 4)]:
     CASES[f"ts_copy_grid_stride.{n}"] = functools.partial(ts_copy_grid_stride, n=n, blocks=blocks, warps=warps)
+for rows, cols, overlaunch in [(6, 256, 2), (256, 512, 4), (33, 640, 3)]:
+    CASES[f"ts_copy_persistent_skip_tile.{rows}x{cols}"] = functools.partial(
+        ts_copy_persistent_skip_tile, rows=rows, cols=cols, overlaunch=overlaunch)
 
 
 def sm90(name, fn):

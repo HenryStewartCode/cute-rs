@@ -24,8 +24,10 @@
 //! every warp runs it; the TaskManager seeds the first tile and emits the
 //! persistent loop.
 //!
-//! The tutorial copies `f16` with one CTA per tile; this port copies `f32`
-//! with fewer CTAs than tiles, so each CTA also strides over several tiles.
+//! Like the tutorial it copies `f16`. The tutorial's tile is 128 columns and
+//! it launches one CTA per tile; this port's tile is 64 columns and it
+//! launches fewer CTAs than tiles, so each CTA also strides over several
+//! tiles.
 //! SM80-level: it runs on the simulator and the SM89 GPU. Run with
 //! `cargo run --release --example ts_copy_persistent_skip_tile`.
 
@@ -47,15 +49,15 @@ pub fn params(launch_tiles: usize) -> PersistentTileSchedulerParams {
     PersistentTileSchedulerParams::new((launch_tiles, 1, 1), [1, 1, 1], Default::default())
 }
 
-/// The copy kernel of a `rows x logical_tiles * TILE` `f32` matrix over
+/// The copy kernel of a `rows x logical_tiles * TILE` `f16` matrix over
 /// `logical_tiles + overlaunch_tiles` scheduled tiles.
 pub fn build(rows: usize, logical_tiles: usize, overlaunch_tiles: usize) -> Kernel {
     let cols = logical_tiles * TILE;
     let sched = params(logical_tiles + overlaunch_tiles);
     Kernel::builder("ts_copy_persistent_skip").block_dim([TILE as u32, 1, 1]).target(Arch::Sm89).build(move || {
         let (tile, ncols) = (TILE as i32, cols as i32);
-        let matrix_a = param_tensor::<f32>("matrix_a", Layout::col_major(rows * cols));
-        let matrix_b = param_tensor::<f32>("matrix_b", Layout::col_major(rows * cols));
+        let matrix_a = param_tensor::<F16>("matrix_a", Layout::col_major(rows * cols));
+        let matrix_b = param_tensor::<F16>("matrix_b", Layout::col_major(rows * cols));
 
         // Resource construction: the work queue drives which column tile
         // is copied, and skips the over-launched ones.
@@ -107,21 +109,21 @@ pub fn launch(ctas: u32) -> LaunchConfig {
 }
 
 /// The input matrix, row-major.
-pub fn matrix(rows: usize, cols: usize) -> Vec<f32> {
-    (0..rows * cols).map(|i| ((i * 37) % 101) as f32 * 0.5 - 20.0).collect()
+pub fn matrix(rows: usize, cols: usize) -> Vec<F16> {
+    (0..rows * cols).map(|i| F16::from_f32(((i * 37) % 101) as f32 * 0.5 - 20.0)).collect()
 }
 
 /// The plain-Rust copy: the reference.
-pub fn reference(a: &[f32]) -> Vec<f32> {
+pub fn reference(a: &[F16]) -> Vec<F16> {
     a.to_vec()
 }
 
 /// Copy on the simulator and check against the reference.
-pub fn run(rows: usize, logical_tiles: usize, overlaunch_tiles: usize, ctas: u32) -> Vec<f32> {
+pub fn run(rows: usize, logical_tiles: usize, overlaunch_tiles: usize, ctas: u32) -> Vec<F16> {
     let a = matrix(rows, logical_tiles * TILE);
-    let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![0.0f32; a.len()])];
+    let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![F16::from_f32(0.0); a.len()])];
     build(rows, logical_tiles, overlaunch_tiles).simulate(launch(ctas), &mut args).unwrap_or_else(|e| panic!("{e}"));
-    let b = args[1].to_vec::<f32>();
+    let b = args[1].to_vec::<F16>();
     assert_eq!(b, reference(&a));
     b
 }

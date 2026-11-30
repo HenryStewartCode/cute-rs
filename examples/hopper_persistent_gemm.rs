@@ -57,8 +57,10 @@
 // `hopper_gemm` is included as a module: its `main` and the helpers this example does not call are unused here.
 #![allow(dead_code)]
 
+// `pub` so that the other Hopper persistent ports (the FP8 2xAcc, FP8 GELU and grouped
+// GEMMs) reach the dense port's helpers through this file's copy.
 #[path = "hopper_gemm.rs"]
-mod hopper_gemm;
+pub mod hopper_gemm;
 
 use cute::cpasync;
 use cute::pipeline::{
@@ -734,12 +736,12 @@ impl HopperWgmmaGemmPersistentKernel {
 
 /// The elements of shared memory a staged layout spans: its cosize in whole
 /// swizzle periods (what `make_smem_tensor` allocates).
-fn smem_extent(layout: &ComposedLayout) -> usize {
+pub fn smem_extent(layout: &ComposedLayout) -> usize {
     layout.cosize().next_multiple_of(layout.swizzle().map_or(1, |sw| sw.period()))
 }
 
 /// A size known when the kernel is built.
-fn static_usize(e: IndexExpr) -> usize {
+pub fn static_usize(e: IndexExpr) -> usize {
     e.as_static().expect("a static size")
 }
 

@@ -53,10 +53,10 @@ fn persistent_skip_tile_example_on_the_simulator() {
     use ts_copy_persistent_skip_tile as ps;
     ps::run(ps::ROWS, ps::LOGICAL_TILES, ps::OVERLAUNCH_TILES, ps::CTAS);
     let a = ps::matrix(2, 2 * ps::TILE);
-    let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![0.0f32; a.len()])];
+    let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![F16::from_f32(0.0); a.len()])];
     let kernel = ps::build(2, 2, 3);
     TaskManager::verify_interleavings(&kernel, ps::launch(2), &mut args, &[7]).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(args[1].to_vec::<f32>(), a);
+    assert_eq!(args[1].to_vec::<F16>(), a);
 }
 
 #[test]

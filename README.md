@@ -197,6 +197,10 @@ in the FlashInfer ports had passed them. In particular:
   version of each (jax 0.12.1, apache-tvm-ffi 0.1.16) on one GPU
   ([scripts/bindings-check](scripts/bindings-check)), where XLA was also seen to record the call in
   a CUDA graph. Other versions are untried.
+* The ports of `dense_gemm_fp8_2xacc.py`, `dense_gemm_fp8_gelu_persistent.py` and `grouped_gemm.py`
+  (`hopper_fp8_2xacc_gemm`, `hopper_fp8_gelu_persistent_gemm`, `hopper_grouped_gemm`) were written
+  after the last H100 run: they pass in the simulator, assemble with `ptxas` and have had their
+  instructions compared with CuTe DSL's, but have not run on an SM90 GPU.
 * Multicast memory (`MulticastGroup`) has never run: it needs two or more NVLink-connected
   GPUs, and the machines used so far had one.
 

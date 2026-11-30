@@ -54,6 +54,16 @@ mod hopper_gemm;
 #[allow(clippy::duplicate_mod)]
 #[path = "../examples/hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
+// The Hopper FP8 2xAcc, FP8 GELU and grouped GEMM ports, which each load their own copies of the two above.
+#[allow(clippy::duplicate_mod)]
+#[path = "../examples/hopper_fp8_2xacc_gemm.rs"]
+mod hopper_fp8_2xacc_gemm;
+#[allow(clippy::duplicate_mod)]
+#[path = "../examples/hopper_fp8_gelu_persistent_gemm.rs"]
+mod hopper_fp8_gelu_persistent_gemm;
+#[allow(clippy::duplicate_mod)]
+#[path = "../examples/hopper_grouped_gemm.rs"]
+mod hopper_grouped_gemm;
 
 mod feature_kernels;
 mod math_cases;
@@ -3916,6 +3926,210 @@ fn hopper_persistent_gemm_in_ptx() {
             let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(flat.contains("setmaxnreg.dec.sync.aligned.u32 40;"), "{p}");
             assert!(flat.contains(&format!("setmaxnreg.inc.sync.aligned.u32 {inc};")), "{p}");
+            assemble_with_ptxas(&p, Arch::Sm90a, name);
+        }
+    }
+}
+
+/// The instructions every warp-specialised persistent Hopper kernel of the ports has: the register split, the
+/// WGMMA fence, issue, commit and wait, the plain or multicast TMA loads with their transaction count, the TMA
+/// stores in bulk groups and the deferred cluster init.
+fn persistent_hopper_patterns(
+    clustered: bool,
+    stores: usize,
+    loads_multicast: usize,
+    loads_plain: usize,
+    dims: &str,
+) -> Vec<(String, usize)> {
+    let load = |multicast: bool| {
+        format!(
+            "cp.async.bulk.tensor.{dims}.shared::cluster.global.tile.mbarrier::complete_tx::bytes{}",
+            if multicast { ".multicast::cluster" } else { "" }
+        )
+    };
+    let mut patterns = vec![
+        ("setmaxnreg.dec.sync.aligned.u32".into(), 1),
+        ("setmaxnreg.inc.sync.aligned.u32".into(), 1),
+        ("wgmma.commit_group.sync.aligned".into(), 2),
+        ("mbarrier.arrive.expect_tx.shared::cta.b64".into(), 1),
+        (load(true), loads_multicast),
+        (format!("{}\n", load(false)), loads_plain),
+        ("cp.async.bulk.commit_group".into(), stores),
+    ];
+    if clustered {
+        patterns.push(("barrier.cluster.arrive.relaxed".into(), 1));
+        patterns.push(("barrier.cluster.wait".into(), 1));
+    }
+    patterns
+}
+
+/// The number of non-overlapping occurrences of `pattern` in `ptx`.
+fn count_in(ptx: &str, pattern: &str) -> usize {
+    ptx.matches(pattern).count()
+}
+
+/// The FP8 2xAcc GEMM in sm_90a PTX, with every installed LLVM, and assembled by `ptxas` when there is one: the
+/// persistent kernel's register split, the WGMMAs of the prologue and the main loop into the temporary
+/// accumulator (8 or 4 per k-tile pass, twice), `wait_group(0)` and `wait_group(1)`, the promotion's
+/// element-wise adds and the scaling multiplies, the multicast TMA loads of a cluster and the TMA stores.
+#[test]
+fn hopper_fp8_2xacc_gemm_in_ptx() {
+    use hopper_fp8_2xacc_gemm::HopperFP8WarpSpecialized2xAccGemmKernel as Gemm;
+    // (tile, cluster, D, name, MMAs per pass, stores, register increase)
+    let one = Gemm::new((128, 128), (1, 2), 2, false, 4).setup(DType::F16);
+    let two = Gemm::new((128, 256), (2, 2), 1, true, 8).setup(DType::F32);
+    for (gemm, mmas, stores, inc, multicast, plain, name) in
+        [(&one, 16, 8, 248, 1, 1, "hopper_fp8_2xacc_gemm"), (&two, 8, 8, 232, 2, 0, "hopper_fp8_2xacc_gemm_2wg")]
+    {
+        let clustered = true;
+        let kernel = gemm.build();
+        for tc in installed_toolchains() {
+            let p = kernel.compile_ptx(&tc, Arch::Sm90a).unwrap_or_else(|e| panic!("{e}"));
+            for (pattern, n) in persistent_hopper_patterns(clustered, stores, multicast, plain, "3d") {
+                let got = count_in(&p, pattern.trim_end_matches("\n"));
+                if pattern.ends_with("\n") {
+                    // The plain load's text is a prefix of the multicast one's: count the lines without the suffix.
+                    let plain_only = p
+                        .lines()
+                        .filter(|l| l.contains(pattern.trim_end_matches("\n")) && !l.contains("multicast"))
+                        .count();
+                    assert_eq!(plain_only, n, "{pattern}\n{p}");
+                } else {
+                    assert_eq!(got, n, "{pattern}\n{p}");
+                }
+            }
+            assert_eq!(count_in(&p, "wgmma.mma_async.sync.aligned.m64n"), mmas, "{p}");
+            assert_eq!(count_in(&p, "cp.async.bulk.tensor.3d.global.shared::cta.tile.bulk_group"), stores, "{p}");
+            let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains("setmaxnreg.dec.sync.aligned.u32 40;"), "{p}");
+            assert!(flat.contains(&format!("setmaxnreg.inc.sync.aligned.u32 {inc};")), "{p}");
+            // The main loop waits for all but the last group, the promotion for all.
+            assert!(
+                flat.contains("wgmma.wait_group.sync.aligned 1;") && flat.contains("wgmma.wait_group.sync.aligned 0;"),
+                "{p}"
+            );
+            assert!(count_in(&p, "wgmma.fence.sync.aligned") >= 2, "{p}");
+            // The promotion adds the temporary accumulator element by element, and the scale multiplies.
+            assert!(count_in(&p, "add.f32") >= 64 && count_in(&p, "mul.f32") >= 64, "{p}");
+            assemble_with_ptxas(&p, Arch::Sm90a, name);
+        }
+    }
+}
+
+/// The FP8 GELU GEMM in sm_90a PTX, with every installed LLVM, and assembled by `ptxas` when there is one: the
+/// persistent kernel's instructions, the scale and the GELU on the accumulators, and the conversion to Float16 or
+/// BFloat16 for the stores.
+#[test]
+fn hopper_fp8_gelu_persistent_gemm_in_ptx() {
+    use hopper_fp8_gelu_persistent_gemm::{GeluKind, HopperFP8GeluPersistentGemmKernel as Gemm, Majors};
+    let erf = Gemm::new((128, 128), (1, 1), 1, true, GeluKind::Erf).setup(
+        DType::F8E4M3FN,
+        DType::F8E4M3FN,
+        DType::F16,
+        Majors::KKN,
+    );
+    let poly = Gemm::new((128, 256), (2, 1), 2, false, GeluKind::Poly11).setup(
+        DType::F8E4M3FN,
+        DType::F8E5M2,
+        DType::BF16,
+        Majors::KKN,
+    );
+    for (gemm, apply_scale, mmas, multicast, plain, inc, convert, name) in [
+        (&erf, true, 16, 0, 2, 248, "cvt.rn.f16x2.f32", "hopper_fp8_gelu_persistent_gemm"),
+        (&poly, false, 8, 1, 1, 232, "cvt.rn.bf16x2.f32", "hopper_fp8_gelu_persistent_gemm_poly11_2wg"),
+    ] {
+        let clustered = !std::ptr::eq(gemm, &erf);
+        let stores = 8;
+        let kernel = gemm.build(apply_scale);
+        for tc in installed_toolchains() {
+            let p = kernel.compile_ptx(&tc, Arch::Sm90a).unwrap_or_else(|e| panic!("{e}"));
+            for (pattern, n) in persistent_hopper_patterns(clustered, stores, multicast, plain, "3d") {
+                if pattern.ends_with("\n") {
+                    let plain_only = p
+                        .lines()
+                        .filter(|l| l.contains(pattern.trim_end_matches("\n")) && !l.contains("multicast"))
+                        .count();
+                    assert_eq!(plain_only, n, "{pattern}\n{p}");
+                } else {
+                    assert_eq!(count_in(&p, &pattern), n, "{pattern}\n{p}");
+                }
+            }
+            assert_eq!(count_in(&p, "wgmma.mma_async.sync.aligned.m64n"), mmas, "{p}");
+            assert!(count_in(&p, "cp.async.bulk.tensor.3d.global.shared::cta.tile.bulk_group") >= 8, "{p}");
+            let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains("setmaxnreg.dec.sync.aligned.u32 40;"), "{p}");
+            assert!(flat.contains(&format!("setmaxnreg.inc.sync.aligned.u32 {inc};")), "{p}");
+            assert!(
+                flat.contains("wgmma.wait_group.sync.aligned 1;") && flat.contains("wgmma.wait_group.sync.aligned 0;"),
+                "{p}"
+            );
+            assert!(count_in(&p, convert) >= 8, "{convert}\n{p}");
+            assemble_with_ptxas(&p, Arch::Sm90a, name);
+        }
+    }
+}
+
+/// The Hopper grouped GEMM in sm_90a PTX, with every installed LLVM, and assembled by `ptxas` when there is one:
+/// the per-group tensor-map rewrites (`tensormap.replace` of the address, the extents and the strides, released
+/// and acquired), the descriptor prefetches, the loads and stores through them, the named barrier of the
+/// delegated initialisation, and the group search's warp shuffles.
+#[test]
+fn hopper_grouped_gemm_in_ptx() {
+    use cute::utils::TensorMapUpdateMode::{GMEM, SMEM};
+    use hopper_grouped_gemm::{HopperGroupedGemmPersistentKernel as Gemm, Majors};
+    let smem =
+        Gemm::new(DType::F32, (128, 128), (2, 1), 4, SMEM).setup(DType::F16, DType::F16, DType::F16, Majors::KKN);
+    let gmem =
+        Gemm::new(DType::F32, (128, 256), (1, 1), 3, GMEM).setup(DType::F16, DType::F16, DType::F16, Majors::KKN);
+    for (gemm, inc, barrier, name) in
+        [(&smem, 248, true, "hopper_grouped_gemm"), (&gmem, 232, false, "hopper_grouped_gemm_gmem_2wg")]
+    {
+        let kernel = gemm.build();
+        for tc in installed_toolchains() {
+            let p = kernel.compile_ptx(&tc, Arch::Sm90a).unwrap_or_else(|e| panic!("{e}"));
+            for pattern in [
+                "setmaxnreg.dec.sync.aligned.u32",
+                "setmaxnreg.inc.sync.aligned.u32",
+                "wgmma.fence.sync.aligned",
+                "wgmma.mma_async.sync.aligned.m64n",
+                "wgmma.commit_group.sync.aligned",
+                "wgmma.wait_group.sync.aligned",
+                "cp.async.bulk.tensor.3d.shared::cluster.global.tile.mbarrier::complete_tx::bytes",
+                "mbarrier.arrive.expect_tx.shared::cta.b64",
+                "cp.async.bulk.tensor.3d.global.shared::cta.tile.bulk_group",
+                "cp.async.bulk.commit_group",
+                "cp.async.bulk.wait_group.read",
+                "prefetch.tensormap",
+                "tensormap.replace.tile.global_address.global.b1024.b64",
+                "tensormap.replace.tile.global_dim.global.b1024.b32",
+                "tensormap.replace.tile.global_stride.global.b1024.b64",
+                "fence.proxy.tensormap::generic.release.gpu",
+                "fence.proxy.tensormap::generic.acquire.gpu",
+                "shfl.sync",
+                "vote.sync.ballot",
+            ] {
+                assert!(p.contains(pattern), "{pattern}\n{p}");
+            }
+            // A cluster of 2 CTAs initialises its barriers behind a deferred cluster arrive and wait.
+            assert_eq!(
+                p.contains("barrier.cluster.arrive.relaxed") && p.contains("barrier.cluster.wait"),
+                !std::ptr::eq(gemm, &gmem),
+                "{p}"
+            );
+            // The A, B and C descriptors' replaces: address, 3 extents and 2 strides each (3 tensors).
+            assert_eq!(count_in(&p, "tensormap.replace.tile.global_address"), 3, "{p}");
+            assert_eq!(count_in(&p, "tensormap.replace.tile.global_dim"), 9, "{p}");
+            assert_eq!(count_in(&p, "tensormap.replace.tile.global_stride"), 6, "{p}");
+            assert_eq!(count_in(&p, "prefetch.tensormap"), 3, "{p}");
+            // The descriptors live in global memory: no copy through shared memory in the default switches.
+            assert!(!p.contains("tensormap.cp_fenceproxy"), "{p}");
+            let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains("setmaxnreg.dec.sync.aligned.u32 40;"), "{p}");
+            assert!(flat.contains(&format!("setmaxnreg.inc.sync.aligned.u32 {inc};")), "{p}");
+            // SMEM mode: the delegated initialisation's named barrier (32 DMA threads and the MMA threads).
+            let mma_threads = if inc == 248 { 128 } else { 256 };
+            let named = format!("bar.sync 2, {};", mma_threads + 32);
+            assert_eq!(flat.contains(&named), barrier, "{named}\n{p}");
             assemble_with_ptxas(&p, Arch::Sm90a, name);
         }
     }

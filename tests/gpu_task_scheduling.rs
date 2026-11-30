@@ -81,9 +81,9 @@ fn gpu_task_manager_kernels() {
 
     use ts_copy_persistent_skip_tile as ps;
     let a = ps::matrix(8, 5 * ps::TILE);
-    let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![0.0f32; a.len()])];
+    let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![F16::from_f32(0.0); a.len()])];
     ps::build(8, 5, 4).run_cuda(&ctx, &tc, ps::launch(3), &mut args).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(args[1].to_vec::<f32>(), ps::reference(&a));
+    assert_eq!(args[1].to_vec::<F16>(), ps::reference(&a));
 
     let a = ramp_i32(ST_ROWS * ST_COLS);
     let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&vec![0i32; ST_ROWS * ST_COLS])];

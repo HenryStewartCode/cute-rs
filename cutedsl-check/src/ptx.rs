@@ -64,8 +64,14 @@ mod export_to_c;
 mod fp4_x2_tensor;
 #[path = "../../examples/hopper_fmha.rs"]
 mod hopper_fmha;
+#[path = "../../examples/hopper_fp8_2xacc_gemm.rs"]
+mod hopper_fp8_2xacc_gemm;
+#[path = "../../examples/hopper_fp8_gelu_persistent_gemm.rs"]
+mod hopper_fp8_gelu_persistent_gemm;
 #[path = "../../examples/hopper_gemm.rs"]
 mod hopper_gemm;
+#[path = "../../examples/hopper_grouped_gemm.rs"]
+mod hopper_grouped_gemm;
 #[path = "../../examples/hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
 #[path = "../../examples/pipeline_software_fill.rs"]
@@ -179,6 +185,41 @@ fn pairs() -> Vec<Pair> {
             hopper_persistent_gemm::HopperWgmmaGemmPersistentKernel::new(DType::F32, (128, 128), (2, 1), 1, true)
                 .setup(DType::F16, DType::F16, DType::F16, hopper_persistent_gemm::Majors::KKN)
                 .build()
+        }),
+        pair("hopper_fp8_2xacc_gemm", Arch::Sm90a, || {
+            hopper_fp8_2xacc_gemm::HopperFP8WarpSpecialized2xAccGemmKernel::new((128, 128), (1, 2), 1, true, 4)
+                .setup(DType::F16)
+                .build()
+        }),
+        pair("hopper_fp8_gelu_persistent_gemm", Arch::Sm90a, || {
+            use hopper_fp8_gelu_persistent_gemm as g;
+            g::HopperFP8GeluPersistentGemmKernel::new((128, 128), (1, 1), 1, true, g::GeluKind::Erf)
+                .setup(DType::F8E4M3FN, DType::F8E4M3FN, DType::F16, g::Majors::KKN)
+                .build(true)
+        }),
+        pair("hopper_grouped_gemm.1x1", Arch::Sm90a, || {
+            use hopper_grouped_gemm as g;
+            g::HopperGroupedGemmPersistentKernel::new(
+                DType::F32,
+                (128, 128),
+                (1, 1),
+                2,
+                cute::utils::TensorMapUpdateMode::SMEM,
+            )
+            .setup(DType::F16, DType::F16, DType::F16, g::Majors::KKN)
+            .build()
+        }),
+        pair("hopper_grouped_gemm.2x1", Arch::Sm90a, || {
+            use hopper_grouped_gemm as g;
+            g::HopperGroupedGemmPersistentKernel::new(
+                DType::F32,
+                (128, 128),
+                (2, 1),
+                2,
+                cute::utils::TensorMapUpdateMode::SMEM,
+            )
+            .setup(DType::F16, DType::F16, DType::F16, g::Majors::KKN)
+            .build()
         }),
         pair("hopper_fmha", Arch::Sm90a, || {
             let p = hopper_fmha::Problem::new(1, 128, 128, 16, 16, 128);

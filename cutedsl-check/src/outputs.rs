@@ -83,6 +83,8 @@ mod tma_copy;
 mod tma_transpose;
 #[path = "../../examples/ts_copy_grid_stride.rs"]
 mod ts_copy_grid_stride;
+#[path = "../../examples/ts_copy_persistent_skip_tile.rs"]
+mod ts_copy_persistent_skip_tile;
 #[path = "../../examples/ts_copy_tma.rs"]
 mod ts_copy_tma;
 #[path = "../../examples/ts_merge_copy.rs"]
@@ -393,6 +395,7 @@ fn runner(example: &str) -> Option<Runner> {
         "cute_ext_sgemm" => run_cute_ext_sgemm,
         "call_bypass_dlpack" => run_call_bypass_dlpack,
         "ts_copy_grid_stride" => run_ts_copy_grid_stride,
+        "ts_copy_persistent_skip_tile" => run_ts_copy_persistent_skip_tile,
         "hopper_gemm" => run_hopper_gemm,
         "hopper_persistent_gemm" => run_hopper_persistent_gemm,
         "hopper_fmha" => run_hopper_fmha,
@@ -818,6 +821,23 @@ fn run_ts_copy_grid_stride(case: &Case, dev: &Device, sim: bool) -> Result<Vec<P
     let kernel = ts_copy_grid_stride::build(n, warps, 1, None);
     let cfg = ts_copy_grid_stride::launch(blocks, warps);
     Ok(vec![simple("ts_copy_grid_stride", launch(dev, &kernel, cfg, &args, sim)?, &[1], vec![src.f64s()])])
+}
+
+/// The persistent skip-tile copy on 64-column tiles with 3 persistent CTAs (the tutorial's tiles are 128
+/// columns, one CTA each; the copied matrix is the same).
+fn run_ts_copy_persistent_skip_tile(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use ts_copy_persistent_skip_tile as ps;
+    let (rows, cols, overlaunch): (usize, usize, usize) =
+        (case.param("rows"), case.param("cols"), case.param("overlaunch"));
+    let a = case.input("a");
+    let args = vec![a.arg(), sentinel_arg(case, "b")];
+    let kernel = ps::build(rows, cols / ps::TILE, overlaunch);
+    Ok(vec![simple(
+        "ts_copy_persistent_skip_tile",
+        launch(dev, &kernel, ps::launch(3), &args, sim)?,
+        &[1],
+        vec![a.f64s()],
+    )])
 }
 
 /// `AxB` of a parameter such as `tile 128x64`.

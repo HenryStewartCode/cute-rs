@@ -6,6 +6,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- `examples/ts_copy_persistent_skip_tile.rs` copies Float16, as the tutorial does (it copied
+  Float32); its output is now compared with CuTe DSL's and is identical.
 - tcgen05's `tile_to_mma_shape` gives the stage count one mode (`2:S`), as CuTe does; it left two,
   `(1,2):(0,S)`, so the shared-memory layouts and descriptors differed from CuTe DSL's in form.
 - `examples/hopper_fmha.rs` takes the precise logarithm for the log-sum-exp, as the original
@@ -93,6 +95,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- Ports of the three Hopper examples that had none: `examples/hopper_fp8_2xacc_gemm.rs`
+  (`dense_gemm_fp8_2xacc.py`), `examples/hopper_fp8_gelu_persistent_gemm.rs`
+  (`dense_gemm_fp8_gelu_persistent.py`) and `examples/hopper_grouped_gemm.rs` (`grouped_gemm.py`).
+  Simulated, assembled and compared with CuTe DSL's instructions; not yet run on an SM90 GPU.
 - `cutedsl-check`: the `cute_ext` and mixed-input examples' instructions, the CLC and grouped
   schedulers, pipelines that move data, and TMA atoms with their tensor maps, descriptor
   fragments and `make_tmem_copy` (`gen_tma.py`, `cutedsl-check tma`); `docs/testing.md`.
