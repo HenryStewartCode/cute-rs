@@ -54,6 +54,7 @@ impl<'a> Machine<'a> {
         self.clocks = vec![vec![0; slots]; count * w];
         self.init_clocks = vec![vec![0; slots]; count * w];
         self.fence_release = vec![None; count * w];
+        self.peer_cta_release_waits.clear();
         self.pending_acquire = vec![None; count * w];
         self.bulk_time = vec![0; count];
         self.named = vec![vec![NamedState::default(); 16]; count];
@@ -135,6 +136,7 @@ impl<'a> Machine<'a> {
             self.clocks[k][slot] = 1;
             self.init_clocks[k].fill(0);
             self.fence_release[k] = None;
+            self.peer_cta_release_waits.remove(&k);
             self.pending_acquire[k] = None;
             self.proxy_fences[k].clear();
         }

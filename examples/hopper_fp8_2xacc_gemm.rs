@@ -61,6 +61,11 @@
 //!   scales its f64 GEMM by the Float32 product of the scales.
 //! * The multicast mask of an operand that is not multicast is not passed.
 //!
+//! A peer CTA's stage is released at CTA scope, as in the example; the simulator holds
+//! that to the PTX memory model, so some schedules report a race once stages are reused,
+//! with a note on why (docs/limitations.md). `peer_release_cluster_scope` releases at
+//! cluster scope instead.
+//!
 //! Run with `cargo run --release --example hopper_fp8_2xacc_gemm` (on the
 //! simulator).
 

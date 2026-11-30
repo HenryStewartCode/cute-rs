@@ -183,6 +183,20 @@
   `mbarrier_test_wait` on SM80). Cluster barriers are missing.
   `block_idx_in_cluster`, `cluster_size` and `aggr_smem_size` are simulated
   and assemble for sm_90 and newer, but no SM90 GPU has run them.
+  An arrival on a peer CTA's mbarrier at CTA scope (`mbarrier.arrive.shared::cluster`
+  with the default `.cta` scope), which CuTe DSL's and CUTLASS's `PipelineTmaAsync` use to
+  hand a stage back and the Hopper GEMM ports now use too
+  (`PipelineTmaAsyncOptions::peer_release_cta_scope`), orders nothing for the other CTA
+  in the simulator, as in the PTX memory model, whose release orders only accesses within
+  its scope. Once stages are reused, some schedules therefore report a data race at the
+  producer's next TMA write, although such kernels run correctly on hardware: for example
+  `hopper_persistent_gemm` with a 128x128 tile, a 1x2 cluster, one resident cluster and a
+  200x264x256 problem under `Schedule::Random { seed: 2 }`. The report then ends with a note
+  that names the arrival; it is added only when the warp that raced waited on an mbarrier
+  phase such an arrival completed. The cluster-scope arrival
+  (`mbarrier.arrive.release.cluster`, the library's default, and the ports'
+  `peer_release_cluster_scope = true`) removes the race, at the cost of a `MEMBAR.ALL.GPU`
+  per release on sm_90.
   `Kernel::compile_with` and `compile_ptx` check a kernel against its
   target; `Toolchain::compile_ptx` compiles raw MLIR unchecked, at the
   default options. Bulk copies to global memory, bulk async-groups and

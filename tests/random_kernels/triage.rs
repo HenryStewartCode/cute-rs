@@ -101,15 +101,15 @@ pub fn verdict(key: &str) -> &'static str {
     } else if has("(tensor core)") {
         "allowed: tensor-core arithmetic"
     } else if has("[trip count after lop3]") {
-        "toolchain: ptxas merges a lop3 with a repeated operand"
+        "toolchain: lop3 with a repeated operand, then or"
     } else if has("unclamped") && has("operand out of range or NaN") {
         "allowed: float to integer out of range (poison)"
     } else if has("(a widening of abs.f32)") {
-        "toolchain: ptxas folds abs.f32 into cvt.f64.f32 (a NaN keeps its sign and payload)"
+        "toolchain: abs.f32 then cvt.f64.f32 (the device's NaN keeps its sign and payload)"
     } else if key.starts_with("probe") {
         "allowed: undefined (MIN / -1, the probe)"
     } else if has("i32 of Abs") || has("i32 of Neg") {
-        "toolchain: ptxas abs.s16/neg.s16 of MIN"
+        "toolchain: abs.s16/neg.s16 of MIN, then a signed use"
     } else if has("[NaN payload]")
         && (has("(operands computed from constants)")
             || has("(a constant NaN operand)")
@@ -123,24 +123,24 @@ pub fn verdict(key: &str) -> &'static str {
     } else if has("[NaN payload]") && (has(" f64") || has(".f64") || has("f64->")) {
         "allowed: which NaN of several (Float64)"
     } else if has("[after lop3]") {
-        "toolchain: ptxas merges a lop3 with a repeated operand"
+        "toolchain: lop3 with a repeated operand, then or"
     } else if has("[compare of sin/cos.approx]") {
-        "toolchain: ptxas takes sin/cos.approx of inf or NaN to be in [-1, 1]"
+        "toolchain: sin/cos.approx of inf or NaN compared as if in [-1, 1]"
     } else if has("[bfe of a constant]") {
-        "toolchain: ptxas expands bfe.u32 of a constant with a position past the width wrongly"
+        "toolchain: bfe.u32 of a constant with a position past the width (sm_90)"
     } else if has("[narrow integer converted from a float]") {
-        "toolchain: ptxas (sm_90) uses a cvt.rzi.s8/s16 result without its sign extension"
+        "toolchain: cvt.rzi.s8/s16 result used without its sign extension (sm_90)"
     } else if key.starts_with("HalfInst")
         && !has("[NaN payload]")
         && (has("(operands computed from constants)")
             || has("(two constant operands)")
             || has("(an operand used twice)"))
     {
-        "toolchain: ptxas folds fma.rn.bf16x2 of constants"
+        "toolchain: fma.rn.bf16x2 of constants"
     } else if has("[sat after wrap]") {
-        "toolchain: ptxas folds sub.sat(x + d, d)"
+        "toolchain: sub.sat(x + d, d) gives x"
     } else if has("[through f16]") {
-        "toolchain: LLVM folds an int -> f16 -> float chain"
+        "toolchain: LLVM drops the f16 step of an int -> f16 -> float chain"
     } else {
         "CHECK"
     }
@@ -365,9 +365,8 @@ fn root_key(
                 || matches!(defs.get(b), Some(Op::Select { on_true, on_false, .. }) if on_true == a || on_false == a)
         })
     });
-    // A Float32 absolute value widened to Float64, which ptxas assembles as a conversion with
-    // an absolute-value modifier: a NaN keeps its sign and payload, where abs.f32 gives the
-    // canonical NaN.
+    // A Float32 absolute value widened to Float64, after which the device's NaN keeps its sign
+    // and payload, where the simulator's abs.f32 gives the canonical NaN.
     let widened_abs = matches!(defs.get(&slot.value), Some(Op::Cast { x, result }) if ir.dtype(*result) == DType::F64
         && matches!(defs.get(x), Some(Op::FloatInst { func: cute::ir::FloatFn::Abs, .. })));
     // A product with a Boolean converted to a float, which LLVM turns into a select.
@@ -577,7 +576,7 @@ fn special_pattern(case: &Case, slot: &super::prog::Slot, defs: &HashMap<ValueId
         Some(Op::IntInst { func: IntFn::MulWide, args, .. }) if args.iter().any(&narrow_from_float) => {
             " [narrow integer converted from a float]".into()
         }
-        // bfe of a constant, which ptxas expands into byte permutes and shifts.
+        // bfe of a constant, which the sm_90 machine code expands into byte permutes and shifts.
         Some(Op::IntInst { func: IntFn::Bfe, args, .. }) if case.constants.contains_key(&args[0]) => {
             " [bfe of a constant]".into()
         }

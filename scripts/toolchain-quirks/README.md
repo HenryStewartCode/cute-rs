@@ -1,0 +1,35 @@
+# Toolchain reproducers
+
+The PTX here is cute-rs's own, as it ran in the random-kernel runs of 2026-11-29 on an
+RTX 2000 Ada (sm_89) and an H100 PCIe (sm_90), unchanged apart from a first comment line
+that says where it comes from. [docs/toolchain-quirks.md](../../docs/toolchain-quirks.md)
+describes each pattern and how sure the evidence is. The runner is
+`tests/gpu_toolchain_quirks.rs`:
+
+```bash
+cargo test --release --features cuda --test gpu_toolchain_quirks -- --ignored --nocapture
+```
+
+It loads each file with the driver's JIT (as the recorded runs did), launches it on the
+inputs below and prints the defined value, the device's value and whether the pattern shows.
+It reports and does not fail. The runner itself has not been run on a GPU yet; the kernels
+it loads have.
+
+Each stand-alone kernel runs one block of 32 threads; thread `i` takes row `i % rows`. All
+values are bit patterns in hexadecimal.
+
+| # | File | Target | Inputs | Defined | Device (recorded) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `abs_i16_sext.ptx` | sm_89 | i16 `8000` / `7fff` / `ffff` / `5` | i32 `ffff8000` / `7fff` / `1` / `5` | `00008000` / `7fff` / `1` / `5` (Ada) |
+| 2 | `add_then_sub_sat.ptx` | sm_89 | (x, d) = (`3fffff80`, `7f000001`) / (`7ffffff0`, `20`) / (`3`, `4`) | `80000000` / `80000000` / `3` (if `add.s32` wraps) | `3fffff80` / `7ffffff0` / `3` (Ada) |
+| 3 | `lop3_or.ptx` | sm_89 | (a, b) = (`fffffffd`, `ffffffe0`) / (`7fffffff`, `ffffffe1`) / (`12345678`, `0f0f0f0f`) | b: `ffffffe0` / `ffffffe1` / `0f0f0f0f` | a \| b: `fffffffd` / `ffffffff` / `1f3f5f7f` (Ada) |
+| 4 | `sin_approx_gt.ptx` | sm_89 | f32 `7f800000` (inf) / `7fc00000` (NaN) / `3f800000` (1) | `0` / `0` / `1` | `1` / `1` / `1` (Ada) |
+| 5 | none saved | | | | |
+| 6 | `bf16_i32_f16_f32.ptx` | sm_89 | bf16 `4780` (65536) / `4700` / `3f80` | `7f800000` (inf) / `47000000` / `3f800000` by the LLVM IR; the PTX has no Float16 step | `47800000` / `47000000` / `3f800000` (Ada) |
+| 7 | `rk_4_2911.ptx` | sm_90 | the generator's, seed 4, kernel 2911 (sm_89 instructions) | argument 5 (Bool), 14 elements (listed in the runner) | all 14 the other way (H100) |
+| 8 | `abs_f32_to_f64.ptx` | sm_90 | f32 `7fa00001` / `ffa00001` / `7fc00001` / `ffc01234` / `7fffffff` | some NaN (unspecified by the ISA); the simulator gives `7fffffffe0000000` | `7ffc000020000000` / `fffc000020000000` / `7ff8000020000000` / `fff8024680000000` / `7fffffffe0000000` (H100) |
+| 9 | `rk_11_1741.ptx` | sm_90 | the generator's, seed 11, kernel 1741 (sm_90 instructions) | argument 10 (u32), 30 elements `3t` (the `bfe.u32` results) | all 30 the other way (H100, built for sm_90a) |
+
+For 7 and 9 the runner rebuilds the inputs with the generator in `tests/random_kernels/`,
+and a test without a GPU checks that they hash to the recorded run's inputs and that the
+simulator gives the defined values.

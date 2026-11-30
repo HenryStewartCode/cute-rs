@@ -275,6 +275,24 @@ fn mixed_sizes(this: &str, unit: u8, other: &str, other_unit: u8) -> String {
     )
 }
 
+/// The note a data race report gets when the racing warp waited on an mbarrier phase that a
+/// thread of CTA `rank` completed with an arrival at CTA scope on this CTA's mbarrier (at
+/// `loc`): the likely cause, and the option that changes it. The report's first line is
+/// unchanged.
+fn peer_release_note(loc: crate::ir::Loc, rank: usize) -> String {
+    format!(
+        "\nnote: this warp waited on an mbarrier phase that CTA {rank} of the cluster completed by releasing this \
+         CTA's mbarrier at CTA scope ({}:{}, an mbarrier.arrive.shared::cluster with the default .cta scope). In the PTX \
+         memory model such an arrival does not order the other CTA's accesses before this warp's: that takes a \
+         release at cluster scope (mbarrier.arrive.release.cluster), so the simulator does not count it. NVIDIA's \
+         CuTe DSL and CUTLASS kernels release a peer CTA's stage this way, and it runs correctly on hardware. \
+         PipelineTmaAsyncOptions::peer_release_cta_scope = false (the default) gives the cluster-scope arrival; \
+         the Hopper GEMM examples take it with peer_release_cluster_scope = true (docs/limitations.md).",
+        loc.file(),
+        loc.line()
+    )
+}
+
 /// What a strong write that published a clock left on a byte of memory:
 /// the publishing warp (by block rank and warp) and the clock.
 #[derive(Clone)]
@@ -768,6 +786,11 @@ struct Mbarrier {
     /// the phase's completion publishes.
     release: Vec<u32>,
     completed: Vec<u32>,
+    /// The first arrival of the current phase, and of the last completed one, by a thread of
+    /// another CTA at CTA scope, which publishes nothing to this CTA: where it is in the
+    /// source, and the arriving CTA's rank in the cluster.
+    peer_cta_release: Option<(Loc, usize)>,
+    completed_peer_cta_release: Option<(Loc, usize)>,
     /// For each warp of the mbarrier's block, the phases it has seen
     /// complete through its own successful waits: `(the warp's own clock
     /// then, completed phases)`, in order. Another warp knows of them once
@@ -789,6 +812,7 @@ impl Mbarrier {
             self.arrivals_left = self.arrivals_per_phase;
             self.phase += 1;
             self.completed = std::mem::replace(&mut self.release, vec![0; self.completed.len()]);
+            self.completed_peer_cta_release = self.peer_cta_release.take();
         }
         done
     }
@@ -1057,6 +1081,11 @@ pub(super) struct Machine<'a> {
     /// Each warp's clock at its last fence, which its strong writes publish
     /// (the PTX memory model's `fence; st.relaxed` release pattern).
     fence_release: Vec<Option<Rc<[u32]>>>,
+    /// By warp (clock index): the first mbarrier phase it waited on that a thread of another
+    /// CTA completed with a CTA-scope arrival, which orders nothing for this CTA: where that
+    /// arrival is in the source, and the arriving CTA's rank. A race report by the warp says so
+    /// ([`peer_release_note`]).
+    peer_cta_release_waits: HashMap<usize, (crate::ir::Loc, usize)>,
     /// The clocks released on what each warp's strong loads read since its
     /// last fence, which its next fence acquires (`ld.relaxed; fence`).
     pending_acquire: Vec<Option<Vec<u32>>>,
@@ -1684,6 +1713,7 @@ impl<'a> Machine<'a> {
             addrs,
             releases: HashMap::new(),
             fence_release: Vec::new(),
+            peer_cta_release_waits: HashMap::new(),
             pending_acquire: Vec::new(),
             init_clocks: Vec::new(),
             smem_target: None,
@@ -1867,6 +1897,11 @@ impl<'a> Machine<'a> {
         let mut message: String = message.into();
         if let Some(path) = self.loc.and_then(|loc| self.ir.scope_path_at(loc)) {
             message.push_str(&format!(" (in profiling scope `{path}`)"));
+        }
+        if message.starts_with("data race")
+            && let Some(&(loc, rank)) = thread.and_then(|t| self.peer_cta_release_waits.get(&self.clock_index(t)))
+        {
+            message.push_str(&peer_release_note(loc, rank));
         }
         SimError {
             message,

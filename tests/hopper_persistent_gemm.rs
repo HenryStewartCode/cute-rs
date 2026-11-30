@@ -122,6 +122,35 @@ fn two_warpgroups_and_bfloat16() {
     check_all(&bf16, &[((128, 256, 64, 1), 1)]);
 }
 
+/// The port releases a peer CTA's stage at CTA scope, as CuTe DSL's example does. The PTX
+/// memory model needs cluster scope for that arrival to order the peer's reads before the
+/// next TMA write, so once stages are reused some schedules show a race: the report keeps its
+/// first line and says why in a note, and the cluster-scope arrival leaves no race.
+#[test]
+fn cta_scope_peer_release_race_explains_itself() {
+    let mut g = f16(Majors::KKN, (128, 128), (1, 2), 1, true);
+    let problem = Problem::new(200, 264, 256, 1);
+    let opts = SimOptions { schedule: Schedule::Random { seed: 2 }, ..SimOptions::default() };
+    let kernel = g.build();
+    let mut args = g.inputs(&problem);
+    let e = kernel.simulate_with(g.launch(200, 264, 1, 1), &mut args, &opts).expect_err("a race");
+    let first = e.message.lines().next().unwrap_or_default();
+    assert_eq!(
+        first,
+        "data race: warp 0 overwrites smem0[1024], which a bulk copy wrote, without having waited for the mbarrier \
+         phase the copy completed",
+        "{e}"
+    );
+    let note = e.message.lines().nth(1).unwrap_or_default();
+    assert!(note.starts_with("note: this warp waited on an mbarrier phase that CTA 1 of the cluster"), "{e}");
+    // Where the arrival is: the example's call of `consumer_release`, not the pipeline's code.
+    assert!(note.contains("examples/hopper_persistent_gemm.rs:"), "{e}");
+    assert!(!note.contains("tma_pipeline.rs"), "{e}");
+    assert!(note.contains("cluster scope") && note.contains("peer_release_cluster_scope = true"), "{e}");
+    g.base.peer_release_cluster_scope = true;
+    g.run_with(&g.build(), &problem, 1, &opts);
+}
+
 /// Restarting the MMA warpgroups' pipeline states on every tile (the
 /// mistake) puts them out of phase with the loads: the simulator does not
 /// let it through.

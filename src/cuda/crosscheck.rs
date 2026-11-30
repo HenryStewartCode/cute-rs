@@ -59,10 +59,10 @@
 //!   value, and zero for NaN, as `cvt.rzi` does), the signed division of the most negative
 //!   value by -1 (the simulator wraps; LLVM may drop the store of the result), and everything
 //!   computed from such a value;
-//! * code that ptxas or LLVM compiles to something other than what its PTX or LLVM IR
-//!   defines (`verdict` in `tests/random_kernels/triage.rs` lists the patterns seen, each a
-//!   `toolchain:` class), such as `abs.f32` folded into a following `cvt.f64.f32` so that a
-//!   NaN keeps its sign and payload.
+//! * code that the driver's compiler or LLVM compiles to something other than what its PTX
+//!   or LLVM IR defines (`verdict` in `tests/random_kernels/triage.rs` lists the patterns
+//!   seen, each a `toolchain:` class), such as `abs.f32` followed by `cvt.f64.f32`, where the
+//!   device's NaN keeps its sign and payload.
 
 use std::cell::RefCell;
 use std::io::Write;

@@ -1,0 +1,312 @@
+# Toolchain quirks seen in the random-kernel runs
+
+The random-kernel runs of 2026-11-29 ([testing.md](testing.md#random-kernels)) compared the
+simulator with an RTX 2000 Ada and an H100 on generated kernels. In nine patterns the
+device's result was not the one the simulator computes from the PTX, and the difference
+traced back to what the compilers made of that PTX (or, once, of the LLVM IR before it),
+not to cute-rs or the simulator. This page gives, for each, the instructions, the inputs,
+the value the PTX ISA defines, the value the device gave, the machine code where it was
+saved, where it was seen, and how sure the evidence is. They are observations of particular
+instruction sequences; only where the ISA's text leaves one result possible is a pattern
+called a fault, and that is said for each.
+
+The PTX files are in [`scripts/toolchain-quirks/`](../scripts/toolchain-quirks/), with a
+table of inputs and values; the runner is `tests/gpu_toolchain_quirks.rs`:
+
+```bash
+cargo test --release --features cuda --test gpu_toolchain_quirks -- --ignored --nocapture
+```
+
+It prints each pattern's defined and device values and whether this device and toolchain
+show it, and does not fail when a pattern is absent. **The committed runner has not been run
+on a GPU.** The kernels it loads have: each file is the PTX that ran (with one exception,
+pattern 9, said there), and the device values below are the recorded ones.
+
+## Where and with what
+
+| | RTX 2000 Ada | H100 PCIe |
+| --- | --- | --- |
+| Device | sm_89, compute capability 8.9 | sm_90, compute capability 9.0 |
+| PTX from | mlir-opt and LLVM 22 (22.1.8 in the pod's environment log of 2026-11-25) | Ubuntu LLVM 22.1.8 |
+| Compiled to machine code by | the driver's JIT | the driver's JIT |
+| Driver | 595.112.07 (nvidia-smi: CUDA 13.2), as the pod's log of 2026-11-25 records; the 2026-11-29 runs did not log it | 595.112.07 (CUDA 13.2), logged 2026-11-29 |
+| `ptxas` on the machine | CUDA 12.8 (`cuda_12.8.r12.8/compiler.35583870_0`) | the same |
+
+cute-rs leaves PTX to the driver unless `ptxas` is asked for (`CompileOptions::use_ptxas`),
+and neither the cross-check nor the reproducers asked: every device value here comes from
+code the driver's JIT compiled. `ptxas` 12.8 was used only to look at the machine code
+(SASS) of two kernels and in the `bfe.u32` sweep on the Ada. Where this page shows SASS, it
+is `ptxas` 12.8's for the same PTX, which is not necessarily what the JIT made.
+
+On the H100 the cross-check compiled every generated kernel for sm_90a (the device's own
+target), whether the generator made it with sm_89 instructions only or with sm_90 ones; the
+reproducers were compiled for sm_90.
+
+How sure, in three grades:
+
+* **stand-alone**: reproduced in a small kernel of its own on a device;
+* **generated only**: seen inside generated kernels, not in a small one;
+* **one GPU**: not tried, or not reproduced, on the other GPU.
+
+## 1. `abs.s16` or `neg.s16` of -32768, then a signed use
+
+[`abs_i16_sext.ptx`](../scripts/toolchain-quirks/abs_i16_sext.ptx) (sm_89):
+
+```
+ld.global.b16   %rs1, [%rd6];
+abs.s16         %rs2, %rs1;
+cvt.s32.s16     %r5, %rs2;
+st.global.b32   [%rd8], %r5;
+```
+
+Input 0x8000 (-32768): defined 0xffff8000, device 0x00008000 (+32768). The other rows
+(32767, -1, 5) agree. The same run showed it with `neg.s16` then `cvt.s32.s16` (0x00008000),
+`abs.s16` then `shr.s16 15` (defined 0xffff, device 0x0001), and `neg.s16` then
+`max.s16` with 0x0f35 (defined 0x0f35, device 0x8000); `abs.s32` then `max.s32` was right.
+
+The ISA does not say what `abs.s16` or `neg.s16` give for -32768, but whatever 16-bit value
+they give, `cvt.s32.s16` sign-extends it and cannot give +32768, a 16-bit `shr.s16` by 15
+gives 0 or -1, and `max.s16` of 0x0f35 and anything is at least 0x0f35. So the defined
+results are unambiguous and these are faults. No SASS was saved.
+
+Seen: Ada, stand-alone, 2026-11-29; in 111 generated kernels of seed 4 on the Ada, and in
+generated kernels of every H100 run (about 115 per 3,000). **Stand-alone on the Ada;
+generated only on the H100.**
+
+## 2. `add.s32` that wraps, then `sub.sat.s32` of the same operand
+
+[`add_then_sub_sat.ptx`](../scripts/toolchain-quirks/add_then_sub_sat.ptx) (sm_89):
+
+```
+add.s32         %r2, %r3, %r8;
+sub.sat.s32     %r1, %r2, %r3;
+```
+
+With `%r8` = x and `%r3` = d: x = 0x3fffff80, d = 0x7f000001 (x + d wraps to 0xbeffff81):
+device 0x3fffff80; x = 0x7ffffff0, d = 0x20: device 0x7ffffff0; x = 3, d = 4: 3. The device
+returns x, which is what `(x + d) - d` is in exact arithmetic. If `add.s32` wraps, the
+saturating subtraction of the wrapped sum gives 0x80000000 in both rows, which the simulator
+gives. The same run showed `sub.s32` then `add.sat.s32` (x = 0x80000010, d = 0x20: device
+0x80000010, 0x7fffffff if the subtraction wraps) and `mad24.hi.s32` then `sub.sat.s32`.
+
+The ISA gives `add` as `d = a + b` and says `.sat` "limits result to MININT..MAXINT (no
+overflow)"; it does not state outright that the plain form wraps. Reading it so (the
+destination is 32 bits, and `.sat` exists to avoid the wrap), the result is defined and the
+device's is wrong; but since the text does not say it, this page does not call it a fault.
+`docs/testing.md` says the pair "is folded to r8": the device's value is `r8`'s, but no SASS
+was saved, so the folding is an inference.
+
+Seen: Ada, stand-alone, 2026-11-29; in generated kernel rk_3_1509 (seed 3) on the Ada with
+the same operands; on the H100 in rk_11_1920 (`sub.sat` of 0x7fffffe1 and -32: device
+0x80000001, defined 0x7fffffff). **Stand-alone on the Ada; generated only on the H100.**
+
+## 3. `lop3.b32` with an operand given twice, then `or.b32`
+
+[`lop3_or.ptx`](../scripts/toolchain-quirks/lop3_or.ptx) (sm_89):
+
+```
+lop3.b32        %r1, %r3, %r2, %r3, 0x9c;
+or.b32          %r8, %r1, %r2;
+```
+
+With a = `%r3` and b = `%r2`: where the first and third inputs are equal, table 0x9c gives
+b, so `%r1` = b and the `or` gives b. Rows (a, b) = (0xfffffffd, 0xffffffe0),
+(0x7fffffff, 0xffffffe1), (0x12345678, 0x0f0f0f0f): defined 0xffffffe0, 0xffffffe1,
+0x0f0f0f0f; device 0xfffffffd, 0xffffffff, 0x1f3f5f7f, which is a | b. `lop3` is defined
+bit by bit by its table, so the result is unambiguous and this is a fault. No SASS was saved.
+
+Seen: Ada, stand-alone, 2026-11-29; generated kernels on both GPUs (rk_4_354 on both,
+rk_11_2211 and rk_11_988 on the H100, where the wrong value became a loop's trip count).
+**Stand-alone on the Ada; generated only on the H100.**
+
+## 4. `sin.approx` or `cos.approx` of an infinity or a NaN, compared
+
+[`sin_approx_gt.ptx`](../scripts/toolchain-quirks/sin_approx_gt.ptx) (sm_89):
+
+```
+sin.approx.ftz.f32  %r1, %r2;
+setp.gt.f32         %p1, %r1, 0fC2C80000;   // -100
+selp.b16            %rs1, 1, 0, %p1;
+```
+
+Inputs +inf, NaN, 1.0: defined false, false, true; device true, true, true. The ISA's table
+of special values for `sin` gives NaN for -Inf, +Inf and NaN, and an ordered comparison with
+a NaN operand is false, so the result is unambiguous and this is a fault. In generated kernel
+rk_4_613 (Ada and H100) the same `sin.approx.ftz.f32` result is also stored: the device
+stored the NaN (0x7fffffff) and the comparison of that value with -100 still gave true.
+`docs/testing.md` says the comparison "is folded as if the result were always in range":
+the values fit that (any value in [-1, 1] is above -100), but no SASS was saved, so how the
+compiler got there is not shown. An H100 kernel (rk_11_1931) showed a Float16 comparison
+with a NaN that came from `cos.approx` giving true as well.
+
+Seen: Ada, stand-alone, 2026-11-29; generated kernel rk_4_613 on both GPUs.
+**Stand-alone on the Ada; generated only on the H100.**
+
+## 5. `fma.rn.bf16x2` of constant signed zeros
+
+No PTX was saved. In generated kernels the operands were constants (computed from constants
+in the kernel), for instance rk_4_2938: `fma.rn.bf16x2` of 0x00008000 with itself three
+times (lanes -0 and +0): defined 0x00000000, since (-0)(-0) + (-0) is +0 + -0, which is +0
+when rounding to nearest; device 0x00008000. IEEE 754 leaves no other result. The same
+instruction with the operands loaded at run time (`fma_bf16x2_zeros` in the Ada reproducers)
+gave 0x00000000 for every combination of signed zeros, so the difference needs the
+constants, and was most likely made at compile time; that is an inference.
+`fma.rn.f16x2` with an operand used twice showed the same on the H100.
+
+Seen: generated kernels on the Ada (3 of seed 4) and on the H100 (in every run). **Generated
+only, on both GPUs; no reproducer in this folder.**
+
+## 6. LLVM: an integer converted to Float16 and then to Float32 or Float64
+
+[`bf16_i32_f16_f32.ptx`](../scripts/toolchain-quirks/bf16_i32_f16_f32.ptx) (sm_89). The
+program cute-rs gave LLVM converts a BFloat16 to Int32, the Int32 to Float16, and that to
+Float32. The PTX LLVM 22 made has no Float16 step:
+
+```
+cvt.f32.bf16      %r5, %rs1;
+cvt.rzi.s32.f32   %r6, %r5;
+cvt.rn.f32.s32    %r7, %r6;
+```
+
+For 65536.0 the program gives +inf (65536 is past Float16's largest finite value, 65504, and
+rounds to infinity); the PTX gives 65536.0, which is what the Ada returned. The BFloat16 to
+Int64 to Float16 to Float64 chain was folded the same way. The other inputs of the recorded
+run (-inf, ±9.2e18) are out of Int32's or Int64's range, where LLVM's conversion is
+undefined. The fold is consistent with LLVM taking an integer that came from a BFloat16
+(8 significant bits) to fit Float16 exactly, which holds for its precision and not for its
+range. This page does not call it a fault: it rests on LLVM's IR semantics (the LangRef), not
+on the PTX ISA. The device does what the PTX says; the runner reports that, and
+`llvm_int_through_half` (no GPU needed) compiles the program with the local LLVM and says
+whether the fold is still made. With LLVM 21.1.8 (Homebrew) on 2026-11-29 it was.
+
+Seen: in the PTX of a stand-alone kernel (Ada run, 2026-11-29), and in one generated
+kernel of seed 4 on both GPUs. **Stand-alone; it is in the PTX, so it does not depend on
+the GPU.**
+
+## 7. sm_90: a `cvt.rzi.s16` (or `.s8`) result in a following signed use
+
+[`rk_4_2911.ptx`](../scripts/toolchain-quirks/rk_4_2911.ptx) (sm_90), a generated kernel:
+
+```
+max.bf16          %rs28, %rs12, %rs27;      // clamp to [-32768, 32767] as BFloat16
+min.bf16          %rs30, %rs28, %rs29;
+cvt.rzi.s16.bf16  %rs4, %rs30;
+...
+setp.lt.s16       %p2, %rs1, %rs4;
+setp.ge.s16       %p3, %rs1, %rs4;
+```
+
+In thread 3 the converted value is 68 and `%rs1` is 0, so `c <= y` is false; the device gave
+true, and in thread 1 (c = -32768, y = 22947) false where it is true: 14 Bool outputs of 448
+in argument 5 (listed in the runner). A 16-bit comparison of these values has one result, so
+this is a fault. `ptxas` 12.8's SASS for this PTX (not necessarily the JIT's) does the
+comparison in 32 bits on a register whose upper half was not set from the conversion:
+
+```
+/*0c70*/  F2I.S16.BF16.TRUNC.NTZ R48, R48 ;
+/*0c80*/  HMNMX2.BF16_V2 R6, R8.H0_H0, ... ;        // R6's upper half: a BFloat16 value
+/*0ca0*/  PRMT R21, R38, 0xbb32, RZ ;                // the other operand, sign-extended
+/*0d30*/  PRMT R6, R48, 0x7610, R6 ;                 // low half from the conversion, upper half kept
+/*0d50*/  ISETP.GE.AND P0, PT, R21, R6, PT ;         // 32-bit signed compare
+/*0d60*/  ISETP.GE.AND P2, PT, R21, R6, PT ;
+```
+
+Other kernels: rk_4_1374 (`mul.wide.s16` of a converted value, 24 outputs), rk_4_1704
+(`cvt.s32.s16`, 8), rk_11_2631 (Int8 widened to Int32 with upper bits from elsewhere:
+0x7f became 0xc295007f). The same generated kernels compiled for sm_89 and loaded on the
+same H100 (so also compiled by its JIT) were right in those outputs (rk_4_2911: 0 of 448,
+rk_4_1704: 0). Small kernels with the same conversions followed by `cvt.s32.s16`,
+`mul.wide.s16` or a compare in a loop, compiled for sm_90, were right on the H100.
+
+Seen: H100, 2026-11-29, in the cross-check (sm_90a) and in a separate run of the kernel
+compiled for sm_90 (`rk_4_2911.ptx` is that build; its PTX was written with the same
+options, not captured from the run). **Generated only; H100 only** (an sm_90 target needs an
+sm_90 device).
+
+## 8. `abs.f32` of a NaN, then `cvt.f64.f32`
+
+[`abs_f32_to_f64.ptx`](../scripts/toolchain-quirks/abs_f32_to_f64.ptx) (sm_90):
+
+```
+abs.f32         %r1, %r2;
+cvt.f64.f32     %rd7, %r1;
+```
+
+| Input | Device | Simulator |
+| --- | --- | --- |
+| 0x7fa00001 | 0x7ffc000020000000 | 0x7fffffffe0000000 |
+| 0xffa00001 | 0xfffc000020000000 | 0x7fffffffe0000000 |
+| 0x7fc00001 | 0x7ff8000020000000 | 0x7fffffffe0000000 |
+| 0xffc01234 | 0xfff8024680000000 | 0x7fffffffe0000000 |
+| 0x7fffffff | 0x7fffffffe0000000 | 0x7fffffffe0000000 |
+
+The device's value is the conversion of the input itself, quieted, sign and payload kept,
+as if the `abs` were not there. Stored on its own, the same `abs.f32` gave 0x7fffffff for
+every one of these inputs on the H100. The ISA's notes for `abs` say "For `abs.f32`, `NaN`
+input yields unspecified `NaN`", so a negative NaN is an allowed result, and this is **not a
+fault**: it is a difference from the value the instructions give one at a time, which is why
+the simulator's canonical NaN and the device's differ. `docs/testing.md` says `ptxas` "folds"
+the `abs` into the conversion; no SASS was saved, so that is an inference from the values.
+Seen with the sm_90 target in the reproducer, and in rk_11_2043 in both H100 cross-check
+runs of seed 11 (sm_90a). Not tried on the Ada.
+
+Seen: H100, stand-alone, 2026-11-29. **Stand-alone; H100 only.**
+
+## 9. sm_90: `bfe.u32` of a constant
+
+[`rk_11_1741.ptx`](../scripts/toolchain-quirks/rk_11_1741.ptx) (sm_90), a generated kernel:
+
+```
+mov.b32     %r29, 1;
+bfe.u32     %r62, %r29, %r30, %r31;       // start %r30 and length %r31 computed per thread
+lop3.b32    %r32, %r29, %r29, %r29, 0x9b; // the same constant register again
+```
+
+The ISA takes the low 8 bits of start and length; for a start past bit 31 the result is
+filled with the sign bit, 0 for `.u32`. In thread 5 start and length are 0xffffffff:
+defined 0, device 1; in 25 other threads the device gave 0 where the defined value is 1.
+30 outputs of argument 10 differ, all of them this instruction's (listed in the runner).
+The ISA leaves one result, so the run's values are a fault, of the compiler or of the
+hardware: the evidence does not say which.
+
+`ptxas` 12.8's SASS for sm_90 expands the `bfe` and passes the shifted value through a
+uniform register, while the `lop3` of the same constant rewrites the uniform register that
+held it:
+
+```
+/*09d0*/ PRMT R34, R6, 0x7604, R9 ;
+/*09e0*/ UMOV UR6, 0x1 ;
+/*0a00*/ IMAD.U32 R33, RZ, RZ, UR6 ;
+/*0a10*/ PRMT R32, RZ, 0x4, R34 ;
+/*0a50*/ SHF.R.U32.HI R32, RZ, R32, R33 ;
+/*0a90*/ R2UR UR4, R32 ;
+/*0b00*/ ULOP3.LUT UR6, UR6, 0x1, UR6, 0x9b, !UPT ;
+/*0be0*/ IMAD.U32 R38, RZ, RZ, UR4 ;
+/*0bf0*/ PRMT R17, RZ, 0x5, R34 ;
+/*0c30*/ SGXT.U32 R17, R38, R17 ;
+```
+
+On paper this gives the defined value. The sm_89 build keeps the constant in a general
+register. On the Ada, an sm_89 version of the kernel and four small kernels (the constant
+with and without the `lop3`, with the length the bit reverse of the start) over 65,536
+start and length pairs gave the defined value, from `ptxas` 12.8.93 and from the driver's
+JIT. A one-instruction kernel with the same operands was right on the H100 as well.
+
+This file is the kernel compiled for sm_90; the cross-check run that showed the values
+compiled the same kernel for sm_90a, whose PTX was not saved (it differs at least in the
+`.target` line). Seen: H100, 2026-11-29. **Generated only; H100 only; not reduced** (that
+needs an sm_90 GPU).
+
+## Summary
+
+| # | Pattern | Evidence | Fault by the ISA's text? |
+| --- | --- | --- | --- |
+| 1 | `abs`/`neg.s16` of -32768, then signed use | stand-alone (Ada); generated (H100) | yes |
+| 2 | `add.s32` that wraps, then `sub.sat.s32` | stand-alone (Ada); generated (H100) | not stated: the ISA does not say outright that `add` wraps |
+| 3 | `lop3.b32` with a repeated operand, then `or` | stand-alone (Ada); generated (H100) | yes |
+| 4 | `sin`/`cos.approx` of inf or NaN, compared | stand-alone (Ada); generated (both) | yes |
+| 5 | `fma.rn.bf16x2` of constant signed zeros | generated only (both); no PTX saved | yes (IEEE 754 rounding of signed zeros) |
+| 6 | LLVM: integer to Float16 to Float32 folded | in the PTX (stand-alone) | not judged: LLVM's semantics, not the ISA's |
+| 7 | sm_90: `cvt.rzi.s16` result in a signed use | generated only; H100 only | yes |
+| 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | stand-alone; H100 only | no: the ISA leaves the NaN unspecified |
+| 9 | sm_90: `bfe.u32` of a constant | generated only; H100 only; not reduced | yes, but compiler or hardware is not known |

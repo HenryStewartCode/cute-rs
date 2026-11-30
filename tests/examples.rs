@@ -1099,3 +1099,13 @@ fn missing_wait_is_reported() {
     staged_copy(true).simulate_all_orders(launch(), &mut a, &SimOptions::default()).unwrap_or_else(|e| panic!("{e}"));
     assert!(correct(&a));
 }
+
+/// A race in a kernel with no CTA-scope release of a peer CTA's mbarrier carries no note about
+/// one (the Hopper GEMM ports' reports can: `tests/hopper_persistent_gemm.rs`).
+#[test]
+fn race_without_a_peer_release_has_no_note() {
+    use missing_wait::{args, launch, staged_copy};
+    let e = staged_copy(false).simulate(launch(), &mut args()).unwrap_err();
+    assert_eq!(e.message.lines().count(), 1, "{e}");
+    assert!(!e.message.contains("CTA scope") && !e.message.contains("note:"), "{e}");
+}

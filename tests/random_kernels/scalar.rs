@@ -298,7 +298,7 @@ impl<'a> Gen<'a> {
         let tol = if approx { Tol::Approx } else { Tol::Exact };
         if matches!(op, Abs | Neg) && ty.is_int() && ty.bits() < 32 {
             // `abs.s16` and `neg.s16` of the most negative value leave +2^15 in the 32-bit
-            // hardware register on an SM89 GPU (ptxas 12.8), which later sign-sensitive
+            // hardware register on an SM89 GPU (the driver's compiler), which later sign-sensitive
             // instructions read: the value is stored and widened, but not used further.
             self.p.store(Slot {
                 value: r,

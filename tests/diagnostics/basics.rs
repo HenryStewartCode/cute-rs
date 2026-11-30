@@ -43,6 +43,8 @@ fn read_after_write_race() {
     let e = simulate_err(&producer_consumer(false), 64, &mut args);
     assert!(e.message.contains("data race") && e.message.contains("missing sync_threads"), "{e}");
     assert_eq!(e.thread, Some([32, 0, 0]));
+    // No CTA-scope release of a peer CTA's mbarrier, so no note about one.
+    assert!(!e.message.contains('\n') && !e.message.contains("CTA scope"), "{e}");
 }
 
 #[test]

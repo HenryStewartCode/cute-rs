@@ -811,6 +811,8 @@ impl<'a> Machine<'a> {
                         phase: 0,
                         release: vec![0; self.slots()],
                         completed: vec![0; self.slots()],
+                        peer_cta_release: None,
+                        completed_peer_cta_release: None,
                         seen: vec![Vec::new(); self.slots()],
                         init: (self.slot_of(self.clock_index(t)), self.clock_index(t), inst.loc),
                         fenced: None,
@@ -838,6 +840,7 @@ impl<'a> Machine<'a> {
                     // are outside the scope, so it orders nothing for them.
                     let release = !relaxed && (!remote || *scope == MemScopeKind::Cluster);
                     let k = self.clock_index(t);
+                    let own_rank = self.block_rank(t) % self.cluster_size;
                     // A releasing arrival (a pipeline's consumer_release)
                     // with a TMEM load still in flight lets the stage be overwritten under it.
                     if !relaxed && let Some(at) = self.tmem_pending_load(k) {
@@ -894,6 +897,10 @@ impl<'a> Machine<'a> {
                             ),
                             Some(t),
                         ));
+                    }
+                    if remote && !relaxed && *scope != MemScopeKind::Cluster && state.peer_cta_release.is_none() {
+                        // Remembered for a race report by a warp that waits on this phase.
+                        state.peer_cta_release = Some((inst.loc, own_rank));
                     }
                     if release {
                         join(&mut state.release, clock);
@@ -1030,6 +1037,9 @@ impl<'a> Machine<'a> {
                         // Acquire what the arrivals of that phase released,
                         // and remember that this warp has seen it complete.
                         let state = self.mbarriers.get_mut(&key).expect("the mbarrier exists");
+                        if let Some(peer) = state.completed_peer_cta_release {
+                            self.peer_cta_release_waits.entry(k).or_insert(peer);
+                        }
                         let clock = &mut self.clocks[k];
                         join(clock, &state.completed);
                         let (now, phases) = (clock[slot], state.phase);

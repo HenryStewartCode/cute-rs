@@ -95,6 +95,12 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `docs/toolchain-quirks.md` with `scripts/toolchain-quirks/` and `tests/gpu_toolchain_quirks.rs`:
+  nine patterns where a device's result is not the simulator's because of the compiler chain,
+  with the PTX that showed each and a runner that reports whether a device still shows it.
+- A data race reported after a peer CTA released an `mbarrier` at CTA scope carries a note saying
+  so: that the PTX memory model needs cluster scope there, that NVIDIA's kernels release this way,
+  and which option restores the cluster-scope arrive.
 - Ports of the three Hopper examples that had none: `examples/hopper_fp8_2xacc_gemm.rs`
   (`dense_gemm_fp8_2xacc.py`), `examples/hopper_fp8_gelu_persistent_gemm.rs`
   (`dense_gemm_fp8_gelu_persistent.py`) and `examples/hopper_grouped_gemm.rs` (`grouped_gemm.py`).
@@ -166,6 +172,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- `README.md` and `docs/testing.md` reorganised: short rows with links in the README, and the
+  testing page ordered by what is compared with what. No result changed.
 - Register fragments, partition shapes, transposed `ldmatrix` and `stmatrix` layouts, tilers and
   tensor-memory fragments are written in CuTe DSL's form; every element stays on its thread and
   no simulated result changes.

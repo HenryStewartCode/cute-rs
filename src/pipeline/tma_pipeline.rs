@@ -9,6 +9,7 @@ use crate::arch::{
     MbarrierOptions, WARP_SIZE, block_idx_in_cluster, cp_async_bulk_commit_group, cp_async_bulk_wait_group,
     make_warp_uniform, mbarrier_arrive_with, mbarrier_init_fence, thread_idx,
 };
+use crate::builder::LocationScope;
 use crate::control::if_;
 use crate::ir::MemScopeKind;
 use crate::layout::{Coord, IndexExpr, Layout, Tree};
@@ -443,6 +444,8 @@ impl Pipeline for PipelineTmaAsync {
     /// see the type's docs.
     #[track_caller]
     fn consumer_release<S: StageState>(&self, state: &S) {
+        // The closure below loses `#[track_caller]`: keep the caller's line for what it emits.
+        let _at = LocationScope::new();
         let release = || match self.dst_rank {
             None => self.sync_object_empty.arrive(state.index(), None, None),
             Some(rank) => mbarrier_arrive_with(

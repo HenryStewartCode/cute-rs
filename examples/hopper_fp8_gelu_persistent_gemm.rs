@@ -61,6 +61,11 @@
 //!   are a launch argument and a build argument.
 //! * The inputs come from `hopper_gemm`'s generator.
 //!
+//! A peer CTA's stage is released at CTA scope, as in the example; the simulator holds
+//! that to the PTX memory model, so some schedules report a race once stages are reused,
+//! with a note on why (docs/limitations.md). `peer_release_cluster_scope` releases at
+//! cluster scope instead.
+//!
 //! Run with `cargo run --release --example hopper_fp8_gelu_persistent_gemm` (on
 //! the simulator).
 
