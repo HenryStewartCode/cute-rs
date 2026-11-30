@@ -444,7 +444,7 @@ The calls above draw static layouts with non-negative integer strides. Three mor
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Negative strides | 11,100 | 7,498 | 2,681 | 0 | 22 | 0 | 899 | 0 | 0 |
 | Scaled-basis strides | 10,500 | 9,444 | 910 | 0 | 10 | 0 | 136 | 0 | 0 |
-| Runtime sizes, at three sets of values | 1,890 | 1,455 | 186 | 96 | 7 | 2 | 120 | 0 | 24 |
+| Runtime sizes, at three sets of values | 1,890 | 1,498 | 186 | 42 | 7 | 2 | 155 | 0 | 0 |
 
 On the first run cute-rs wrongly refused 1,378 of the negative-stride calls and answered 150
 differently, and 794 and 229 of the basis calls. The causes, now fixed: the cosize of a layout
@@ -456,11 +456,12 @@ extents.
 
 A traced CuTe DSL layout prints `?` for a value it does not know, so for runtime sizes
 `gen_dynamic.py` compiles each call as a host function and runs it on the CPU with three sets
-of values, and `cutedsl-check dynamic` evaluates cute-rs's expressions at the same values. 24
-runs differ. In 19 of them cute-rs assumes that a runtime extent is a multiple of what is
-composed into it ([limitations.md](limitations.md)), where CuTe DSL works the pieces out at
-run time; the other 5 are ill-posed at those values. The 96 in "same map" nest or merge
-runtime modes differently and give the same function. The same calls with the values written
+of values, and `cutedsl-check dynamic` evaluates cute-rs's expressions at the same values. No
+run differs: composition and the divides follow C++ CuTe's step for step with runtime values
+([limitations.md](limitations.md)). The 155 ill-posed runs are those where the separate modes
+do not divide, which neither side checks at run time. The 42 in "same map" nest or merge
+runtime modes differently and give the same function. The second seed gives 1,499 the same,
+31 the same map, 110 ill-posed and none that differ. The same calls with the values written
 as static integers agree throughout.
 
 ## Checking atoms and partitioning against CuTe DSL

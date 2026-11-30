@@ -56,16 +56,12 @@
   dividing, taking the remainder of, masking or shifting a value that may
   be negative is refused when the kernel is built. `upcast`, thread-value layouts, the tilers of tiled
   copies, the block a product replicates and the buffers sized when the
-  kernel is built (shared memory, fragments, stack arrays) must be static. A
-  layout's dynamic extents are taken to be large and divisible when it is
-  composed or divided. Where a composition cannot place a right-hand
+  kernel is built (shared memory, fragments, stack arrays) must be static.
+  Where a composition cannot place a right-hand
   runtime value, or two runtime values, when the kernel is built, it
   computes the extents at run time with `min` and `ceil_div`, as C++ CuTe
-  does; like C++ CuTe's, the result is only right for values that satisfy
-  the static algebra's divisibility conditions on the modes as cute-rs sees
-  them (runtime strides keep modes from merging). CuTe DSL works these out at
-  run time, so for values that do not divide the two give different layouts (19 of
-  1,890 recorded runs; `docs/testing.md`). A runtime stride on the
+  does, and folds only what it can prove, so for the same values the
+  layouts are CuTe DSL's (`docs/testing.md`). A runtime stride on the
   right-hand side of a composition, or in the tiler of a divide or a
   product, must be non-zero at launch, as in C++ CuTe: those runtime extents
   divide by it, unchecked (the simulator reports the division by zero; a

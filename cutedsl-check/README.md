@@ -115,41 +115,64 @@ A traced CuTe DSL layout prints `?` for a runtime value, so `reference/gen_dynam
 call a `@cute.jit` host function of `Int32` arguments, run on the CPU, that prints its answer
 with `cute.printf`. It takes the calls `gen_layouts.py` draws for 21 operations, makes some of
 their leaves runtime arguments (`%k`), and records the answer as traced (which entries are
-static, with what is known of them: `?{div=8}`) and the answer for three sets of values (the
-drawn ones and two drawn again), with CuTe DSL's answer to the same call made with those values
-as static integers. `cutedsl-check dynamic FILE` makes the same calls in cute-rs with runtime
-values: its traced answer is the symbolic one, its answer for a set of values that answer's
-expressions evaluated with them.
+static, with what is known of them: `?{div=8}`; the line also carries the values drawn,
+`trace=...`) and the answer for three sets of values (the drawn ones and two drawn again), with
+CuTe DSL's answer to the same call made with those values as static integers. `cutedsl-check
+dynamic FILE` makes the same calls in cute-rs with runtime values: its traced answer is the
+symbolic one, its answer for a set of values that answer's expressions evaluated with them.
 
 ```bash
 python cutedsl-check/reference/gen_dynamic.py --per-op 30 layouts-dynamic.tsv
 cargo run --release -p cute-rs-cutedsl-check -- dynamic layouts-dynamic.tsv --show 3
 ```
 
-With CuTe DSL 4.8.1 (seed 20261126, 630 calls, 1,890 runs); this check does not pass clean:
+With CuTe DSL 4.8.1, 630 calls and 1,890 runs for each seed; this check does not pass clean:
 
-| | Traced | With values |
-| --- | ---: | ---: |
-| same | 496 | 1,455 |
-| both refuse | 61 | 186 |
-| same map | 0 | 96 |
-| DSL refuses | 3 | 7 |
-| DSL crashes | 0 | 2 |
-| ill-posed | 0 | 120 |
-| we refuse | 11 | 0 |
-| differ | 59 | 24 |
+| | Seed 20261126, traced | with values | Seed 20261130, traced | with values |
+| --- | ---: | ---: | ---: | ---: |
+| same | 511 | 1,498 | 511 | 1,499 |
+| both refuse | 61 | 186 | 77 | 240 |
+| same map | 0 | 42 | 0 | 31 |
+| DSL refuses | 3 | 7 | 2 | 6 |
+| DSL crashes | 0 | 2 | 0 | 3 |
+| ill-posed | 11 | 155 | 10 | 110 |
+| we refuse | 0 | 0 | 0 | 1 |
+| differ | 44 | 0 | 30 | 0 |
 
-"ill-posed" here includes 88 runs whose values CuTe DSL refuses when they are static (an extent
-a stride does not divide, which neither side checks at run time). The same calls made with the
-values as static integers give no difference at all (1,800 calls: 1,471 same, the rest both
-refuse, ill-posed or refused by CuTe DSL alone). What differs is how each side treats a runtime
-extent: CuTe DSL keeps a mode for each runtime extent and computes its pieces at run time,
-cute-rs merges where it can prove the merge and assumes that a runtime extent is a multiple of
-what is composed into it. So the traced answers differ in nesting and in which entries are
-static, 96 runs give the same map written differently, and 19 of the 24 runs that differ (the
-other 5 are ill-posed at those values) compose past a runtime extent that the values make
-smaller than cute-rs assumes. The 11 traced calls cute-rs refuses are ill-posed at the drawn
-values (non-injective complements, inexact compositions), which a traced line does not record.
+Composition on runtime values walks the modes of the left-hand side as C++ CuTe's
+`composition_impl` does and computes at run time what it cannot decide when the kernel is built,
+as CuTe DSL does; no runtime extent is taken to be a multiple of anything it is not provably a
+multiple of. So with values nothing differs. The runs in "ill-posed" are of three kinds (seed
+20261126, then seed 20261130): 88 and 64 whose values CuTe DSL refuses when they are static (an
+extent a stride does not divide, which neither side checks at run time), 18 and 12 complements
+of layouts that are not injective, and 49 and 34 whose values make the call ill-posed on the
+modes the runtime values keep apart (`Class::RuntimeIndivisible`): runtime extents and strides
+keep apart modes that the static call merges, and on the separate modes C++ CuTe's composition
+fails its divisibility conditions or is not the composition at those values. Neither side checks
+that at run time and both compute a layout there (CuTe DSL divides the extent left to place with
+floor, cute-rs rounds it up), so these runs are refused for cute-rs and not compared. The rule
+takes the modes as C++ CuTe merges them, static ones only, and only the composition, divides and
+products, which compose a layout with runtime leaves. The one run in "we refuse" (seed 20261130)
+is a `tiled_product` whose tiler has a mode `?:3` that composition meets at a static mode of
+extent 4: C++ CuTe's weak divisibility condition admits the step, whose result is not the
+composition unless the runtime extent is 1, which it is in that run; cute-rs refuses such a step
+when the kernel is built, since it cannot check the result.
+
+The traced answers and the "same map" runs differ in form only, in two ways where cute-rs proves
+what CuTe DSL leaves to run time. cute-rs drops a mode whose runtime extent it proves to be 1
+(`min(m, m)` is `m`, `ceil_div(m, m)` and `ceil_div(1, m)` are 1) and prints a stride it proves
+static as a number (28 and 19 of the traced differences are only that: the same tree, with a
+number or a larger divisor where CuTe DSL prints `?`); and `coalesce`, and composition's
+`coalesce_x`, merge modes they prove contiguous, a static mode into a runtime one after it when
+`s0 * d0 == d1` (`(8,?):(8,64)` to `(8*?):8`) and runtime modes whose strides chain, where C++
+CuTe and CuTe DSL merge only static modes. Both forms compute the same offsets; cute-rs's need
+fewer runtime divisions, and a merge can make a composition defined that is not defined on the
+separate modes. The traced calls cute-rs refuses are ill-posed at the values drawn: 6 and 4
+complements of layouts that are not injective, and 5 and 6 compositions with a static step that
+C++ CuTe's weak divisibility condition admits and that is not the composition at those values
+(cute-rs refuses such a step unless it can check the result value by value, which runtime values
+prevent). Files recorded before the drawn values were written on the traced lines (a bare
+`trace`) are still read; their traced refusals are counted as "we refuse".
 
 ## Atoms and partitioning
 
@@ -320,8 +343,8 @@ duplicated or nested differently), `differs` (read by hand). The recorded PTX is
 output and is not kept in this repository.
 
 With CuTe DSL 4.8.1 (sm_80, sm_89, sm_90, sm_90a and sm_100a; no ported example targets
-sm_120a), 50 kernels of 36 examples: 18 agree, 7 differ in form only and 5 in layout only.
-The 20 the tool marks `differs` were read by hand. Instructions differ only where the port
+sm_120a), 54 kernels of 39 examples: 18 agree, 7 differ in form only and 5 in layout only.
+The 24 the tool marks `differs` were read by hand. Instructions differ only where the port
 or the library is documented to differ, or where one side spells the same operation another
 way. Every fence, wait and barrier of the DSL kernels has its counterpart in cute-rs (in three
 kernels a whole-CTA barrier for a named or cluster one), and the MMAs per main-loop iteration
@@ -339,6 +362,9 @@ are the same in every GEMM.
 | tma_copy, tma_transpose | sm_90 | by design | cute-rs commits and waits for the TMA store before the CTA exits (commented in the examples); the DSL does not wait |
 | hopper_gemm | sm_90a | form | the DSL's TMA copies carry `.L2::cache_hint`; the remote `mbarrier.arrive` is the DSL's CTA-scope one since the port's `peer_release_cta_scope` |
 | hopper_persistent_gemm | sm_90a | by design | `setmaxnreg.inc` 248 for 232 with one MMA warpgroup (examples/hopper_persistent_gemm.rs); the DSL's text holds the producer loop twice |
+| hopper_fp8_2xacc_gemm | sm_90a | by design | `setmaxnreg.inc` 248 for 232 with one MMA warpgroup; two more `wgmma.fence`s (3 for the DSL's 1: one after each promotion's reads of `accum_temp`, which PTX asks for and the example omits; ptxas adds the same `warpgroup.arrive` to the DSL's code); the DSL's text holds the producer loop twice and peels the first k-tile; TMA copies with `.L2::cache_hint`, `mapa` on `.u32`; the MMAs (16), waits (`wait_group` 1 and 0 per k-tile), promotions' adds and stores equal |
+| hopper_fp8_gelu_persistent_gemm | sm_90a | by design | `setmaxnreg.inc` 248 for 232; the DSL's text holds the K loop twice (32 raw MMAs, 16 once normalised), cute-rs emits it once; TMA copies with `.L2::cache_hint`; the epilogue's `stmatrix`, stores and fences equal |
+| hopper_grouped_gemm (1x1 and 2x1) | sm_90a | by design | `setmaxnreg.inc` 248 for 232; one more `fence.proxy.tensormap::generic.release` (3 for 2: the MMA warp releases its initialisation of the A and B descriptors before the named barrier, examples/hopper_grouped_gemm.rs); `tensormap.replace` of the 3 dimensions and 2 strides in use (the DSL replaces all 5 and 4); the non-multicast loads without `.tile` and with `.L2::cache_hint` in the DSL (an NVVM op against a `copy`); everything else equal: 19 `bar.sync`, 7 `bar.warp.sync`, 10 bulk commits, 3 acquires, 12 `mbarrier.init`, the group search's shuffles |
 | hopper_fmha | sm_90a | by design | Q and O are 4-d tensors (5-d in the DSL); cute-rs drains the TMA stores before exit |
 | ts_merge_copy | sm_90a | form | B's TMA box is 1-d (2-d `(1, 128)` in the DSL); a CTA barrier for the 1-CTA cluster barrier at the end |
 | blackwell_dense_gemm.1cta, .2cta, blackwell_nvfp4_gemm, synthetic/activation/custom_epilogue_dense_gemm | sm_100a | by design | no batch mode `L`: 2-d TMA for 3-d; named barrier 2 and per-warp accumulator release (examples' headers); `.scale_vec::4X` for `.block16`; the EFC ports sync the CTA once (`bar.sync 0`) where the DSL syncs per pipeline and with named barrier 1 over all 224 threads |
@@ -492,7 +518,7 @@ run in the simulator, and the simulator's outputs compared with the GPU's (repor
 ports are compiled with FMA contraction on, as CuTe DSL compiles; `--no-fp-contract` turns it
 off. The recorded files are NVIDIA's output and are not kept in this repository.
 
-With CuTe DSL 4.8.1 on an RTX 2000 Ada (sm_89), 92 cases, 94 runs of 15 ports: 87 bit-identical, 7 differ
+With CuTe DSL 4.8.1 on an RTX 2000 Ada (sm_89), 95 cases, 97 runs of 16 ports: 90 bit-identical, 7 differ
 in the last bits for a documented reason, no fault.
 
 | Example | Cases | Result |
@@ -510,6 +536,7 @@ in the last bits for a documented reason, no fault.
 | cute_ext_sgemm | 64x32x32x2, 128x64x200x3 | identical |
 | call_bypass_dlpack | 256x128x64x2, 512x256x128x4 | 63 and 743 Float16 outputs one ulp apart |
 | ts_copy_grid_stride | 1000 and 100,000 Int16 | identical |
+| ts_copy_persistent_skip_tile | Float16, 6x256 (2 skipped tiles), 256x512 (4) and 33x640 (3); the tutorial's tiles are 128 columns and one CTA each, the port's 64 columns on 3 persistent CTAs | identical |
 
 The differences:
 
@@ -584,9 +611,9 @@ order of the `red`s).
 
 Not compared: `redux_sync` kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and
 `cooperative_launch` (the DSL kernels print and write no tensor), `async_pipeline` (a notebook),
-`ts_copy_persistent_skip_tile` (the port copies Float32 where the tutorial copies Float16), the
-Hopper `grouped_gemm.py`, `dense_gemm_fp8_2xacc.py` and `dense_gemm_fp8_gelu_persistent.py` (not
-ported; cute-rs's `grouped_gemm` is its own SM80 kernel), `all_reduce_two_shot_multimem` (several
+the Hopper `grouped_gemm.py`, `dense_gemm_fp8_2xacc.py` and `dense_gemm_fp8_gelu_persistent.py`
+(ported, but they need an sm_90 GPU, which has not run the comparison; cute-rs's `grouped_gemm` is
+its own SM80 kernel), `all_reduce_two_shot_multimem` (several
 GPUs) and the Blackwell examples (no sm_100 GPU).
 
 ## What it does not cover

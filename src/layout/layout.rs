@@ -54,28 +54,33 @@
 //!
 //! The algebra follows CuTe's rules for dynamic leaves:
 //!
-//! * Composition and the divides assume that the dynamic extents of the
-//!   layout being composed or divided (the left-hand side) are large and
-//!   divisible: where one meets a static extent or stride, it is taken to be
-//!   a multiple of it, at least as large, and it is divided by it rounding
-//!   up (C++ CuTe's `shape_div`, which skips the divisibility check for
-//!   dynamic leaves). So `zipped_divide` of an `(M, K)` layout with dynamic
-//!   extents by `(128, 32)` has static `(128,32)` tiles and rest modes of
-//!   extent `ceil_div(M, 128)` and `ceil_div(K, 32)`, and dividing all of an
-//!   `(M, N)` layout by `32` splits the rest over the modes as C++ CuTe does
-//!   (it takes the complement of the tiler in the layout's shape), giving
-//!   rest modes of extent `ceil_div(M, 32)` and `N`. The right-hand side's
-//!   runtime extents and strides (a tiler's, say) are not assumed to be
-//!   anything: where one meets a static extent of the left-hand side and is
-//!   not provably a multiple of it (from its static factors, or a
-//!   [`param_extent`](crate::param_extent)'s `multiple_of`), and wherever two
-//!   runtime values are not provably multiples of one another, composition
-//!   computes the extents at run time with a `ceil_div` and a `min`, as C++
-//!   CuTe does. So `(4,8):(8,1) ∘ m:1` is `(min(4,m),ceil_div(m,4)):(8,1)`,
-//!   which is `2:8` for `m = 2` and `(4,2):(8,1)` for `m = 8`, the static
-//!   results. As in CuTe, the result is only right for values that satisfy
-//!   the divisibility conditions of the static algebra, on the modes that
-//!   composition sees (runtime strides keep modes from merging).
+//! * Composition and the divides take no runtime extent or stride to be a
+//!   multiple of anything it is not provably a multiple of. Composition
+//!   walks the modes of the left-hand side as C++ CuTe's `composition_impl`
+//!   does, and where a step meets a runtime value it computes that step's
+//!   extents at run time, with a `ceil_div` and a `min`, as CuTe DSL does: so
+//!   `(4,8):(8,1) ∘ m:1` is `(min(4,m),ceil_div(m,4)):(8,1)`, which is `2:8`
+//!   for `m = 2` and `(4,2):(8,1)` for `m = 8`, the static results, and
+//!   `(m,8):(1,k) ∘ 32:1` is `(min(m,32),ceil_div(32,m)):(1,k)`, which is
+//!   `(4,8):(1,k)` for `m = 4`. The result is the composition wherever the
+//!   static composition of the same modes at those values is defined; where
+//!   it is not (a runtime extent that the extent to place does not divide),
+//!   neither cute-rs nor CuTe DSL checks it at run time. What is provable
+//!   folds: the static factors of a runtime value and a
+//!   [`param_extent`](crate::param_extent)'s `multiple_of` (an `m` known to
+//!   be a multiple of 32 gives the static `32:1` above), a mode of runtime
+//!   extent that is provably 1 is dropped, and a stride that is provably
+//!   static is static. CuTe DSL keeps such modes and strides as runtime
+//!   values, so its layouts can have more modes than cute-rs's, or `?` where
+//!   cute-rs has a number; they compute the same offsets. A divide of a mode
+//!   that is a single runtime extent by a static tile is static:
+//!   `zipped_divide` of an `(M, K)` layout with runtime extents by
+//!   `(128, 32)` has static `(128,32)` tiles and rest modes of extent
+//!   `ceil_div(M, 128)` and `ceil_div(K, 32)`. Dividing all of an `(M, N)`
+//!   layout by `32` takes the complement of the tiler in the layout's shape,
+//!   as C++ CuTe does, one rest mode of extent
+//!   `ceil_div(M,32)*ceil_div(N,ceil_div(32,M))` that composition splits
+//!   over the modes (see [`Layout::logical_divide`]).
 //! * A runtime stride on the right-hand side of a composition, or in the
 //!   tiler of a divide or a product, must not be 0 at launch: the extents
 //!   computed at run time divide by it, and nothing checks it, as in C++
@@ -862,10 +867,10 @@ impl Layout {
     }
 
     /// Functional composition `self ∘ rhs`: `(self ∘ rhs)(c) = self(rhs(c))`.
-    /// The result has the shape of `rhs`. The dynamic extents of `self` are
-    /// assumed large and divisible; where `rhs`'s runtime values cannot be
-    /// placed when the kernel is built, the extents are computed at run time
-    /// (see the module documentation).
+    /// The result has the shape of `rhs`. Where the runtime extents and
+    /// strides of either side cannot be placed when the kernel is built, the
+    /// extents are computed at run time (see the module documentation and
+    /// `compose_fold`).
     #[track_caller]
     pub fn compose(&self, rhs: &Layout) -> Layout {
         self.compose_in(rhs, &ModePath::whole(self))
@@ -879,7 +884,7 @@ impl Layout {
         let c = compose_impl(&lhs, &rhs.shape, &rhs.stride, self, rhs, at, &mut inexact);
         if let Some(why) = inexact {
             // A step took a stride smaller than a mode that it does not
-            // divide (see `compose_static`): keep the answer only where it is
+            // divide (see `compose_fold`): keep the answer only where it is
             // the composition, which needs every value to check.
             // Strides may be negative, and `self` may have basis strides; an
             // index `rhs` sends below 0 is not in the domain of `self`.
@@ -1275,66 +1280,51 @@ impl Layout {
 
     /// The complement of `self` in the cotarget shape `cotarget`, the form
     /// C++ CuTe's `logical_divide` takes (`complement(tiler,
-    /// shape(coalesce(layout)))`): the rest of the cotarget is split over its
-    /// modes, `ceil_div` folded across them as in C++ CuTe's `ceil_div` of a
-    /// tuple by an integer, so that the rest modes line up with the modes of
-    /// the layout being divided. A dynamic extent of the cotarget is taken to
-    /// be large and divisible, so it takes whatever is left of the tile's
-    /// span, and the strides after it are written as the products of the
-    /// cotarget's extents that they equal under that assumption: dividing
-    /// all of `(m,n)` by `32:1` leaves `(ceil_div(m,32),n):(32,m)`, where C++
-    /// CuTe's strides are `(32,32*ceil_div(m,32))`. A static cotarget takes
-    /// C++ CuTe's fold exactly, so `complement(2:1, (3,5))` is `(2,5):(2,4)`
-    /// coalesced to `10:2`, not `complement(2:1, 15) = 8:2`. A tile whose
-    /// span is a runtime value takes the plain complement of the cotarget's
-    /// size, as [`complement`](Layout::complement) does.
+    /// shape(coalesce(layout)))`). The rest of the cotarget is C++ CuTe's
+    /// `ceil_div` of the cotarget's shape by the stride where the tile's modes
+    /// end, folded across its modes (`ceil_div(c_i, span)`, the span going on
+    /// as `ceil_div(span, c_i)`), with its runs of static and of runtime
+    /// extents each merged into one mode (C++ CuTe's `coalesce` of a shape)
+    /// and compact strides. So `complement(2:1, (3,5))` is `(2,5):(2,4)`
+    /// coalesced to `10:2`, not `complement(2:1, 15) = 8:2`, and dividing all
+    /// of `(m,n)` by `32:1` leaves the rest mode
+    /// `ceil_div(m,32)*ceil_div(n,ceil_div(32,m)):32`, computed at run time
+    /// (`(m/32)*n:32` for an `m` known to be a multiple of 32; see
+    /// [`ceil_div_known`]); the composition of the divided layout with it then
+    /// splits it over the layout's modes. The modes are coalesced as C++ CuTe
+    /// coalesces them, merging only static modes. A tiler that has no modes
+    /// after filtering (`1:1`) gets C++ CuTe's `make_layout(cotarget)`, which
+    /// for a cotarget with runtime extents CuTe DSL leaves unmerged: one
+    /// compact mode for each of its extents.
     #[track_caller]
     fn complement_to_shape(&self, cotarget: &Shape) -> Layout {
         let extents = cotarget.flat_leaves();
         if extents.iter().any(is_zero) {
             return self.complement(cotarget.product());
         }
-        let prefix = self.complement_prefix();
-        if prefix.is_none() && cotarget.is_static() {
-            // C++ CuTe's `make_layout(coalesce(cotarget))`.
-            return self.complement(cotarget.product());
-        }
-        let (mut result, current) = prefix.unwrap_or_else(|| (Vec::new(), st(1)));
-        let Some(mut span) = current.as_static() else {
-            result.push((IndexExpr::ceil_div(cotarget.product(), current.clone()), current));
-            return Layout::from_flat_expr(&result).coalesce();
+        let Some((mut result, current)) = self.complement_prefix() else {
+            if cotarget.is_static() {
+                // C++ CuTe's `make_layout(coalesce(cotarget))`.
+                return self.complement(cotarget.product());
+            }
+            let shape = if extents.len() == 1 {
+                cotarget.clone()
+            } else {
+                Tree::Branch(extents.into_iter().map(Tree::Leaf).collect())
+            };
+            return Layout::col_major(shape);
         };
-        // `span` is what is left of the tile's span to place, `stride` the
-        // stride of the next rest mode (static until a dynamic extent takes
-        // what is left of the span).
-        let mut stride = current;
-        for c in extents {
-            if span == 1 {
-                result.push((c.clone(), stride.clone()));
-                stride = stride * c;
-                continue;
-            }
-            match (c.as_static(), stride.as_static()) {
-                (Some(cv), _) => {
-                    let rest = cv.div_ceil(span);
-                    result.push((st(rest), stride.clone()));
-                    stride = stride * rest;
-                    span = span.div_ceil(cv);
-                }
-                (None, Some(sv)) => {
-                    result.push((IndexExpr::ceil_div(c.clone(), st(span)), stride.clone()));
-                    // `stride * ceil_div(c, span)`, which is `(stride / span) * c` when `span` divides `c`.
-                    stride = if sv.is_multiple_of(span) {
-                        st(sv / span) * c
-                    } else {
-                        stride * IndexExpr::ceil_div(c, st(span))
-                    };
-                    span = 1;
-                }
-                (None, None) => unreachable!("the stride is static until a dynamic extent takes the rest of the span"),
-            }
+        let (mut span, mut terms) = (current.clone(), Vec::new());
+        for c in &extents {
+            terms.push(ceil_div_known(c, &span));
+            span = ceil_div_known(&span, c);
         }
-        Layout::from_flat_expr(&result).coalesce()
+        let mut stride = current;
+        for rest in coalesce_shape(&terms) {
+            result.push((rest.clone(), stride.clone()));
+            stride = stride * rest;
+        }
+        coalesce_static(&result)
     }
 
     /// The layout `R` with `self(R(i)) == i` on the largest contiguous range
@@ -1516,12 +1506,15 @@ impl Layout {
         self.filter().flat_int_modes().into_iter().filter(|(s, d)| !is_trivial(s) && !is_zero(d)).collect()
     }
 
-    /// Divide by `tiler`: each tiled part becomes `(tile, rest)`. A dynamic
-    /// extent gives a rest mode of extent `ceil_div(extent, tile)`; a tiler
-    /// of the whole of a layout with dynamic extents splits the rest over the
-    /// layout's modes, as C++ CuTe does. A tiler may have runtime extents,
-    /// and runtime strides if it has a single mode (after filtering), as in
-    /// CuTe.
+    /// Divide by `tiler`: each tiled part becomes `(tile, rest)`, the
+    /// composition with the tiler and its complement in the layout's shape
+    /// (C++ CuTe's `complement(tiler, shape(coalesce(layout)))`). A mode that
+    /// is a single dynamic extent gives a rest mode of extent
+    /// `ceil_div(extent, tile)`; a tiler of the whole of a layout with
+    /// dynamic extents gives one rest mode that the composition splits over
+    /// the layout's modes, with extents computed at run time, as CuTe DSL
+    /// does. A tiler may have runtime extents, and runtime strides if it has
+    /// a single mode (after filtering), as in CuTe.
     #[track_caller]
     pub fn logical_divide(&self, tiler: &Tiler) -> Layout {
         self.logical_divide_in(tiler, &ModePath::whole(self))
@@ -1582,6 +1575,46 @@ impl Layout {
         modes.extend(rest.as_tuple_modes());
         Layout::from_modes(modes)
     }
+}
+
+/// C++ CuTe's `coalesce` of a shape: each run of static extents and each
+/// run of runtime extents multiplied into one extent.
+fn coalesce_shape(extents: &[IndexExpr]) -> Vec<IndexExpr> {
+    let mut out: Vec<IndexExpr> = Vec::new();
+    for e in extents {
+        match out.last_mut() {
+            Some(last) if last.is_static() == e.is_static() => *last = last.clone() * e.clone(),
+            _ => out.push(e.clone()),
+        }
+    }
+    out
+}
+
+/// C++ CuTe's `coalesce` of flat modes (its `bw_coalesce`): modes of a static
+/// extent 1 are dropped, and a mode merges into the next only when the
+/// extents and strides of both are static and chain (`s0 * d0 == d1`); `1:0`
+/// if nothing is left.
+fn coalesce_static(modes: &[(IndexExpr, IndexExpr)]) -> Layout {
+    let mut out: Vec<(IndexExpr, IndexExpr)> = Vec::new();
+    for (s, d) in modes.iter().rev() {
+        if is_one(s) {
+            continue;
+        }
+        if let Some((ns, nd)) = out.last_mut()
+            && let (Some(a), Some(b), Some(c), Some(e)) = (s.as_static(), d.as_static(), ns.as_static(), nd.as_static())
+            && a * b == e
+        {
+            *ns = st(a * c);
+            *nd = st(b);
+            continue;
+        }
+        out.push((s.clone(), d.clone()));
+    }
+    if out.is_empty() {
+        return Layout::new(1, 0);
+    }
+    out.reverse();
+    Layout::from_flat_expr(&out)
 }
 
 /// One empty bucket for each leaf of `coprofile`, keyed by its path.
@@ -2044,99 +2077,9 @@ fn compose_impl(
     }
 }
 
-/// A mode of the flattened left-hand side as composition walks it.
-struct LhsMode {
-    /// The extent, or `None` for the last mode, which is unbounded.
-    extent: Option<IndexExpr>,
-    stride: StrideLeaf,
-    /// Whether the extent is a dynamic extent of the left-hand side, or one
-    /// divided by a static stride, and so is taken to be large and divisible.
-    large: bool,
-    /// For a mode that the stride lands inside, the left-hand extent and the
-    /// stride that split it, which a refusal names.
-    split: Option<(IndexExpr, IndexExpr)>,
-}
-
-/// How a step of composition divides a stride by a mode's extent.
-enum StrideStep {
-    /// The stride steps over the whole mode: go on with this stride.
-    Skip(IndexExpr),
-    /// The stride lands inside the mode: this many of its steps remain
-    /// (`large` as in [`LhsMode`]).
-    Split { extent: IndexExpr, large: bool },
-    /// Which of the two it is is only known at run time.
-    AtRunTime,
-}
-
-/// How a step of composition takes extent from a mode.
-enum ShapeStep {
-    /// The mode holds the rest of the extent.
-    Fits,
-    /// The mode is used whole: go on with this extent.
-    Spans(IndexExpr),
-    /// Which of the two it is is only known at run time.
-    AtRunTime,
-}
-
-/// `rest_stride` against the extent `si` of a left-hand mode: `rest_stride
-/// % si == 0` skips the mode, `si % rest_stride == 0` splits it. A dynamic
-/// extent of the left-hand side is taken to be a large multiple of a static
-/// stride. A runtime stride, which comes from the right-hand side, skips a
-/// static extent only if it is provably a multiple of it; it and two
-/// runtime values not provably multiples of one another are compared at run
-/// time. `None` when both are static and neither divides the other. C++
-/// CuTe's weak divisibility condition also lets a smaller stride split a
-/// mode it does not divide, but the layout it builds from that split is
-/// often not the composition, so cute-rs refuses it.
-fn stride_step(rest_stride: &IndexExpr, si: &IndexExpr) -> Option<StrideStep> {
-    match (rest_stride.as_static(), si.as_static()) {
-        (Some(r), Some(s)) if r.is_multiple_of(s) => Some(StrideStep::Skip(st(r / s))),
-        (Some(r), Some(s)) if s.is_multiple_of(r) => Some(StrideStep::Split { extent: st(s / r), large: false }),
-        (Some(_), Some(_)) => None,
-        (Some(_), None) => {
-            Some(StrideStep::Split { extent: IndexExpr::ceil_div(si.clone(), rest_stride.clone()), large: true })
-        }
-        (None, Some(s)) if rest_stride.is_multiple_of(s) => Some(StrideStep::Skip(rest_stride.clone() / s)),
-        (None, Some(_)) => Some(StrideStep::AtRunTime),
-        (None, None) => Some(if let Some(q) = rest_stride.exact_quotient(si) {
-            StrideStep::Skip(q)
-        } else if let Some(q) = si.exact_quotient(rest_stride) {
-            StrideStep::Split { extent: q, large: false }
-        } else {
-            StrideStep::AtRunTime
-        }),
-    }
-}
-
-/// The extent `t` of a mode against the extent `rest` still to place: a
-/// mode whose extent is a multiple of the rest, or at least as large, holds
-/// it (C++ CuTe keeps `min(t, rest)`, which is then `rest`), and `rest % t
-/// == 0` uses the mode whole. A large `t` (see [`LhsMode`]) holds any static
-/// `rest`. Otherwise a runtime value fits or spans only where that is
-/// provable, and the rest is compared at run time. `None` when both are
-/// static and `t` is smaller than `rest` without dividing it, which C++ CuTe
-/// refuses too.
-fn shape_step(t: &IndexExpr, large: bool, rest: &IndexExpr) -> Option<ShapeStep> {
-    match (t.as_static(), rest.as_static()) {
-        (Some(tv), Some(r)) if tv.is_multiple_of(r) => Some(ShapeStep::Fits),
-        (Some(tv), Some(r)) if r.is_multiple_of(tv) => Some(ShapeStep::Spans(st(r / tv))),
-        (Some(tv), Some(r)) if tv >= r => Some(ShapeStep::Fits),
-        (Some(_), Some(_)) => None,
-        (None, Some(r)) if large || t.is_multiple_of(r) => Some(ShapeStep::Fits),
-        (Some(tv), None) if rest.is_multiple_of(tv) => Some(ShapeStep::Spans(rest.clone() / tv)),
-        (None, None) if t.exact_quotient(rest).is_some() => Some(ShapeStep::Fits),
-        (None, None) => Some(rest.exact_quotient(t).map_or(ShapeStep::AtRunTime, ShapeStep::Spans)),
-        (None, Some(_)) | (Some(_), None) => Some(ShapeStep::AtRunTime),
-    }
-}
-
 /// Compose a flat, coalesced layout with the single mode `s:d` (C++ CuTe's
-/// `composition_impl`). Where the steps cannot be decided when the kernel
-/// is built, the mode gets C++ CuTe's runtime extents: a stride step splits
-/// off `ceil_div(si, rest_stride)` and goes on with `ceil_div(rest_stride,
-/// si)`, and a shape step keeps `min(t, rest)` and goes on with
-/// `ceil_div(rest, t)` (C++ CuTe divides by the minimum, which is the same
-/// for values that satisfy the divisibility conditions).
+/// `composition_impl` for an integral right-hand side): `s:0` for a static
+/// stride of 0, otherwise [`compose_fold`].
 #[track_caller]
 fn compose_mode(
     lhs: &[(IndexExpr, StrideLeaf)],
@@ -2150,138 +2093,121 @@ fn compose_mode(
     if is_zero(d) {
         return Layout { shape: Tree::Leaf(s.clone()), stride: Tree::Leaf(StrideLeaf::Int(st(0))) };
     }
-    if let (Some(sv), Some(dv)) = (s.as_static(), d.as_static_signed())
-        && lhs[..lhs.len().saturating_sub(1)].iter().all(|(si, _)| si.is_static())
-    {
-        return compose_static(lhs, sv, dv, a, b, at, inexact);
-    }
-    if is_one(s) {
-        return Layout { shape: Tree::Leaf(s.clone()), stride: Tree::Leaf(StrideLeaf::Int(st(0))) };
-    }
-    let scale = |di: &StrideLeaf, r: &IndexExpr| di.scale(r, "composition");
-    if let [(_, d0)] = lhs {
-        return Layout::from_flat_expr(&[(s.clone(), scale(d0, d))]);
-    }
-
-    // Divide out the stride: skip the first `d` elements' worth of modes.
-    let mut rest_stride = d.clone();
-    let mut modes: Vec<LhsMode> = Vec::new();
-    let last = lhs.len() - 1;
-    for (i, (si, di)) in lhs.iter().enumerate() {
-        if i == last {
-            modes.push(LhsMode { extent: None, stride: scale(di, &rest_stride), large: false, split: None });
-            break;
-        }
-        if is_one(&rest_stride) {
-            let large = !si.is_static();
-            modes.push(LhsMode { extent: Some(si.clone()), stride: di.clone(), large, split: None });
-            continue;
-        }
-        let Some(step) = stride_step(&rest_stride, si) else {
-            let stride = with_rest("stride", d, &rest_stride);
-            panic!(
-                "composition {a} ∘ {b}{} is not defined: {stride} is not compatible with mode size {si}",
-                at.suffix()
-            )
-        };
-        match step {
-            StrideStep::Skip(next) => rest_stride = next,
-            StrideStep::Split { extent, large } => {
-                let split = Some((si.clone(), rest_stride.clone()));
-                modes.push(LhsMode { extent: Some(extent), stride: scale(di, &rest_stride), large, split });
-                rest_stride = st(1);
-            }
-            StrideStep::AtRunTime => {
-                let extent = IndexExpr::ceil_div(si.clone(), rest_stride.clone());
-                let split = Some((si.clone(), rest_stride.clone()));
-                modes.push(LhsMode { extent: Some(extent), stride: scale(di, &rest_stride), large: false, split });
-                rest_stride = IndexExpr::ceil_div(rest_stride, si.clone());
-            }
-        }
-    }
-
-    // Mod out the shape: keep modes until `s` elements are covered.
-    let mut rest_shape = s.clone();
-    let mut result = Vec::new();
-    for mode in modes {
-        if is_one(&rest_shape) {
-            break;
-        }
-        let Some(t) = mode.extent else {
-            result.push((rest_shape, mode.stride));
-            break;
-        };
-        let Some(step) = shape_step(&t, mode.large, &rest_shape) else {
-            let shape = with_rest("shape", s, &rest_shape);
-            let held = match &mode.split {
-                Some((si, r)) => format!("mode size {si} at stride {r}, which has {t} elements"),
-                None => format!("mode size {t}"),
-            };
-            panic!("composition {a} ∘ {b}{} is not defined: {shape} is not compatible with {held}", at.suffix())
-        };
-        match step {
-            ShapeStep::Fits => {
-                result.push((rest_shape, mode.stride));
-                rest_shape = st(1);
-            }
-            ShapeStep::Spans(next) => {
-                result.push((t, mode.stride));
-                rest_shape = next;
-            }
-            ShapeStep::AtRunTime => {
-                result.push((IndexExpr::min(t.clone(), rest_shape.clone()), mode.stride));
-                rest_shape = IndexExpr::ceil_div(rest_shape, t);
-            }
-        }
-    }
-    let result: Vec<_> = result.into_iter().filter(|(s, _)| !is_one(s)).collect();
-    Layout::from_flat_expr(&result)
+    compose_fold(lhs, s, d, a, b, at, inexact)
 }
 
-/// [`compose_mode`] for a static right-hand mode `s:d` (`d` not 0) and a
-/// left-hand side `lhs` (from [`Layout::coalesce_x_modes`]) whose extents are
-/// static, except perhaps the last, which is never read: C++ CuTe's
-/// `composition_impl` for an integral right-hand side, step for step, so
-/// the result prints as CuTe DSL's does. A mode of extent 1 gets the stride
-/// the walk reaches (`(8,2):(2,16) ∘ (6,1,1):(1,6,6)` is
-/// `(6,1,1):(2,12,12)`), and the last mode of the left-hand side goes on
-/// past its extent.
+/// `ceil_div(a, b)` for the extents and strides that composition and the
+/// complement compute (`b` not 0): [`IndexExpr::ceil_div`], which also folds
+/// to 1 where `a` is provably at most `b` ([`at_most_known`]): `ceil_div(32,
+/// m)` is 1 for an `m` known to be a multiple of 32.
+fn ceil_div_known(a: &IndexExpr, b: &IndexExpr) -> IndexExpr {
+    if !b.is_static() && !is_zero(a) && at_most_known(a, b) {
+        return st(1);
+    }
+    IndexExpr::ceil_div(a.clone(), b.clone())
+}
+
+/// The smaller of two extents (both at least 1): [`IndexExpr::min`], which
+/// also takes the one that is provably at most the other
+/// ([`at_most_known`]), so `min(128, m)` is 128 for an `m` known to be a
+/// multiple of 128, and `min(4*m, 3)` is 3.
+fn min_known(a: &IndexExpr, b: &IndexExpr) -> IndexExpr {
+    if !(a.is_static() && b.is_static()) {
+        if at_most_known(a, b) {
+            return a.clone();
+        }
+        if at_most_known(b, a) {
+            return b.clone();
+        }
+    }
+    IndexExpr::min(a.clone(), b.clone())
+}
+
+/// Whether `a`, which is not 0, is provably at most `b`, an extent or the
+/// magnitude of a stride, which is not 0 either (runtime extents are at
+/// least 1, and a runtime stride met here is not 0): for a static `a`, `b`
+/// is a multiple of a number at least `a` (its static factors, or a
+/// [`param_extent`](crate::param_extent)'s `multiple_of`); for a runtime
+/// `a`, `b` is a product with `a` among its factors.
+fn at_most_known(a: &IndexExpr, b: &IndexExpr) -> bool {
+    match a.as_static() {
+        Some(0) => false,
+        Some(c) => !is_zero(b) && b.known_divisor() >= c,
+        None => b.exact_quotient(a).is_some(),
+    }
+}
+
+/// Compose a flat, coalesced layout with the single mode `s:d` (`d` an
+/// integer stride, not 0): C++ CuTe's `composition_impl` for an integral
+/// right-hand side, step for step, on static and runtime values alike, as
+/// CuTe DSL computes it. At each mode `si:di` of the left-hand side but the
+/// last, with `r` the stride still to walk and `rest` the extent still to
+/// place, the mode has `ceil_div(si, |r|)` elements at that stride; unless
+/// that or `rest` is 1, the result gets the mode `min(ceil_div(si, |r|),
+/// rest) : r * di`, and `rest` becomes `rest / min(...)`. The stride goes on
+/// as `ceil_div(|r|, si)`, with the sign of `r`. The last mode of the
+/// left-hand side holds what is left, past its extent. So the result has a
+/// mode for every mode of the left-hand side the walk reaches, and a mode of
+/// extent 1 gets the stride the walk reaches (`(8,2):(2,16) ∘
+/// (6,1,1):(1,6,6)` is `(6,1,1):(2,12,12)`, `(4,8):(8,1) ∘ 1:m` is
+/// `1:ceil_div(m,4)`).
 ///
-/// The conditions are C++ CuTe's: at each mode `si` the stride walked so far
-/// must be a multiple of `si` or smaller than it (the "Stride Divisibility
-/// Condition"), and the extent still to place a multiple of the extent the
-/// mode gives it (the "Shape Divisibility Condition"). The first condition
-/// admits a stride smaller than `si` that does not divide it, and C++ CuTe
-/// then goes on into the next mode as if it had divided `si`, which is not
-/// always the composition: `(6,8):(8,1) ∘ 12:4` gives `(2,6):(32,1)`, whose
-/// element 2 is 1 where `(6,8):(8,1)` sends 8 to 17. Such a step is noted in
-/// `inexact` (the refusal to give), and [`Layout::compose`] keeps the
-/// answer only if it checks, value by value, that it is the composition, as
-/// `(8,2):(2,1) ∘ (2,3):(3,1) = (2,3):(6,2)` is. CuTe DSL returns C++ CuTe's
-/// layout in both cases; cute-rs refuses the inexact ones.
+/// Where a step involves runtime values, its extents are computed at run
+/// time, so the result is the composition for every value at which the
+/// static composition is defined, as in CuTe DSL; no runtime extent is
+/// assumed to be a multiple of anything. Only what is provable folds: a mode
+/// or a rest of a static 1 is skipped, and [`ceil_div_known`] and
+/// [`min_known`] use what is known to divide a runtime value (static
+/// factors, or a [`param_extent`](crate::param_extent)'s `multiple_of`), so
+/// that a tile of 128 of an extent known to be a multiple of 128 is the
+/// static 128. The rest after a mode of runtime extent is
+/// `ceil_div(rest, ceil_div(si, |r|))`, which is `rest / min(...)` wherever
+/// the static composition is defined (the minimum divides `rest`) and needs
+/// no runtime division when `ceil_div(si, |r|)` is static. CuTe DSL keeps a
+/// mode wherever an extent is not a static 1, so it gives a runtime extent
+/// that is 1 at run time a mode where cute-rs, having proved it 1, does not:
+/// the same layout written with fewer modes.
+///
+/// The conditions are C++ CuTe's, checked where both values are static: at
+/// each mode `si` the stride walked so far must be a multiple of `si` or
+/// smaller than it (the "Stride Divisibility Condition"), and the extent
+/// still to place a multiple of the extent the mode gives it (the "Shape
+/// Divisibility Condition"). The first condition admits a stride smaller
+/// than `si` that does not divide it, and C++ CuTe then goes on into the
+/// next mode as if it had divided `si`, which is not always the composition:
+/// `(6,8):(8,1) ∘ 12:4` gives `(2,6):(32,1)`, whose element 2 is 1 where
+/// `(6,8):(8,1)` sends 8 to 17. Such a step is noted in `inexact` (the
+/// refusal to give), and [`Layout::compose`] keeps the answer only if it
+/// checks, value by value, that it is the composition, as `(8,2):(2,1) ∘
+/// (2,3):(3,1) = (2,3):(6,2)` is; with runtime values it cannot, and
+/// refuses. CuTe DSL returns C++ CuTe's layout in both cases.
 #[track_caller]
-fn compose_static(
+fn compose_fold(
     lhs: &[(IndexExpr, StrideLeaf)],
-    s: usize,
-    d: i64,
+    s: &IndexExpr,
+    d: &IndexExpr,
     a: &Layout,
     b: &Layout,
     at: &ModePath,
     inexact: &mut Option<String>,
 ) -> Layout {
-    let scale = |di: &StrideLeaf, r: i64| di.scale(&IndexExpr::from_signed(r), "composition");
+    let scale = |di: &StrideLeaf, r: &IndexExpr| di.scale(r, "composition");
     let Some(((_, last), init)) = lhs.split_last() else { unreachable!("coalesce_x gives at least one mode") };
     if init.is_empty() {
-        return Layout::from_flat_expr(&[(st(s), scale(last, d))]);
+        return Layout::from_flat_expr(&[(s.clone(), scale(last, d))]);
     }
-    let (mut rest_shape, mut rest_stride) = (s, d);
+    let (mut rest_shape, mut rest_stride) = (s.clone(), d.clone());
     let mut result: Vec<(IndexExpr, StrideLeaf)> = Vec::new();
     for (si, di) in init {
-        let cs = si.as_static().expect("checked static");
-        let r = rest_stride;
-        let ra = r.unsigned_abs() as usize;
+        let r = rest_stride.clone();
+        // Only a static stride is negative: walk its magnitude.
+        let (ra, negative) = match r.as_static_signed() {
+            Some(v) if v < 0 => (st(v.unsigned_abs() as usize), true),
+            _ => (r.clone(), false),
+        };
+        let both = si.as_static().zip(r.as_static_signed());
         let stride_refusal = || {
-            let stride = with_rest("stride", &IndexExpr::from_signed(d), &IndexExpr::from_signed(r));
+            let stride = with_rest("stride", d, &r);
             format!(
                 "composition {a} ∘ {b}{} is not defined: {stride} is not compatible with mode size {si}",
                 at.suffix()
@@ -2289,38 +2215,54 @@ fn compose_static(
         };
         let refuse_stride = || -> ! { panic!("{}", stride_refusal()) };
         // C++ CuTe's condition, on the signed stride.
-        if !(cs == 0 || r % cs as i64 == 0 || r < cs as i64) {
+        if let Some((cs, rv)) = both
+            && !(cs == 0 || rv % cs as i64 == 0 || rv < cs as i64)
+        {
             refuse_stride();
         }
-        let next_shape = if ra == 0 { 1 } else { cs.div_ceil(ra) };
-        let next_stride = (ra.div_ceil(cs.max(1)) as i64) * r.signum();
-        if next_shape == 1 || rest_shape == 1 {
-            if rest_shape != 1 && !ra.is_multiple_of(cs.max(1)) {
+        let next_shape = if is_zero(&ra) { st(1) } else { ceil_div_known(si, &ra) };
+        let next_stride = if is_zero(si) { ra.clone() } else { ceil_div_known(&ra, si) };
+        let next_stride = if negative { IndexExpr::negation(next_stride) } else { next_stride };
+        if is_one(&next_shape) || is_one(&rest_shape) {
+            if let Some((cs, rv)) = both
+                && !is_one(&rest_shape)
+                && !(rv.unsigned_abs() as usize).is_multiple_of(cs.max(1))
+            {
                 // A negative stride larger than `si` and not a multiple of it.
                 refuse_stride();
             }
             rest_stride = next_stride;
             continue;
         }
-        if !cs.is_multiple_of(ra) && inexact.is_none() {
+        if let Some((cs, rv)) = both
+            && !cs.is_multiple_of(rv.unsigned_abs() as usize)
+            && inexact.is_none()
+        {
             *inexact = Some(stride_refusal());
         }
-        let new_shape = next_shape.min(rest_shape);
-        if !rest_shape.is_multiple_of(new_shape) {
-            let shape = with_rest("shape", &st(s), &st(rest_shape));
-            let held = if ra == 1 {
+        let new_shape = min_known(&next_shape, &rest_shape);
+        let static_rest = new_shape.as_static().zip(rest_shape.as_static());
+        if let Some((n, rs)) = static_rest
+            && !rs.is_multiple_of(n)
+        {
+            let shape = with_rest("shape", s, &rest_shape);
+            let held = if is_one(&ra) {
                 format!("mode size {si}")
             } else {
                 format!("mode size {si} at stride {r}, which has {next_shape} elements")
             };
             panic!("composition {a} ∘ {b}{} is not defined: {shape} is not compatible with {held}", at.suffix())
         }
-        result.push((st(new_shape), scale(di, r)));
-        rest_shape /= new_shape;
+        result.push((new_shape.clone(), scale(di, &r)));
+        rest_shape = match static_rest {
+            Some((n, rs)) => st(rs / n),
+            None if new_shape == rest_shape => st(1),
+            None => ceil_div_known(&rest_shape, &next_shape),
+        };
         rest_stride = next_stride;
     }
-    if result.is_empty() || rest_shape != 1 {
-        result.push((st(rest_shape), scale(last, rest_stride)));
+    if result.is_empty() || !is_one(&rest_shape) {
+        result.push((rest_shape, scale(last, &rest_stride)));
     }
     Layout::from_flat_expr(&result)
 }
@@ -3362,17 +3304,23 @@ mod tests {
     }
 
     #[test]
-    fn shape_step_of_runtime_extents_uses_their_common_factors() {
+    fn known_divisibility_folds_ceil_div_and_min() {
         let n = dynamic(0);
-        // A mode of extent 4n holds the 2n still to place, and a mode of
-        // extent n holds an n.
-        assert!(matches!(shape_step(&(n.clone() * 4usize), false, &(n.clone() * 2usize)), Some(ShapeStep::Fits)));
-        assert!(matches!(shape_step(&n, false, &n), Some(ShapeStep::Fits)));
-        // A mode of extent 2n is used whole by 4n, leaving 2.
-        let step = shape_step(&(n.clone() * 2usize), false, &(n.clone() * 4usize));
-        assert!(matches!(step, Some(ShapeStep::Spans(e)) if e == st(2)));
-        // Two runtime values that are not multiples of one another are
+        let four_n = n.clone() * 4usize;
+        // A multiple of 4 is at least 4, and 4n is a multiple of n.
+        assert_eq!(ceil_div_known(&st(4), &four_n), st(1));
+        assert_eq!(ceil_div_known(&n, &four_n), st(1));
+        assert_eq!(min_known(&st(4), &four_n), st(4));
+        assert_eq!(min_known(&four_n, &n), n);
+        assert_eq!(ceil_div_known(&four_n, &n), st(4));
+        // Two runtime values that are not multiples of one another, and a
+        // static value the runtime one is not known to be a multiple of, are
         // compared at run time.
-        assert!(matches!(shape_step(&n, false, &dynamic(1)), Some(ShapeStep::AtRunTime)));
+        assert_eq!(ceil_div_known(&n, &dynamic(1)), IndexExpr::ceil_div(n.clone(), dynamic(1)));
+        assert_eq!(min_known(&st(8), &four_n), IndexExpr::min(four_n.clone(), st(8)));
+        assert_eq!(ceil_div_known(&st(8), &four_n), IndexExpr::ceil_div(st(8), four_n.clone()));
+        // A multiple of 4 is at least 3.
+        assert_eq!(min_known(&four_n, &st(3)), st(3));
+        assert_eq!(ceil_div_known(&st(3), &four_n), st(1));
     }
 }

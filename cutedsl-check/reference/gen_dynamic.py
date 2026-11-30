@@ -11,7 +11,8 @@ A traced CuTe DSL layout prints `?` for a runtime value, so each case is a
 CPU with several sets of values, that prints its answer with `cute.printf`.
 The cases are the calls `gen_layouts.py` draws (same seed, same operations),
 with some leaves of their arguments made runtime arguments, written `%k` (the
-k-th argument). Each case gives one line for the answer as traced (`trace`:
+k-th argument). Each case gives one line for the answer as traced
+(`trace=...`, with the drawn values, which the answer does not depend on:
 which entries are static and which `?`) and one for each set of values
 (`vals=...`: the first set is the values of the call `gen_layouts.py` drew,
 the others are drawn again), with, as `static=...`, what CuTe DSL answers
@@ -296,7 +297,8 @@ def main():
         f.write(f"# cute-dsl {getattr(cutlass, '__version__', '?')} seed {opts.seed} per-op {opts.per_op} dynamic\n")
         for (op, args), sets, (trace, runs, statics) in zip(cases, sets_of, results):
             fields = [op] + [arg_text(a) for a in args]
-            f.write("\t".join(fields + ["trace", "=>", trace]) + "\n")
+            drawn = "trace=" + ",".join(map(str, sets[0]))
+            f.write("\t".join(fields + [drawn, "=>", trace]) + "\n")
             for vals, run, static in zip(sets, runs, statics):
                 vals = "vals=" + ",".join(map(str, vals))
                 f.write("\t".join(fields + [vals, "static=" + static, "=>", run]) + "\n")

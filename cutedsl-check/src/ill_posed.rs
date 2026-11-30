@@ -7,11 +7,16 @@
 //! The classes of the atom questions are recognised in [`crate::atoms::ill_posed`],
 //! which reads the sizes of atoms and tiles it needs from cute-rs.
 //! A call counts as ill-posed only when cute-rs refuses it; where cute-rs
-//! answers, it is compared as any other call.
+//! answers, it is compared as any other call. The one exception is a run of
+//! a call with runtime values that [`at_values`] finds ill-posed at its
+//! values: cute-rs, like CuTe DSL, computes such a run without checking it
+//! (its layout is built before the values are known), so the runtime
+//! comparison refuses it for cute-rs ([`crate::dynamic`]).
 
 use std::panic::{self, AssertUnwindSafe};
 
-use cute::{Layout, make_ordered_layout, raked_product};
+use cute::ir::ValueId;
+use cute::{IndexExpr, Layout, make_ordered_layout, raked_product};
 
 /// Flat static modes `(extent, stride)`, the stride of either sign.
 type Modes = Vec<(usize, i64)>;
@@ -45,7 +50,7 @@ pub enum Class {
     /// assertion in C++ CuTe refuses it (its "Shape Divisibility Condition"
     /// catches only the cases where the extents do not divide); CuTe DSL
     /// returns the same wrong layout. cute-rs refuses it (see
-    /// `compose_static` in src/layout/layout.rs).
+    /// `compose_fold` in src/layout/layout.rs).
     InexactComposition,
     /// An upcast by `n` of a static stride that neither divides `n` nor is a
     /// multiple of it: C++ CuTe's `static_assert(Stride::value % N == 0 or N
@@ -109,6 +114,16 @@ pub enum Class {
     /// divide, which neither side checks at run time. CuTe DSL's answer with the runtime value
     /// is what its formulas give there (it divides with floor where cute-rs rounds up, say).
     UndefinedAtValues,
+    /// A call with runtime values (`gen_dynamic.py`) whose composition, on the modes the runtime
+    /// call has, fails C++ CuTe's divisibility conditions at those values or is not the
+    /// composition there (see [`Class::InexactComposition`]): runtime extents and strides keep
+    /// apart modes that the static call merges, so the static call can be defined where the
+    /// runtime one is not. C++ CuTe checks those conditions only on static values, and neither
+    /// CuTe DSL nor cute-rs checks them at run time; their answers there are what their formulas
+    /// give (CuTe DSL divides the extent left to place with floor, cute-rs rounds it up). The
+    /// modes are taken as C++ CuTe has them, merged only where they are static
+    /// ([`at_values`]).
+    RuntimeIndivisible,
     /// A TMA atom for a global tensor with a byte stride that is not a multiple of 16:
     /// `cuTensorMapEncodeTiled` requires each `globalStrides[i]` to be one (CUDA driver API,
     /// "Tensor Map Object Management"). CuTe DSL encodes the tensor map itself, a stride in
@@ -118,7 +133,7 @@ pub enum Class {
 }
 
 impl Class {
-    pub const ALL: [Class; 14] = [
+    pub const ALL: [Class; 15] = [
         Class::NonInjective,
         Class::InexactComposition,
         Class::RecastIndivisible,
@@ -132,6 +147,7 @@ impl Class {
         Class::NegativeOffsets,
         Class::NegativeIndex,
         Class::UndefinedAtValues,
+        Class::RuntimeIndivisible,
         Class::TmaStrideNot16,
     ];
 
@@ -150,6 +166,7 @@ impl Class {
             Class::NegativeOffsets => "complement, inverse or swizzle of negative offsets",
             Class::NegativeIndex => "composition at a negative index",
             Class::UndefinedAtValues => "runtime values the static call is refused for",
+            Class::RuntimeIndivisible => "runtime values the runtime modes do not divide",
             Class::TmaStrideNot16 => "TMA tensor with a byte stride not a multiple of 16",
         }
     }
@@ -399,17 +416,197 @@ fn inexact_composition(lhs: &Layout, rhs: &[(usize, i64)]) -> bool {
     else {
         return false;
     };
+    differs_somewhere(&lhs, &rhs, &parts)
+}
+
+/// Whether the composition of `lhs` with the right-hand leaves `rhs`, built leaf by leaf as
+/// `parts`, sends some index `i` of the right-hand side to another value than `lhs(rhs(i))`.
+fn differs_somewhere(lhs: &[(usize, Vector)], rhs: &[(usize, i64)], parts: &[VModes]) -> bool {
     let size: usize = rhs.iter().map(|&(s, _)| s).product();
     (0..size).any(|i| {
         let (mut rest, mut got, mut at) = (i, vec![0; lhs[0].1.len()], 0);
-        for (&(s, d), part) in rhs.iter().zip(&parts) {
+        for (&(s, d), part) in rhs.iter().zip(parts) {
             let c = rest % s;
             rest /= s;
             add(&mut got, &offset(part, c));
             at += c * d as usize;
         }
-        got != offset(&lhs, at)
+        got != offset(lhs, at)
     })
+}
+
+/// A leaf of a call with runtime values, at the values of one run: its value, and whether it is
+/// static (C++ CuTe's `is_static`), which decides what C++ CuTe merges.
+#[derive(Clone, Copy, Debug)]
+struct Leaf {
+    v: i64,
+    fixed: bool,
+}
+
+impl Leaf {
+    fn of(e: &IndexExpr, env: &dyn Fn(ValueId) -> i64) -> Leaf {
+        Leaf { v: e.eval_signed(env), fixed: e.is_static() }
+    }
+
+    fn fixed(v: i64) -> Leaf {
+        Leaf { v, fixed: true }
+    }
+
+    fn is_one(self) -> bool {
+        self.fixed && self.v == 1
+    }
+}
+
+type Leaves = Vec<(Leaf, Leaf)>;
+
+/// The flat modes of a layout with integer strides, at the values `env` gives its runtime leaves.
+/// `None` for a layout with basis strides.
+fn leaves(l: &Layout, env: &dyn Fn(ValueId) -> i64) -> Option<Leaves> {
+    let shape = l.shape().flat_leaves();
+    let stride: Option<Vec<IndexExpr>> = l.stride().leaves().into_iter().map(|d| d.as_int().cloned()).collect();
+    Some(shape.iter().zip(stride?.iter()).map(|(s, d)| (Leaf::of(s, env), Leaf::of(d, env))).collect())
+}
+
+/// C++ CuTe's `bw_coalesce` of flat modes from the back, starting from `last`: a mode of a static
+/// extent 1 is skipped, and a mode merges into the one after it only when the extents and strides
+/// of both are static and chain.
+fn bw_coalesce(init: &[(Leaf, Leaf)], last: (Leaf, Leaf)) -> Leaves {
+    let mut out = vec![last];
+    for &(s, d) in init.iter().rev() {
+        if s.is_one() {
+            continue;
+        }
+        let (ns, nd) = out[0];
+        if ns.fixed && s.fixed && d.fixed && nd.fixed && s.v * d.v == nd.v {
+            out[0] = (Leaf::fixed(s.v * ns.v), d);
+            continue;
+        }
+        out.insert(0, (s, d));
+    }
+    out
+}
+
+/// C++ CuTe's `coalesce` of flat modes, `1:0` if nothing is left.
+fn coalesce_rt(m: &[(Leaf, Leaf)]) -> Leaves {
+    let kept: Leaves = m.iter().copied().filter(|(s, _)| !s.is_one()).collect();
+    match kept.split_last() {
+        Some((&last, init)) => bw_coalesce(init, last),
+        None => vec![(Leaf::fixed(1), Leaf::fixed(0))],
+    }
+}
+
+/// C++ CuTe's `detail::coalesce_x` of flat modes: a last mode of a static extent 1 is kept with
+/// the extent 2, so that its stride still says where the layout goes on.
+fn coalesce_x_rt(m: &[(Leaf, Leaf)]) -> Leaves {
+    let Some((&(ls, ld), init)) = m.split_last() else { return vec![(Leaf::fixed(1), Leaf::fixed(0))] };
+    bw_coalesce(init, (if ls.is_one() { Leaf::fixed(2) } else { ls }, ld))
+}
+
+/// The values of runtime modes, as static modes.
+fn values(m: &[(Leaf, Leaf)]) -> Option<Modes> {
+    m.iter().map(|&(s, d)| Some((usize::try_from(s.v).ok()?, d.v))).collect()
+}
+
+/// Whether C++ CuTe's composition of the flat modes `lhs`, as they are, with the right-hand
+/// leaves `rhs` fails one of its divisibility conditions or is not the composition (see
+/// [`Class::RuntimeIndivisible`]). Only for a right-hand side with no negative stride on a mode
+/// of extent above 1.
+fn walk_fails(lhs: &[(Leaf, Leaf)], rhs: &[(Leaf, Leaf)]) -> bool {
+    let (Some(lhs), Some(rhs)) = (values(lhs), values(rhs)) else { return false };
+    if rhs.iter().any(|&(s, d)| s > 1 && d < 0) {
+        return false;
+    }
+    let rhs: Modes = rhs.iter().map(|&(s, d)| (s, if s == 1 { 0 } else { d })).collect();
+    let lhs = vectors(&lhs);
+    match rhs.iter().map(|&(s, d)| compose_leaf(&lhs, s, d as usize)).collect::<Option<Vec<VModes>>>() {
+        None => true,
+        Some(parts) => differs_somewhere(&lhs, &rhs, &parts),
+    }
+}
+
+/// The rest that `logical_divide` adds to the static tiler `t` for the runtime cotarget shape
+/// `shape` (CuTe DSL's `complement(t, shape(coalesce(l)))`): the gaps of `t`, then C++ CuTe's
+/// `ceil_div` of the shape by where `t` ends, folded across its extents, its runs of static and
+/// of runtime extents each merged, with compact strides, all coalesced as C++ CuTe does. A tiler
+/// with no modes after filtering gets one compact mode for each extent of a runtime shape, as
+/// CuTe DSL gives it.
+fn divide_rest(t: &Layout, shape: &[Leaf]) -> Leaves {
+    if filter(t).is_empty() {
+        if shape.iter().all(|c| c.fixed) {
+            return vec![(Leaf::fixed(shape.iter().map(|c| c.v).product()), Leaf::fixed(1))];
+        }
+        let mut stride = Leaf::fixed(1);
+        return shape
+            .iter()
+            .map(|&c| {
+                let mode = (c, stride);
+                stride = Leaf { v: stride.v * c.v, fixed: stride.fixed && c.fixed };
+                mode
+            })
+            .collect();
+    }
+    let (gaps, end) = prefix(t);
+    let mut out: Leaves = gaps.iter().map(|&(s, d)| (Leaf::fixed(s as i64), Leaf::fixed(d))).collect();
+    let mut span = Leaf::fixed(end as i64);
+    let mut runs: Vec<Leaf> = Vec::new();
+    for &c in shape {
+        let fixed = c.fixed && span.fixed;
+        let term = Leaf { v: (c.v as u64).div_ceil(span.v as u64) as i64, fixed };
+        span = Leaf { v: (span.v as u64).div_ceil(c.v.max(1) as u64) as i64, fixed };
+        match runs.last_mut() {
+            Some(r) if r.fixed == term.fixed => r.v *= term.v,
+            _ => runs.push(term),
+        }
+    }
+    let mut stride = Leaf::fixed(end as i64);
+    for r in runs {
+        out.push((r, stride));
+        stride = Leaf { v: stride.v * r.v, fixed: stride.fixed && r.fixed };
+    }
+    coalesce_rt(&out)
+}
+
+/// The class of a call with runtime values that is ill-posed at the values `env` gives them on
+/// the modes the runtime call has ([`Class::RuntimeIndivisible`]): `args` are its layouts with
+/// runtime leaves, as `gen_dynamic.py` writes them (a tiler of several modes as one layout per
+/// mode). Only the operations that compose a layout with runtime leaves are checked.
+pub fn at_values(op: &str, args: &[Vec<Layout>], env: &dyn Fn(ValueId) -> i64) -> Option<Class> {
+    let fails = |l: &Layout, rhs: &Leaves| -> Option<bool> { Some(walk_fails(&coalesce_x_rt(&leaves(l, env)?), rhs)) };
+    let divide = |l: &Layout, t: &Layout| -> Option<bool> {
+        if !t.is_static() || negative(t) || non_injective(t) {
+            return None;
+        }
+        let shape: Vec<Leaf> = coalesce_rt(&leaves(l, env)?).into_iter().map(|(s, _)| s).collect();
+        let mut rhs = leaves(t, env)?;
+        rhs.extend(divide_rest(t, &shape));
+        fails(l, &rhs)
+    };
+    let fails = match op {
+        "composition" => fails(&args[0][0], &leaves(&args[1][0], env)?)?,
+        "logical_divide" => divide(&args[0][0], &args[1][0])?,
+        "zipped_divide" | "tiled_divide" | "flat_divide" => {
+            let l = &args[0][0];
+            args[1].iter().enumerate().any(|(i, t)| divide(&l.mode(i), t) == Some(true))
+        }
+        "logical_product" | "blocked_product" | "raked_product" | "zipped_product" | "tiled_product"
+        | "flat_product" => {
+            let (block, tiler) = (&args[0][0], &args[1][0]);
+            if !block.is_static() || negative(block) || complement_non_injective(block) || block.has_scaled_basis() {
+                return None;
+            }
+            let cosize = cute::cosize(tiler, &[]).eval_signed(env);
+            let (gaps, end) = prefix(block);
+            let mut comp: Leaves = gaps.iter().map(|&(s, d)| (Leaf::fixed(s as i64), Leaf::fixed(d))).collect();
+            let cotarget = block.size() as i64 * cosize;
+            comp.push((
+                Leaf { v: (cotarget as u64).div_ceil(end as u64) as i64, fixed: false },
+                Leaf::fixed(end as i64),
+            ));
+            walk_fails(&coalesce_x_rt(&coalesce_rt(&comp)), &leaves(tiler, env)?)
+        }
+        _ => false,
+    };
+    fails.then_some(Class::RuntimeIndivisible)
 }
 
 /// Whether the composition `lhs ∘ rhs` is ill-posed because `rhs` sends an index to a negative

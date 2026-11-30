@@ -9,6 +9,12 @@
 //! with the runtime arguments set to those values. cute-rs answers the first with its symbolic
 //! layout algebra, and the second by evaluating that same answer's runtime expressions with the
 //! values ([`IndexExpr::eval_signed`]), so both lines test the algebra on runtime values.
+//!
+//! A traced line written `trace=v0,v1,...` also carries the values `gen_layouts.py` drew, which
+//! its answer does not depend on; a traced call that cute-rs refuses is judged ill-posed or not
+//! at those values. A run whose values make the call ill-posed on the modes the runtime values
+//! keep apart is refused ([`ill_posed::at_values`]): there neither side's answer is the
+//! operation's, and they are not compared.
 
 use std::collections::HashMap;
 
@@ -130,12 +136,29 @@ fn list(s: &str) -> Vec<usize> {
     inner.split(',').map(|e| e.parse().unwrap_or_else(|e| panic!("unreadable {s}: {e}"))).collect()
 }
 
-/// The arguments of a line, the values it sets (none for `trace`) and CuTe DSL's answer to the
-/// static call with those values.
-fn fields<'a>(a: &'a [&'a str]) -> (&'a [&'a str], Option<Vec<i64>>, Option<&'a str>) {
+/// A line's arguments and what it asks for.
+struct Fields<'a> {
+    args: &'a [&'a str],
+    /// The values the line sets, `None` for the traced answer.
+    vals: Option<Vec<i64>>,
+    /// CuTe DSL's answer to the static call with those values.
+    static_answer: Option<&'a str>,
+    /// For the traced answer, the values `gen_layouts.py` drew, if the line has them
+    /// (`trace=v0,v1,...`; files recorded before had a bare `trace`).
+    drawn: Option<Vec<i64>>,
+}
+
+fn parse_values(v: &str) -> Vec<i64> {
+    v.split(',').map(|x| x.parse().unwrap_or_else(|e| panic!("unreadable values {v}: {e}"))).collect()
+}
+
+fn fields<'a>(a: &'a [&'a str]) -> Fields<'a> {
     let (last, rest) = a.split_last().expect("a mode field");
     if *last == "trace" {
-        return (rest, None, None);
+        return Fields { args: rest, vals: None, static_answer: None, drawn: None };
+    }
+    if let Some(v) = last.strip_prefix("trace=") {
+        return Fields { args: rest, vals: None, static_answer: None, drawn: Some(parse_values(v)) };
     }
     let (static_answer, rest) = match last.strip_prefix("static=") {
         Some(s) => (Some(s), rest),
@@ -143,21 +166,37 @@ fn fields<'a>(a: &'a [&'a str]) -> (&'a [&'a str], Option<Vec<i64>>, Option<&'a 
     };
     let (vals, rest) = rest.split_last().expect("a values field");
     let v = vals.strip_prefix("vals=").unwrap_or_else(|| panic!("unreadable mode {vals}"));
-    let v = v.split(',').map(|x| x.parse().unwrap_or_else(|e| panic!("unreadable values {v}: {e}"))).collect();
-    (rest, Some(v), static_answer)
+    Fields { args: rest, vals: Some(parse_values(v)), static_answer, drawn: None }
+}
+
+/// The class of the call `op(a...)` with the runtime values `v`, if it is ill-posed on the modes
+/// the runtime call has ([`Class::RuntimeIndivisible`]).
+fn runtime_ill_posed(op: &str, a: &[&str], v: &[i64]) -> Option<Class> {
+    let mut args = Args::default();
+    let layouts: Vec<Vec<Layout>> = a
+        .iter()
+        .map(|s| if s.contains(':') { s.split(';').map(|l| args.layout(l)).collect() } else { Vec::new() })
+        .collect();
+    let env = |id: ValueId| v[args.ids[&id]];
+    ill_posed::at_values(op, &layouts, &env)
 }
 
 /// cute-rs's answer to one recorded call, as CuTe DSL prints it. A call with values that CuTe
 /// DSL refuses when they are static, and cute-rs too, is refused (see
 /// [`Class::UndefinedAtValues`]).
 pub fn answer(op: &str, a: &[&str]) -> String {
-    let (a, vals, static_answer) = fields(a);
+    let Fields { args: a, vals, static_answer, .. } = fields(a);
     if let (Some(v), Some("ERR" | "CRASH")) = (&vals, static_answer) {
         let bound: Vec<String> = a.iter().map(|s| bound(s, v)).collect();
         let bound: Vec<&str> = bound.iter().map(String::as_str).collect();
         if std::panic::catch_unwind(|| crate::answer(op, &bound)).is_err() {
             panic!("{op} is not defined with these values: both refuse the static call");
         }
+    }
+    if let Some(v) = &vals
+        && runtime_ill_posed(op, a, v).is_some()
+    {
+        panic!("{op} is not defined with these values on the modes the runtime values keep apart");
     }
     let mut args = Args::default();
     let result: Box<dyn Show> = match op {
@@ -239,13 +278,18 @@ fn bound(s: &str, vals: &[i64]) -> String {
     out
 }
 
-/// A call with values is ill-posed if the static call with those values is, or if CuTe DSL
-/// refuses the static call (and cute-rs, which refused this one, refuses it too).
+/// A call with values is ill-posed if the static call with those values is, if CuTe DSL
+/// refuses the static call (and cute-rs, which refused this one, refuses it too), or if it is
+/// ill-posed at those values on the modes the runtime values keep apart. A traced call that
+/// cute-rs refuses is judged so at the values `gen_layouts.py` drew, where the line has them.
 pub fn ill_posed(op: &str, a: &[&str]) -> Option<Class> {
-    let (a, vals, static_answer) = fields(a);
-    let v = vals?;
+    let Fields { args: a, vals, static_answer, drawn } = fields(a);
+    let v = vals.or(drawn)?;
     if matches!(static_answer, Some("ERR" | "CRASH")) {
         return Some(Class::UndefinedAtValues);
+    }
+    if let Some(c) = runtime_ill_posed(op, a, &v) {
+        return Some(c);
     }
     let a: Vec<String> = a.iter().map(|s| bound(s, &v)).collect();
     let a: Vec<&str> = a.iter().map(String::as_str).collect();

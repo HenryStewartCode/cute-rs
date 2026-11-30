@@ -166,6 +166,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- Composition and the divides on runtime extents compute what CuTe DSL computes at run time and
+  no longer take an extent to be large or divisible; no existing kernel changes (one test
+  kernel's IR is three operations shorter).
 - The simulator's `mma.sync` follows the hardware's block sums: `SimOptions::mma_model`
   (`CUTE_RS_SIM_MMA`) is `Ada` by default, which reproduces every value an RTX 2000 Ada gave in
   the random-kernel runs, or `Hopper`, which reproduces an H100's except for FP8, or `Sequential`,

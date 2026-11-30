@@ -1447,9 +1447,33 @@ fn composition_with_dynamic_leaves() {
     let c = composition(&Layout::new(20, k.clone()), &lay("(5,4):(4,1)"));
     assert_eq!(c, Layout::new((5, 4), (k.clone() * 4usize, k.clone())));
     assert_eq!(composition(&lay("?:2"), &lay("(5,4):(4,1)")), lay("(5,4):(8,2)"));
-    // A runtime extent on the left is assumed large and divisible: 64
-    // elements of ((8,?),?) fill the 8 and continue into the ?.
-    shows(&composition(&lay("(8,?,?):(1,?,?)"), &lay("64:1")), "(8,8):(1,?)");
+    // A runtime extent on the left is not assumed to be anything: 64
+    // elements of (8,m,k) fill the 8, and what they take of m and k is
+    // computed at run time, as CuTe DSL computes it. That is the static
+    // composition for every m it is defined for (on the modes the runtime
+    // strides keep apart).
+    let (m, k, d1, d2) = (dv(6), dv(7), dv(8), dv(9));
+    let a = Layout::new((8, m.clone(), k.clone()), (1, d1.clone(), d2.clone()));
+    let c = composition(&a, &lay("64:1"));
+    shows(&c, "(8,?,?):(1,?,?)");
+    assert_eq!(c.shape().mode(1), &Tree::Leaf(IndexExpr::min(m.clone(), st(8))));
+    for (mv, kv) in [(1, 64), (2, 4), (4, 16), (8, 1), (8, 3), (16, 2)] {
+        let env = |v: ValueId| [mv, kv, 8, 8 * mv][(v.0 - 1006) as usize];
+        let want = composition(&lay(&format!("({mv},{kv}):(8,{})", 8 * mv)), &lay("8:1"));
+        let rest = eval_layout(&c, &env);
+        assert_eq!(rest.mode(0), lay("8:1"), "{c:?} at m = {mv}");
+        let rest = Layout::new(rest.shape().modes()[1..].to_vec(), rest.stride().modes()[1..].to_vec());
+        assert_same_function(&rest, &want, &format!("{c:?} at m = {mv}"));
+    }
+    // The tile of 32 of a runtime extent m: min(m, 32) of it and
+    // ceil_div(32, m) of the next mode.
+    let c32 = composition(&Layout::new((m.clone(), 8), (1, k.clone())), &lay("32:1"));
+    let over = IndexExpr::ceil_div(st(32), m.clone());
+    assert_eq!(c32, Layout::new((IndexExpr::min(m.clone(), st(32)), over), (1, k.clone())));
+    assert_eq!(eval_layout(&c32, &|v| if v == ValueId(1006) { 4 } else { 100 }), lay("(4,8):(1,100)"));
+    // An extent known to be a multiple of 8 holds the 8 that are left.
+    let a8 = Layout::new((8, m.clone() * 8usize, k.clone()), (1, d1.clone(), d2.clone()));
+    assert_eq!(composition(&a8, &lay("64:1")), Layout::new((8, 8), (1, d1.clone())));
     // A runtime extent on the right is not assumed to be anything: where it
     // meets the static 4 rows, the extents are computed at run time, as in
     // C++ CuTe. That is the static composition for every m it is defined for.
@@ -2004,37 +2028,50 @@ fn property_inverses_with_dynamic_leaves() {
     }
 }
 
-/// Dividing all of a layout with runtime extents by a static tiler splits
-/// the rest over the layout's modes, as C++ CuTe does (it takes the
-/// complement of the tiler in the layout's shape), so the rest modes line up
-/// with the layout's modes. The divides agree with the static ones at
-/// extents that the tile divides.
+/// Dividing all of a layout with runtime extents by a static tiler: the
+/// rest is C++ CuTe's complement of the tiler in the layout's shape, one mode
+/// of `ceil_div` folded across the extents (CuTe DSL's form), and the
+/// composition splits it over the layout's modes at run time. The divides
+/// agree with the static ones wherever those are defined on the modes the
+/// runtime strides keep apart, whether or not the tile divides the extents;
+/// extents known to be multiples of the tile give the static arithmetic.
 #[test]
 fn whole_layout_divides_with_dynamic_extents() {
     let (m, n, ld) = (dv(0), dv(1), dv(2));
     let env3 = |mv: usize, nv: usize, lv: usize| move |v: ValueId| [mv, nv, lv][(v.0 - 1000) as usize];
     let rm = |t: usize| IndexExpr::ceil_div(m.clone(), st(t));
-    // CuTe DSL's (?,?):(?,1), by 32.
+    // CuTe DSL's (?,?):(?,1), by 32: the tile takes min(m, 32) rows and
+    // ceil_div(32, m) columns.
     let a = make_layout((m.clone(), n.clone()), (ld.clone(), 1));
     let d = logical_divide(&a, 32);
-    assert_eq!(d, Layout::new((32, (rm(32), n.clone())), (ld.clone(), (ld.clone() * 32usize, 1))));
-    for (mv, nv, lv) in [(32, 1, 1), (64, 3, 5), (96, 2, 7), (32, 4, 4)] {
+    shows(&d, "((?,?),(?,?)):((?,1),(?{div=32},?))");
+    let over = IndexExpr::ceil_div(st(32), m.clone());
+    let rest_n = IndexExpr::ceil_div(n.clone(), over.clone());
+    let want_d = Layout::new(
+        ((IndexExpr::min(m.clone(), st(32)), over.clone()), (rm(32), rest_n)),
+        ((ld.clone(), 1), (ld.clone() * 32usize, over.clone())),
+    );
+    assert_eq!(d, want_d);
+    for (mv, nv, lv) in [(32, 1, 1), (64, 3, 5), (96, 2, 7), (32, 4, 4), (8, 8, 8), (16, 6, 3), (1, 64, 1)] {
         let want = logical_divide(&Layout::new((mv, nv), (lv, 1)), 32);
         assert_same_function(&eval_layout(&d, &env3(mv, nv, lv)), &want, &format!("{d:?} at ({mv},{nv}):({lv},1)"));
     }
     // Column-major with a runtime leading dimension.
     let b = make_layout((m.clone(), n.clone()), (1, ld.clone()));
     let d = logical_divide(&b, 32);
-    assert_eq!(d, Layout::new((32, (rm(32), n.clone())), (1, (32, ld.clone()))));
-    for (mv, nv, lv) in [(32, 2, 40), (64, 3, 64), (96, 1, 100)] {
+    for (mv, nv, lv) in [(32, 2, 40), (64, 3, 64), (96, 1, 100), (4, 8, 4), (16, 4, 20)] {
         let want = logical_divide(&Layout::new((mv, nv), (1, lv)), 32);
         assert_same_function(&eval_layout(&d, &env3(mv, nv, lv)), &want, &format!("{d:?} at ({mv},{nv}):(1,{lv})"));
     }
+    // A row count known to be a multiple of 32 gives the static tile and
+    // rest modes ceil_div(m, 32) and n, as when the divisibility is assumed.
+    let m32 = m.clone() * 32usize;
+    let b32 = make_layout((m32.clone(), n.clone()), (1, ld.clone()));
+    assert_eq!(logical_divide(&b32, 32), Layout::new((32, (m.clone(), n.clone())), (1, (32, ld.clone()))));
     // One runtime extent and a static one.
     let c = make_layout((m.clone(), 8), (1, ld.clone()));
     let d = logical_divide(&c, 64);
-    assert_eq!(d, Layout::new((64, (rm(64), 8)), (1, (64, ld.clone()))));
-    for (mv, lv) in [(64, 64), (128, 130), (192, 200)] {
+    for (mv, lv) in [(64, 64), (128, 130), (192, 200), (16, 16), (32, 40)] {
         let want = logical_divide(&Layout::new((mv, 8), (1, lv)), 64);
         assert_same_function(&eval_layout(&d, &env3(mv, 0, lv)), &want, &format!("{d:?} at ({mv},8):(1,{lv})"));
     }
@@ -2042,9 +2079,13 @@ fn whole_layout_divides_with_dynamic_extents() {
     let e = Layout::new(((m.clone(), 2), n.clone()), ((2, 1), m.clone() * 2usize));
     let z = zipped_divide(&e, (8, 4));
     let rn = IndexExpr::ceil_div(n.clone(), st(4));
-    let want_z = Layout::new(((8, 4), ((rm(8), 2), rn)), ((2, m.clone() * 2usize), ((16, 1), m.clone() * 8usize)));
-    assert_eq!(z, want_z);
-    for (mv, nv) in [(8, 4), (16, 8), (24, 12)] {
+    let e8 = Layout::new(((m32.clone(), 2), n.clone()), ((2, 1), m32.clone() * 2usize));
+    let want_z8 = Layout::new(
+        ((8, 4), ((m.clone() * 4usize, 2), rn)),
+        ((2, m32.clone() * 2usize), ((16, 1), m.clone() * 256usize)),
+    );
+    assert_eq!(zipped_divide(&e8, (8, 4)), want_z8);
+    for (mv, nv) in [(8, 4), (16, 8), (24, 12), (4, 4), (2, 8), (1, 4)] {
         let want = zipped_divide(&Layout::new(((mv, 2), nv), ((2, 1), 2 * mv)), (8, 4));
         assert_same_function(&eval_layout(&z, &env3(mv, nv, 0)), &want, &format!("{z:?} at m={mv} n={nv}"));
     }
@@ -2130,9 +2171,9 @@ fn property_composition_with_runtime_right_hand_sides() {
     assert!(at_run_time > 20, "too few runtime strides needed runtime extents ({at_run_time})");
 }
 
-/// Divides of all of a layout with runtime extents (multiples of 16, as the
-/// large-and-divisible assumption needs) and runtime strides, by static
-/// tilers, agree with the static divides wherever those are defined.
+/// Divides of all of a layout with runtime extents (that stand for
+/// multiples of 16) and runtime strides, by static tilers, agree with the
+/// static divides wherever those are defined.
 #[test]
 fn property_whole_layout_divides_with_dynamic_extents() {
     let mut rng = Rng(0x7d1);

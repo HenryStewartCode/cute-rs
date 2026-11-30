@@ -598,7 +598,7 @@ fn tensors_take_runtime_extents() {
         Kernel::build("runtime_stride_tile", || {
             let x = param_tensor::<f32>("x", Layout::row_major((6, 8)));
             let s = param_scalar::<i32>("s");
-            let t = if compose { x.compose(Layout::new(2, s * 8)) } else { logical_divide(&x, Layout::new(2, s)) };
+            let t = if compose { x.compose(Layout::new(2, s * 2)) } else { logical_divide(&x, Layout::new(2, s)) };
             assert!(!t.shape().is_static(), "{t:?}");
         });
     }

@@ -67,12 +67,13 @@ Rust kernel code ──► builder ──► IR ──► validate ──┬─�
   printed `?` as in CuTe DSL: an `IndexExpr`, a symbolic integer expression
   that folds constants and simplifies `div`/`mod` against known strides and
   bounds. The algebra works on layouts such as `(?,?):(?,1)`, following
-  CuTe's rules for dynamic leaves. Composition and the divides take the
-  dynamic extents of the layout being divided to be large and divisible, so
-  `zipped_divide` of an `(M, K)` layout by `(128, 32)` has static `(128,32)`
+  CuTe's rules for dynamic leaves. Composition and the divides follow C++
+  CuTe's `composition_impl` with runtime values and fold only what is
+  provable, so `zipped_divide` of an `(M, K)` layout by `(128, 32)` has static `(128,32)`
   tiles and rest modes of extent `ceil_div(M, 128)` and `ceil_div(K, 32)`,
-  and dividing all of an `(M, N)` layout by `32` gives rest modes of extent
-  `ceil_div(M, 32)` and `N`. A runtime extent or stride of the right-hand
+  and dividing all of an `(M, N)` layout by `32` gives one rest mode of
+  extent `ceil_div(M, 32) * ceil_div(N, ceil_div(32, M))`, which is
+  `(M/32) * N` when `M` is known to be a multiple of 32. A runtime extent or stride of the right-hand
   side (a tiler's, say) is not assumed to be anything: where it meets an
   extent it is not provably a multiple of, the extents are computed at run
   time with a `min` and a `ceil_div`, as in C++ CuTe, so `(4,8):(8,1) ∘ m:1`
