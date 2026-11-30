@@ -22,7 +22,8 @@ passes arguments, not the kernel), and get DLPack tensors.
 
 The cases are those an sm_89 GPU runs (the examples that need no Hopper or
 Blackwell instruction) and, on an sm_90 GPU, those that need Hopper: the Hopper
-GEMMs and attention, the TMA tutorials, the task-scheduling TMA copies, the
+GEMMs (dense, persistent, FP8 with two accumulators, FP8 with a GELU epilogue,
+grouped) and attention, the TMA tutorials, the task-scheduling TMA copies, the
 mbarrier primitives (whose waits need sm_90), RMSNorm split across clusters, and
 BFloat16 sums (`red` of BFloat16 needs sm_90). On an older GPU the sm_90 cases
 are skipped. redux_sync.py's kernels 2 to 4 are sm_100 only, and
@@ -534,6 +535,154 @@ def hopper_gemm(gen, m, n, k, l, ab, acc, c_ty, majors, tile, cluster, persisten
     return c
 
 
+def max_active_clusters(cluster_size):
+    """`HardwareInfo().get_max_active_clusters`, after PyTorch has made the CUDA context it asks in."""
+    torch.zeros(1, device="cuda")
+    return cutlass.utils.HardwareInfo().get_max_active_clusters(cluster_size)
+
+
+def gemm_values(c, gen, name, ty, shape, values=True):
+    """A GEMM operand's values on the GPU: normal values in the type (integers in [-8, 8) for
+    Int8, [0, 16) for Uint8), recorded as input `name`; or, for an output, the sentinel."""
+    if not values:
+        return sentinel(shape, ty)
+    if ty == "i8":
+        return c.input(name, ty, integers(gen, shape, -8, 8, "i8")).cuda()
+    if ty == "u8":
+        return c.input(name, ty, integers(gen, shape, 0, 16, "u8")).cuda()
+    return c.input(name, ty, normal(gen, shape, ty)).cuda()
+
+
+def gemm_operand(c, gen, name, ty, l, mode0, mode1, mode0_major, values=True):
+    """One operand of the Hopper GEMMs, as the examples' `cutlass_torch.matrix` lays it out:
+    (L, mode1, mode0) in memory if mode 0 is contiguous, else (L, mode0, mode1); seen by CuTe as
+    (mode0, mode1, L) with a dynamic layout, its values from `gemm_values`."""
+    shape = (l, mode1, mode0) if mode0_major else (l, mode0, mode1)
+    dev = gemm_values(c, gen, name, ty, shape, values)
+    storage = dev.view(torch.uint8) if ty in ("e4m3", "e5m2") else dev
+    t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=16)
+    t.element_type = CUTLASS_TYPES[ty]
+    return dev, t.mark_layout_dynamic(leading_dim=0 if mode0_major else 1)
+
+
+def hopper_fp8_2xacc_gemm(gen, m, n, k, l, d_ty, tile, cluster, swizzle, raster_m, interval, scales, clusters):
+    """dense_gemm_fp8_2xacc.py's HopperFP8WarpSpecialized2xAccGemmKernel: E4M3 A (L, M, K) and B
+    (L, N, K), D (L, M, N), the scales as one-element Float32 tensors. `clusters` 0 is the
+    device's `max_active_clusters`."""
+    mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_fp8_2xacc.py")
+    if clusters == 0:
+        clusters = max_active_clusters(cluster[0] * cluster[1])
+    c = Case("hopper_fp8_2xacc_gemm", m=m, n=n, k=k, l=l, d=d_ty, tile=f"{tile[0]}x{tile[1]}",
+             cluster=f"{cluster[0]}x{cluster[1]}", swizzle=swizzle, raster_m=str(raster_m).lower(),
+             interval=interval, scale_a=repr(float(scales[0])), scale_b=repr(float(scales[1])), clusters=clusters)
+    _, a = gemm_operand(c, gen, "a", "e4m3", l, m, k, False)
+    _, b = gemm_operand(c, gen, "b", "e4m3", l, n, k, False)
+    d_dev, d = gemm_operand(c, gen, "d", d_ty, l, m, n, False, values=False)
+    sa_dev = torch.tensor([scales[0]], dtype=torch.float32, device="cuda")
+    sb_dev = torch.tensor([scales[1]], dtype=torch.float32, device="cuda")
+    sa, sb = from_dlpack(sa_dev, assumed_align=16), from_dlpack(sb_dev, assumed_align=16)
+    gemm = mod.HopperFP8WarpSpecialized2xAccGemmKernel(tile, cluster, swizzle, raster_m, interval)
+    s = stream()
+    cute.compile(gemm, a, b, d, sa, sb, clusters, s)(a, b, d, sa, sb, s)
+    torch.cuda.synchronize()
+    c.output("d", d_ty, d_dev)
+    return c
+
+
+def hopper_fp8_gelu_gemm(gen, m, n, k, l, ab, c_ty, majors, tile, cluster, swizzle, raster_m, op, scales, clusters):
+    """dense_gemm_fp8_gelu_persistent.py's HopperFP8GeluPersistentGemmKernel with a Float32
+    accumulator: C = op(scale_a * scale_b * A B), the scales' product rounded to Float32 on the
+    host and `apply_scale` set when it is not 1, as the example's `run` does. `op` is `erf` or
+    `poly11`; `clusters` 0 is the device's `max_active_clusters`."""
+    mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_fp8_gelu_persistent.py")
+    if clusters == 0:
+        clusters = max_active_clusters(cluster[0] * cluster[1])
+    a_ty, b_ty = ab
+    a_major, b_major, c_major = majors
+    scale_ab = float(torch.tensor(scales[0], dtype=torch.float32) * torch.tensor(scales[1], dtype=torch.float32))
+    apply_scale = scale_ab != 1.0
+    c = Case("hopper_fp8_gelu_gemm", m=m, n=n, k=k, l=l, a=a_ty, b=b_ty, c=c_ty, majors=majors,
+             tile=f"{tile[0]}x{tile[1]}", cluster=f"{cluster[0]}x{cluster[1]}", swizzle=swizzle,
+             raster_m=str(raster_m).lower(), op=op, scale_ab=repr(scale_ab), clusters=clusters)
+    _, a = gemm_operand(c, gen, "a", a_ty, l, m, k, a_major == "m")
+    _, b = gemm_operand(c, gen, "b", b_ty, l, n, k, b_major == "n")
+    c_dev, c_t = gemm_operand(c, gen, "c", c_ty, l, m, n, c_major == "m", values=False)
+    epilogue_op = mod.erf_gelu if op == "erf" else mod.poly11_gelu
+    gemm = mod.HopperFP8GeluPersistentGemmKernel(cutlass.Float32, tile, cluster, swizzle, raster_m)
+    s = stream()
+    fn = cute.compile(gemm, a, b, c_t, scale_ab, apply_scale, clusters, s, epilogue_op)
+    fn(a, b, c_t, scale_ab, s)
+    torch.cuda.synchronize()
+    c.output("c", c_ty, c_dev)
+    return c
+
+
+def hopper_grouped_gemm(gen, groups, ab, acc, c_ty, majors, tile, cluster, mode):
+    """grouped_gemm.py's HopperGroupedGemmPersistentKernel as its `run` calls it: each group's A
+    (M, K), B (N, K) and C (M, N), L = 1, in its own allocation, laid out as
+    `create_tensors_for_all_groups` lays them out and saved in memory order as `aG`, `bG`,
+    `cG`; the tables of shapes, strides and addresses; small initial tensors that carry the
+    types and majors; a tensor-map workspace for `max_active_clusters(1)` CTAs; the device's
+    `max_active_clusters` for the cluster."""
+    mod = load("cute/hopper/kernel/grouped_gemm/grouped_gemm.py")
+    import cutlass.torch as cutlass_torch
+
+    a_ty, b_ty = ab
+    a_major, b_major, c_major = majors
+    sm_count = max_active_clusters(1)
+    clusters = max_active_clusters(cluster[0] * cluster[1])
+    c = Case("hopper_grouped_gemm", groups=len(groups), a=a_ty, b=b_ty, acc=acc, c=c_ty, majors=majors,
+             tile=f"{tile[0]}x{tile[1]}", cluster=f"{cluster[0]}x{cluster[1]}", mode=mode, clusters=clusters,
+             mnk=",".join(f"{m}x{n}x{k}" for m, n, k in groups))
+
+    def operand(name, ty, mode0, mode1, mode0_major, values=True):
+        dev = gemm_values(c, gen, name, ty, (1, mode1, mode0) if mode0_major else (1, mode0, mode1), values)
+        return dev, (1, mode0) if mode0_major else (mode1, 1)
+
+    # The kernel sees the groups' tensors only through their addresses: every one is kept here
+    # until it has run.
+    outs, ptrs, strides, held = [], [], [], []
+    for g, (m, n, k) in enumerate(groups):
+        a, sa = operand(f"a{g}", a_ty, m, k, a_major == "m")
+        b, sb = operand(f"b{g}", b_ty, n, k, b_major == "n")
+        cc, sc = operand(f"c{g}", c_ty, m, n, c_major == "m", values=False)
+        held += [a, b]
+        outs.append((f"c{g}", cc))
+        ptrs.append([a.data_ptr(), b.data_ptr(), cc.data_ptr()])
+        strides.append([sa, sb, sc])
+    ab_size = 16 * 8 // CUTLASS_TYPES[a_ty].width
+    c_size = 16 * 8 // CUTLASS_TYPES[c_ty].width
+    initial = [
+        mod.create_tensor_and_stride(1, ab_size, ab_size, a_major == "m", CUTLASS_TYPES[a_ty])[2],
+        mod.create_tensor_and_stride(1, ab_size, ab_size, b_major == "n", CUTLASS_TYPES[b_ty])[2],
+        mod.create_tensor_and_stride(1, c_size, c_size, c_major == "m", CUTLASS_TYPES[c_ty])[2],
+    ]
+    K = mod.HopperGroupedGemmPersistentKernel
+    tensormaps, _ = cutlass_torch.cute_tensor_like(
+        torch.empty((sm_count, K.num_tensormaps, K.bytes_per_tensormap // 8), dtype=torch.int64), cutlass.Int64,
+        is_dynamic_layout=False)
+
+    def table(values, ty, cty):
+        return cutlass_torch.cute_tensor_like(torch.tensor(values, dtype=ty), cty, is_dynamic_layout=False,
+                                              assumed_align=16)[0]
+
+    shapes = table([[m, n, k, 1] for m, n, k in groups], torch.int32, cutlass.Int32)
+    strides_t = table(strides, torch.int32, cutlass.Int32)
+    ptrs_t = table(ptrs, torch.int64, cutlass.Int64)
+    cluster_tile = (tile[0] * cluster[0], tile[1] * cluster[1])
+    total = sum(-(-m // cluster_tile[0]) * -(-n // cluster_tile[1]) for m, n, _ in groups)
+    gemm = K(CUTLASS_TYPES[acc], tile, cluster, swizzle_size=1, raster_along_m=True,
+             tensormap_update_mode=getattr(cutlass.utils.TensorMapUpdateMode, mode))
+    s = stream()
+    fn = cute.compile(gemm, *initial, len(groups), shapes, strides_t, ptrs_t, total, tensormaps, clusters, s)
+    fn(*initial, shapes, strides_t, ptrs_t, tensormaps, s)
+    torch.cuda.synchronize()
+    del held
+    for name, cc in outs:
+        c.output(name, c_ty, cc)
+    return c
+
+
 def hopper_fmha(gen, b, s_q, s_k, h, h_k, d, ty, tile, persistent, causal=False, window=(None, None),
                 bottom_right=False):
     """fmha.py's HopperFusedMultiHeadAttentionForward with the mask `run` picks. Q and O are
@@ -828,6 +977,69 @@ for m, n in [(256, 256), (1000, 1024)]:
     sm90(f"programmatic_dependent_launch.{m}x{n}", functools.partial(programmatic_dependent_launch, m=m, n=n))
 for data in ["example", "random"]:
     sm90(f"block_reduce.bf16.add.{data}", functools.partial(block_reduce, ty="bf16", op="add", data=data))
+# FP8 GEMM with two accumulators: D, tile, cluster, swizzle, raster along M, promotion interval,
+# scales, problems with their cluster counts (0: the device's).
+FP8_2XACC = [
+    ("f16", (128, 128), (1, 2), 1, True, 4, (1.0, 1.0), [((256, 256, 512, 1), 0), ((1000, 776, 528, 1), 0),
+                                                         ((1024, 1024, 1024, 1), 3)]),
+    ("f32", (128, 256), (2, 1), 2, True, 8, (0.5, 2.0), [((512, 512, 256, 1), 0), ((520, 392, 272, 2), 3)]),
+    ("e4m3", (64, 64), (2, 2), 1, False, 4, (0.25, 0.5), [((128, 128, 128, 1), 0), ((384, 256, 512, 1), 3)]),
+    ("f16", (128, 64), (1, 1), 2, False, 12, (1.5, 0.75), [((256, 192, 160, 1), 0), ((640, 512, 736, 1), 0)]),
+    ("f16", (128, 128), (1, 1), 1, True, 16, (1.0, 1.0), [((384, 256, 2048, 1), 0)]),
+]
+for d_ty, tile, cluster, swizzle, raster_m, interval, scales, problems in FP8_2XACC:
+    for mnkl, clusters in problems:
+        name = "hopper_fp8_2xacc_gemm.{}.{}x{}.{}x{}.s{}.{}.i{}.{}x{}x{}x{}c{}".format(
+            d_ty, *tile, *cluster, swizzle, "m" if raster_m else "n", interval, *mnkl, clusters or "dev")
+        sm90(name, functools.partial(hopper_fp8_2xacc_gemm, m=mnkl[0], n=mnkl[1], k=mnkl[2], l=mnkl[3], d_ty=d_ty,
+                                     tile=tile, cluster=cluster, swizzle=swizzle, raster_m=raster_m,
+                                     interval=interval, scales=scales, clusters=clusters))
+# FP8 GEMM with a GELU epilogue: (A, B), C, majors, tile, cluster, swizzle, raster along M, the
+# operation, scales, problems with their cluster counts.
+FP8_GELU = [
+    (("e4m3", "e4m3"), "f16", "kkn", (128, 128), (1, 1), 1, True, "erf", (1.0, 1.0),
+     [((256, 256, 256, 1), 0), ((1000, 776, 512, 1), 3)]),
+    (("e4m3", "e4m3"), "f16", "kkn", (128, 128), (1, 1), 1, True, "erf", (0.75, 1.25),
+     [((256, 256, 256, 1), 0), ((2048, 1024, 768, 2), 0)]),
+    (("e4m3", "e5m2"), "bf16", "kkn", (128, 256), (2, 1), 2, True, "poly11", (0.5, 1.0),
+     [((256, 256, 256, 1), 0), ((1000, 776, 512, 1), 3)]),
+    (("f16", "f16"), "f32", "mnm", (64, 128), (1, 2), 1, False, "erf", (1.0, 1.0), [((256, 256, 256, 1), 0)]),
+    (("e5m2", "e5m2"), "f16", "kkn", (128, 64), (2, 2), 1, True, "poly11", (2.0, 1.0),
+     [((256, 256, 256, 1), 0), ((1000, 776, 512, 1), 0)]),
+]
+for ab, c_ty, majors, tile, cluster, swizzle, raster_m, op, scales, problems in FP8_GELU:
+    for mnkl, clusters in problems:
+        name = "hopper_fp8_gelu_gemm.{}.{}.{}.{}x{}.{}x{}.s{}.{}.{}.{}.{}x{}x{}x{}c{}".format(
+            ab[0] if ab[0] == ab[1] else "x".join(ab), c_ty, majors, *tile, *cluster, swizzle,
+            "m" if raster_m else "n", op, "x".join(f"{s:g}" for s in scales), *mnkl, clusters or "dev")
+        sm90(name, functools.partial(hopper_fp8_gelu_gemm, m=mnkl[0], n=mnkl[1], k=mnkl[2], l=mnkl[3], ab=ab,
+                                     c_ty=c_ty, majors=majors, tile=tile, cluster=cluster, swizzle=swizzle,
+                                     raster_m=raster_m, op=op, scales=scales, clusters=clusters))
+# Grouped GEMM: (A, B), accumulator, C, majors, tile, cluster, tensor-map update mode, sets of
+# groups (M, N, K), each contiguous extent a multiple of 16 bytes (the example's alignment
+# check). The device's cluster count throughout.
+GROUP_SETS = {
+    "ragged": [(256, 192, 64), (48, 128, 192), (136, 72, 64)],
+    "large": [(1024, 1024, 512), (512, 2048, 256), (1000, 776, 528), (8, 8, 16)],
+    "kzero": [(128, 128, 128), (64, 64, 0), (200, 136, 64)],
+    "many": [(64 + 8 * (i % 7), 64 + 16 * (i % 5), 32 + 32 * (i % 3)) for i in range(40)],
+}
+GROUPED = [
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 128), (1, 1), "SMEM", ["ragged", "large", "kzero"]),
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 128), (1, 1), "GMEM", ["ragged", "large"]),
+    (("f16", "f16"), "f32", "f16", "kkn", (128, 256), (2, 1), "SMEM", ["ragged", "large"]),
+    (("f16", "f16"), "f32", "f32", "kkn", (128, 128), (1, 2), "GMEM", ["ragged", "large"]),
+    (("f16", "f16"), "f32", "f16", "mnm", (64, 64), (2, 2), "SMEM", ["ragged", "large"]),
+    (("e4m3", "e4m3"), "f32", "f16", "kkn", (128, 128), (2, 1), "SMEM", ["ragged", "large"]),
+    (("i8", "i8"), "i32", "i32", "kkn", (128, 128), (1, 1), "SMEM", ["ragged", "large"]),
+    (("f16", "f16"), "f32", "f16", "kkn", (64, 128), (1, 1), "SMEM", ["many"]),
+]
+for ab, acc, c_ty, majors, tile, cluster, mode, sets in GROUPED:
+    for set_name in sets:
+        name = "hopper_grouped_gemm.{}.{}.{}.{}.{}x{}.{}x{}.{}.{}".format(
+            ab[0] if ab[0] == ab[1] else "x".join(ab), acc, c_ty, majors, *tile, *cluster, mode.lower(), set_name)
+        sm90(name, functools.partial(hopper_grouped_gemm, groups=GROUP_SETS[set_name], ab=ab, acc=acc, c_ty=c_ty,
+                                     majors=majors, tile=tile, cluster=cluster, mode=mode))
 
 
 def main():

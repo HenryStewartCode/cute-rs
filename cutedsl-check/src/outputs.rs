@@ -59,8 +59,14 @@ mod elementwise_add_autotune;
 mod elementwise_apply;
 #[path = "../../examples/hopper_fmha.rs"]
 mod hopper_fmha;
+#[path = "../../examples/hopper_fp8_2xacc_gemm.rs"]
+mod hopper_fp8_2xacc_gemm;
+#[path = "../../examples/hopper_fp8_gelu_persistent_gemm.rs"]
+mod hopper_fp8_gelu_persistent_gemm;
 #[path = "../../examples/hopper_gemm.rs"]
 mod hopper_gemm;
+#[path = "../../examples/hopper_grouped_gemm.rs"]
+mod hopper_grouped_gemm;
 #[path = "../../examples/hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
 #[path = "../../examples/pipeline_software_fill.rs"]
@@ -399,6 +405,9 @@ fn runner(example: &str) -> Option<Runner> {
         "hopper_gemm" => run_hopper_gemm,
         "hopper_persistent_gemm" => run_hopper_persistent_gemm,
         "hopper_fmha" => run_hopper_fmha,
+        "hopper_fp8_2xacc_gemm" => run_hopper_fp8_2xacc_gemm,
+        "hopper_fp8_gelu_gemm" => run_hopper_fp8_gelu_gemm,
+        "hopper_grouped_gemm" => run_hopper_grouped_gemm,
         "warp_named_barrier" => run_warp_named_barrier,
         "pipeline_software_fill" => run_pipeline_software_fill,
         "cp_async_mbarrier_arrive" => run_cp_async_mbarrier_arrive,
@@ -869,26 +878,37 @@ fn hopper_gemm_case(
         ty("c")?,
         majors,
     );
-    // A (L, K, M) or (L, M, K), B (L, K, N) or (L, N, K), C (L, N, M) or (L, M, N).
     let (a, b) = (case.input("a").f64s(), case.input("b").f64s());
+    let c = batched_gemm_reference((m, n, k, l), &a, &b, (majors.a == 'm', majors.b == 'n', majors.c == 'm'));
+    Ok((gemm, hopper_gemm::Problem::new(m, n, k, l), c))
+}
+
+/// `C = A B^T` in float64 per batch, each tensor in memory order as the Hopper examples lay it
+/// out: A (L, K, M) if M-major else (L, M, K), B (L, K, N) or (L, N, K), C (L, N, M) or
+/// (L, M, N).
+fn batched_gemm_reference(
+    (m, n, k, l): (usize, usize, usize, usize),
+    a: &[f64],
+    b: &[f64],
+    (a_m, b_n, c_m): (bool, bool, bool),
+) -> Vec<f64> {
     let at = |x: &[f64], i: usize, kk: usize, bt: usize, rows: usize, mode0_major: bool| {
         x[bt * rows * k + if mode0_major { kk * rows + i } else { i * k + kk }]
     };
-    let (a_m, b_n, c_m) = (majors.a == 'm', majors.b == 'n', majors.c == 'm');
     let mut c = vec![0.0; m * n * l];
     let mut arow = vec![0.0; k];
     for bt in 0..l {
         for i in 0..m {
             for (kk, v) in arow.iter_mut().enumerate() {
-                *v = at(&a, i, kk, bt, m, a_m);
+                *v = at(a, i, kk, bt, m, a_m);
             }
             for j in 0..n {
-                let sum: f64 = arow.iter().enumerate().map(|(kk, &x)| x * at(&b, j, kk, bt, n, b_n)).sum();
+                let sum: f64 = arow.iter().enumerate().map(|(kk, &x)| x * at(b, j, kk, bt, n, b_n)).sum();
                 c[bt * m * n + if c_m { j * m + i } else { i * n + j }] = sum;
             }
         }
     }
-    Ok((gemm, hopper_gemm::Problem::new(m, n, k, l), c))
+    c
 }
 
 /// Why an 8-bit floating-point C may differ in its last bit: the conversion of the Float32
@@ -932,6 +952,150 @@ fn run_hopper_persistent_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Ve
     args[6] = sentinel_arg(case, "c");
     let cfg = gemm.launch(m, n, l, case.param("clusters"));
     Ok(vec![simple("hopper_persistent_gemm", launch(dev, &gemm.build(), cfg, &args, sim)?, &[6], vec![reference])])
+}
+
+fn run_hopper_fp8_2xacc_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use hopper_fp8_2xacc_gemm::{HopperFP8WarpSpecialized2xAccGemmKernel as Gemm, Problem};
+    let (m, n, k, l): (usize, usize, usize, usize) =
+        (case.param("m"), case.param("n"), case.param("k"), case.param("l"));
+    let d = Ty::parse(&case.param::<String>("d"))?.dtype();
+    let g = Gemm::new(
+        pair(case, "tile"),
+        pair(case, "cluster"),
+        case.param("swizzle"),
+        case.param::<String>("raster_m") == "true",
+        case.param("interval"),
+    )
+    .setup(d);
+    let (scale_a, scale_b): (f32, f32) = (case.param("scale_a"), case.param("scale_b"));
+    let mut args = g.inputs(&Problem::new(m, n, k, l), scale_a, scale_b);
+    args[4] = case.input("a").arg();
+    args[5] = case.input("b").arg();
+    args[6] = sentinel_arg(case, "d");
+    // D = scale_a * scale_b * (A B), the scales exact in float64.
+    let scale = f64::from(scale_a) * f64::from(scale_b);
+    let reference =
+        batched_gemm_reference((m, n, k, l), &case.input("a").f64s(), &case.input("b").f64s(), (false, false, false))
+            .into_iter()
+            .map(|x| x * scale)
+            .collect();
+    let cfg = g.gemm.launch(m, n, l, case.param("clusters"));
+    let mut run = simple("hopper_fp8_2xacc_gemm", launch(dev, &g.build(), cfg, &args, sim)?, &[6], vec![reference]);
+    if d.bits() == 8 {
+        run.reason = Some(FP8_OUTPUT);
+    }
+    Ok(vec![run])
+}
+
+fn run_hopper_fp8_gelu_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use hopper_fp8_gelu_persistent_gemm::{GeluKind, HopperFP8GeluPersistentGemmKernel as Gemm, Majors, Problem};
+    let (m, n, k, l): (usize, usize, usize, usize) =
+        (case.param("m"), case.param("n"), case.param("k"), case.param("l"));
+    let ty = |key: &str| Ty::parse(&case.param::<String>(key)).map(Ty::dtype);
+    let mj: Vec<char> = case.param::<String>("majors").chars().collect();
+    let kind = match case.param::<String>("op").as_str() {
+        "erf" => GeluKind::Erf,
+        "poly11" => GeluKind::Poly11,
+        o => return Err(format!("no GELU {o}")),
+    };
+    let g = Gemm::new(
+        pair(case, "tile"),
+        pair(case, "cluster"),
+        case.param("swizzle"),
+        case.param::<String>("raster_m") == "true",
+        kind,
+    )
+    .setup(ty("a")?, ty("b")?, ty("c")?, Majors::new(mj[0], mj[1], mj[2]));
+    let scale_ab: f32 = case.param("scale_ab");
+    let mut args = g.inputs(&Problem::new(m, n, k, l), scale_ab);
+    args[4] = case.input("a").arg();
+    args[5] = case.input("b").arg();
+    args[6] = sentinel_arg(case, "c");
+    // The erf GELU of the scaled GEMM in float64, whichever operation the kernel applies (the
+    // example's reference is the same).
+    let reference = batched_gemm_reference(
+        (m, n, k, l),
+        &case.input("a").f64s(),
+        &case.input("b").f64s(),
+        (mj[0] == 'm', mj[1] == 'n', mj[2] == 'm'),
+    )
+    .into_iter()
+    .map(|x| {
+        let x = x * f64::from(scale_ab);
+        0.5 * x * (1.0 + hopper_fp8_gelu_persistent_gemm::erf(x * std::f64::consts::FRAC_1_SQRT_2))
+    })
+    .collect();
+    let cfg = g.gemm.launch(m, n, l, case.param("clusters"));
+    let kernel = g.build(scale_ab != 1.0);
+    let mut run = simple("hopper_fp8_gelu_gemm", launch(dev, &kernel, cfg, &args, sim)?, &[6], vec![reference]);
+    if kind == GeluKind::Erf {
+        run.reason = Some(
+            "the GELU's erf: CuTe DSL compiles `cute.erf` to CUDA's `erff` (one polynomial and `ex2.approx`, \
+             inlined), cute-rs's `math::erf` is msun's algorithm; they round some arguments the other way, and \
+             where 1 + erf(x) cancels (x below about -3) that difference is a large part of a tiny result",
+        );
+    }
+    Ok(vec![run])
+}
+
+fn run_hopper_grouped_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use cute::utils::TensorMapUpdateMode;
+    use hopper_grouped_gemm::{Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
+    let mnk: Vec<(usize, usize, usize)> = case
+        .param::<String>("mnk")
+        .split(',')
+        .map(|g| {
+            let d: Vec<usize> = g.split('x').map(|x| x.parse().expect("a group size")).collect();
+            (d[0], d[1], d[2])
+        })
+        .collect();
+    let ty = |key: &str| Ty::parse(&case.param::<String>(key)).map(Ty::dtype);
+    let mj: Vec<char> = case.param::<String>("majors").chars().collect();
+    let mode = match case.param::<String>("mode").as_str() {
+        "SMEM" => TensorMapUpdateMode::SMEM,
+        "GMEM" => TensorMapUpdateMode::GMEM,
+        o => return Err(format!("no tensor-map update mode {o}")),
+    };
+    let g = Gemm::new(ty("acc")?, pair(case, "tile"), pair(case, "cluster"), mnk.len(), mode).setup(
+        ty("a")?,
+        ty("b")?,
+        ty("c")?,
+        Majors::new(mj[0], mj[1], mj[2]),
+    );
+    let groups = Groups::new(&mnk);
+    // The port's concatenated buffers, with each group's recorded A and B in its place (the
+    // recorded tensors are in the memory order the port's buffers use).
+    let mut host = g.host_problem(&groups);
+    for (gi, o) in host.offsets.clone().iter().enumerate() {
+        let (a, b) = (case.input(&format!("a{gi}")).f32s(), case.input(&format!("b{gi}")).f32s());
+        host.a[o[0]..o[0] + a.len()].copy_from_slice(&a);
+        host.b[o[1]..o[1] + b.len()].copy_from_slice(&b);
+    }
+    let base = &g.gemm.base;
+    let cluster_tile =
+        (base.tile_shape_mnk.0 * base.cluster_shape_mn.0, base.tile_shape_mnk.1 * base.cluster_shape_mn.1);
+    let cfg = g.launch(groups.total_num_clusters(cluster_tile), case.param("clusters"));
+    let ctas = cfg.grid.iter().map(|&x| x as usize).product::<usize>();
+    let args = g.inputs(&groups, &host, ctas);
+    let c_bytes = Ty::parse(&case.param::<String>("c"))?.bytes();
+    let pick = |a: &[KernelArg]| -> Vec<Vec<u8>> {
+        let c = bytes_of(&a[2]);
+        host.offsets
+            .iter()
+            .zip(&mnk)
+            .map(|(o, &(m, n, _))| c[o[2] * c_bytes..(o[2] + m * n) * c_bytes].to_vec())
+            .collect()
+    };
+    let reference = (0..mnk.len()).map(|gi| g.reference_group(&groups, &host, gi)).collect();
+    let (gpu, sim_out) = launch(dev, &g.build(), cfg, &args, sim)?;
+    Ok(vec![PortRun {
+        port: "hopper_grouped_gemm",
+        gpu: pick(&gpu),
+        sim: sim_out.as_deref().map(pick),
+        reference,
+        reason: None,
+        bound: None,
+    }])
 }
 
 fn run_hopper_fmha(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {

@@ -50,9 +50,12 @@
 //! The groups have `l = 1`, and every group has the same data types and
 //! majors (A `k` or `m`, B `k` or `n`, C `n` or `m`; 8-bit inputs are K-major).
 //!
-//! cute-rs has no SM90 GPU to run it on today: the port has not run on an
-//! SM90 GPU. The tests check it in the simulator against a plain Rust GEMM per
-//! group, and assemble its PTX with `ptxas -arch=sm_90a`.
+//! The tests check it in the simulator against a plain Rust GEMM per group,
+//! and assemble its PTX with `ptxas -arch=sm_90a`; `tests/gpu_hopper.rs` runs
+//! it on an H100 (both update modes, every cluster shape, two MMA warpgroups,
+//! FP8 and Int8 inputs, other majors, 40 groups, 100 launches of one
+//! configuration), and on the same inputs its C is bit-identical to that of
+//! CuTe DSL's build of the example in all 16 cases of `cutedsl-check outputs`.
 //!
 //! Differences from the example:
 //!
@@ -129,7 +132,9 @@ use cute::warpgroup::{self};
 // Re-exported for the tests.
 #[allow(unused_imports)]
 pub use hopper_persistent_gemm::Majors;
-use hopper_persistent_gemm::hopper_gemm::{self, Data};
+use hopper_persistent_gemm::hopper_gemm;
+#[allow(unused_imports)]
+pub use hopper_persistent_gemm::hopper_gemm::Data;
 use hopper_persistent_gemm::{HopperWgmmaGemmKernel, HopperWgmmaGemmPersistentKernel, smem_extent, static_usize};
 
 cute_struct! {

@@ -95,6 +95,11 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `tests/random_kernels.rs` generates `wgmma` kernels with `CUTE_RS_RANDOM_ARCH=sm_90a`;
+  `CUTE_RS_CROSSCHECK_DUMP_ALL` saves the runs that agree as well as those that differ.
+- `tests/gpu_toolchain_quirks.rs` loads each reproducer through the driver and as `ptxas` output
+  at `-O3` and `-O0`; run on an H100, where every pattern shows with optimisation and none
+  without (`docs/toolchain-quirks.md`).
 - `docs/toolchain-quirks.md` with `scripts/toolchain-quirks/` and `tests/gpu_toolchain_quirks.rs`:
   nine patterns where a device's result is not the simulator's because of the compiler chain,
   with the PTX that showed each and a runner that reports whether a device still shows it.
@@ -104,7 +109,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 - Ports of the three Hopper examples that had none: `examples/hopper_fp8_2xacc_gemm.rs`
   (`dense_gemm_fp8_2xacc.py`), `examples/hopper_fp8_gelu_persistent_gemm.rs`
   (`dense_gemm_fp8_gelu_persistent.py`) and `examples/hopper_grouped_gemm.rs` (`grouped_gemm.py`).
-  Simulated, assembled and compared with CuTe DSL's instructions; not yet run on an SM90 GPU.
+  Simulated, assembled, compared with CuTe DSL's instructions, and run on an H100: device
+  tests in `tests/gpu_hopper.rs`, and outputs and speed against CuTe DSL's builds
+  (`cutedsl-check outputs`, `gemm_speed`, `time_gemms.py`).
 - `cutedsl-check`: the `cute_ext` and mixed-input examples' instructions, the CLC and grouped
   schedulers, pipelines that move data, and TMA atoms with their tensor maps, descriptor
   fragments and `make_tmem_copy` (`gen_tma.py`, `cutedsl-check tma`); `docs/testing.md`.
@@ -172,6 +179,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- `MmaModel::Hopper` now covers `wgmma` (one block for the instruction; FP8 sums keep 13 bits)
+  and the H100's FP8 `mma.sync`, which `ptxas` expands into two Float16 MMAs and an addition. It
+  reproduces every `mma.sync` and `wgmma` value saved from an H100. The default model is
+  unchanged.
 - `README.md` and `docs/testing.md` reorganised: short rows with links in the README, and the
   testing page ordered by what is compared with what. No result changed.
 - Register fragments, partition shapes, transposed `ldmatrix` and `stmatrix` layouts, tilers and

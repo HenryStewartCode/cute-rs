@@ -583,9 +583,10 @@
   also drops the offset of a buffer in the dynamic shared-memory window when it takes its
   address, so kernels above 48 KB whose buffers sit at nonzero offsets, such as
   `hopper_gemm`'s TMA destinations and WGMMA descriptors, need LLVM 22 or newer. The
-  simulator adds a WGMMA's products in order of K in Float32; the hardware's order is
-  undocumented. On an H100 the Float16 and BFloat16 kernels gave the same bits, on inexact
-  sums too; an FP8 kernel did not (see the top of this page).
+  simulator adds a WGMMA's products in order of K in Float32 by default; the hardware's
+  order is undocumented. On an H100 the Float16 and BFloat16 kernels gave the same bits on
+  the sums tried, and an FP8 kernel did not (see the top of this page). The `Hopper` model
+  (`SimOptions::mma_model`), fitted to an H100's results, gives its bits for all of them.
 * TVM-FFI callables take positional DLPack tensors and scalars only (no TVM-FFI `Array`,
   `Map` or dataclass objects, defaults or keyword arguments), check their arguments on the
   host rather than in compiled code, and build one callable (and load one module) per

@@ -11,3 +11,4 @@ pub mod scalar;
 pub mod triage;
 pub mod values;
 pub mod warp;
+pub mod wgmma;

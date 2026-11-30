@@ -161,11 +161,11 @@ says how. [docs/testing.md](docs/testing.md) has the methods and the full result
 | Atoms and partitioning: which thread holds which element | CuTe DSL 4.8.1, on 9,604 cases over five architectures | 8,769 identical and 549 refused by both. No difference moves an element to another thread. 44 differ: 41 are an API difference kept on purpose, and 3 are a tensor-memory placement only a Blackwell GPU can settle. cute-rs refuses 5 that CuTe DSL accepts. TMA atoms (1,112 lines) and descriptor fragments (743) show no difference. [Details](docs/testing.md#checking-atoms-and-partitioning-against-cute-dsl) |
 | The special instructions the examples emit | CuTe DSL 4.8.1's PTX for the same examples: 56 kernels on five architectures, and the six pipeline classes | 19 kernels agree and 13 differ only in spelling or block order. The other 24 were read one by one and no fault was found. The pipeline classes emit the same instructions. [Details](docs/testing.md#comparing-the-examples-instructions-with-cute-dsls) |
 | The tile schedulers | CuTe DSL 4.8.1, on host configurations and on runs on an Ada GPU and an H100 | The static scheduler agrees on all 1,320 lines after one fix, the grouped scheduler on all 216. The CLC scheduler differs only where cute-rs departs from CuTe DSL on purpose. [Details](docs/testing.md#tile-schedulers) |
-| The numbers the examples compute | CuTe DSL 4.8.1's builds of the same examples, on the same inputs and GPU | On an RTX 2000 Ada, 87 of 94 runs identical bit for bit; on an H100, 163 of 183. The rest differ in rounding for known reasons. Two faults in the ports were found and fixed. Blackwell examples have not been compared. [Details](docs/testing.md#comparing-the-examples-outputs-with-cute-dsls) |
+| The numbers the examples compute | CuTe DSL 4.8.1's builds of the same examples, on the same inputs and GPU | On an RTX 2000 Ada, 87 of 94 runs identical bit for bit; on an H100, 194 of 221. The rest differ in rounding for known reasons. Two faults in the ports were found and fixed. Blackwell examples have not been compared. [Details](docs/testing.md#comparing-the-examples-outputs-with-cute-dsls) |
 | The FlashInfer ports ([`flashinfer/`](flashinfer)) | FlashInfer itself, on the same inputs, on an SM89 GPU ([`flashinfer-check/`](flashinfer-check)) | All 1,092 outputs agree within the rule stated for each, 584 of them bit for bit. Three faults in the ports were found and fixed. [Details](docs/testing.md#checking-the-flashinfer-ports-against-flashinfer) |
-| The simulator | Real GPUs: each kernel the test suite simulates is also run on the device | On a B200, 15,140 of 15,522 kernel runs give the simulator's bytes exactly; on an H100, 18,998 of 20,237. The B200 run found errors in the simulator: all are corrected but one, which is now refused. [Details](docs/testing.md#checking-the-simulator-against-a-gpu) |
+| The simulator | Real GPUs: each kernel the test suite simulates is also run on the device | On a B200, 15,140 of 15,522 kernel runs give the simulator's bytes exactly; on an H100, 19,281 of 20,173. The B200 run found errors in the simulator: all are corrected but one, which is now refused. [Details](docs/testing.md#checking-the-simulator-against-a-gpu) |
 | The simulator, on kernels nobody wrote | 9,000 seeded random kernels on an RTX 2000 Ada and 12,000 on an H100 | Five faults found in the simulator, all on the Ada, and fixed. Every value that still differs has a known cause. [Details](docs/testing.md#random-kernels). [Nine patterns where the device's result is not the simulator's because of the compiler chain (the driver's compiler or LLVM), six of them against the PTX ISA's text, with reproducers](docs/toolchain-quirks.md) |
-| The simulator's tensor-core model | The `mma.sync` results saved from those runs | One fitted rule reproduces every `mma.sync` value of the Ada's run and all but 35 FP8 values of the H100's. [Details](docs/testing.md#the-tensor-core-model) |
+| The simulator's tensor-core model | The `mma.sync` and `wgmma` results saved from those runs | One fitted rule, with parameters per GPU, reproduces every `mma.sync` value of the Ada's run and every `mma.sync` and `wgmma` value of the H100's (6.8 million `wgmma` values). `tcgen05` is not modelled. [Details](docs/testing.md#the-tensor-core-model) |
 | The generated PTX | NVIDIA's assembler, `ptxas` | It assembles for every target architecture except SM107, which no released CUDA toolkit assembles yet. |
 
 ### On real GPUs
@@ -185,7 +185,8 @@ the architecture's suite, then the full suite, then the timings, and packs the r
 
 Speed: on an RTX 2000 Ada the Ampere tensor-core GEMM, and on an H100 the Hopper GEMMs and the
 FMHA, run level with CuTe DSL's builds of the originals, and the H100 GEMM at its larger tile
-level with cuBLAS ([details](docs/testing.md#speed)). The Blackwell ports are slower than CuTe
+level with cuBLAS ([details](docs/testing.md#speed)). One exception is the FP8 GELU GEMM with
+the erf activation (see Known gaps). The Blackwell ports are slower than CuTe
 DSL's builds (see Known gaps).
 
 ### By its own tests only
@@ -198,11 +199,12 @@ in the FlashInfer ports had passed them. In particular:
 * Whether a feature behaves as CuTe DSL's does has been judged from CuTe DSL's documentation
   and examples, not by running the two side by side, everywhere except the comparisons in the
   table above.
-* The ports of `dense_gemm_fp8_2xacc.py`, `dense_gemm_fp8_gelu_persistent.py` and
-  `grouped_gemm.py` (`hopper_fp8_2xacc_gemm`, `hopper_fp8_gelu_persistent_gemm`,
-  `hopper_grouped_gemm`) were written after the last H100 run. They pass in the simulator,
-  assemble with `ptxas` and have had their instructions compared with CuTe DSL's, but have not
-  run on an SM90 GPU.
+* Under its Hopper tensor-core model the simulator gives an H100's bits for every GEMM compared
+  but two FP8 GELU cases with E5M2 operands, which differ for a reason not yet found.
+* `hopper_fp8_gelu_persistent_gemm` with the erf GELU is about five times slower on an H100
+  than CuTe DSL's build of the original. The cause is the library's `math::erf`, a precise
+  erf that costs several times what CUDA's `erff` does. With the polynomial GELU the two are
+  level.
 * Multicast memory (`MulticastGroup`) has never run: it needs two or more NVLink-connected
   GPUs, and the machines used so far had one.
 * The JAX (`xla_ffi`) and TVM-FFI bindings have been called through the real libraries with
@@ -282,7 +284,9 @@ describes all but the three `tinyllm_*` ones. A few places to start:
 The newest ports are of CuTe DSL's three Hopper examples that had none:
 [`hopper_fp8_2xacc_gemm`](examples/hopper_fp8_2xacc_gemm.rs),
 [`hopper_fp8_gelu_persistent_gemm`](examples/hopper_fp8_gelu_persistent_gemm.rs) and
-[`hopper_grouped_gemm`](examples/hopper_grouped_gemm.rs). They have not yet run on an SM90 GPU.
+[`hopper_grouped_gemm`](examples/hopper_grouped_gemm.rs). On an H100 they pass their device
+tests, and 30 of their 35 compared outputs are identical to CuTe DSL's; the other five differ
+in the rounding of `erf`.
 
 The [`flashinfer/`](flashinfer) crate (`cute-flashinfer`) is a larger body of kernels written
 with cute-rs: ports of FlashInfer's attention, sampling and normalization kernels.

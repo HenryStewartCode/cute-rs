@@ -38,10 +38,18 @@
 //! or BFloat16 output). Its defaults are tile 128x128, cluster 1x1, swizzle 1,
 //! rastering along M and the erf GELU.
 //!
-//! cute-rs has no SM90 GPU to run it on today: the port has not run on an
-//! SM90 GPU. The tests check it in the simulator against a plain Rust GEMM
-//! followed by an f64 GELU, with the example's tolerances, and assemble its PTX
-//! with `ptxas -arch=sm_90a`.
+//! The tests check it in the simulator against a plain Rust GEMM followed by
+//! an f64 GELU, with the example's tolerances, and assemble its PTX with
+//! `ptxas -arch=sm_90a`; `tests/gpu_hopper.rs` runs it on an H100. On the same
+//! inputs as CuTe DSL's build of the example (`cutedsl-check outputs`), C is
+//! bit-identical with the polynomial GELU; with the erf GELU 0.5 to 2% of the
+//! elements differ in their last bits, because CuTe DSL's `cute.erf` is CUDA's
+//! `erff` and cute-rs's `math::erf` is msun's: a Float16 C of magnitude 10^-3
+//! or more by one unit in the last place, and by more only where 1 + erf(x)
+//! cancels (x below about -3) and the result is small. Against float64
+//! neither side is the worse. On the device the FP8 tensor cores sum products
+//! with fewer bits than Float32, so fractional FP8 inputs over a few hundred
+//! k miss the example's tolerance on either build.
 //!
 //! Differences from the example:
 //!

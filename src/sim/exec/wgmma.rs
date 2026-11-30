@@ -50,6 +50,8 @@ use std::ops::Range;
 
 use super::{AsyncOp, AsyncRead, Machine, R, Status, Trigger, Wait, from_f32, smem_place, to_f64, warp_list};
 use crate::ir::{BufferId, DType, Inst, KernelIr, Op, ValueId, WgmmaKind};
+use crate::sim::MmaModel;
+use crate::sim::float;
 use crate::tensor::AddressSpace;
 
 /// Bytes of a shared buffer.
@@ -449,15 +451,15 @@ impl<'a> Machine<'a> {
         }
         // The operands.
         let kk_count = kind.k();
-        let (a, mut ranges) = if kind.a_regs {
+        let (a_bits, mut ranges) = if kind.a_regs {
             // Each thread's fragment, placed by the PTX ISA's A layout.
-            let mut a = vec![0f64; 64 * kk_count];
+            let mut a = vec![0u64; 64 * kk_count];
             for q in 0..4 {
                 for lane in 0..32 {
                     let t = first + 32 * q + lane;
                     for (i, &v) in a_operand.iter().enumerate() {
                         let (row, col) = a_coord(q, lane, i, kind.a.bits());
-                        a[row * kk_count + col] = operand_f64(kind.a, self.get(v, t));
+                        a[row * kk_count + col] = self.get(v, t);
                     }
                 }
             }
@@ -466,8 +468,13 @@ impl<'a> Machine<'a> {
             let desc = self.get(a_operand[0], first);
             self.wgmma_operand(desc, 64, kind.trans_a, kind.a, block, &warps, "A")?
         };
-        let (b, more) =
+        let (b_bits, more) =
             self.wgmma_operand(self.get(*desc_b, first), kind.n as usize, kind.trans_b, kind.b, block, &warps, "B")?;
+        let (a, b): (Vec<f64>, Vec<f64>) = (
+            a_bits.iter().map(|&x| operand_f64(kind.a, x)).collect(),
+            b_bits.iter().map(|&x| operand_f64(kind.b, x)).collect(),
+        );
+        let rule = wgmma_rule(self.opts.mma_model, kind);
         let sym_operands = self.sym.is_some().then(|| (ranges.clone(), more.clone()));
         ranges.extend(more);
         let ranges = merge_ranges(ranges);
@@ -501,7 +508,10 @@ impl<'a> Machine<'a> {
                         None
                     };
                     let (ar, bc) = (&a[row * kk_count..][..kk_count], &b[col * kk_count..][..kk_count]);
-                    let bits = if kind.is_integer() {
+                    let bits = if let Some(rule) = rule {
+                        let (ar, bc) = (&a_bits[row * kk_count..][..kk_count], &b_bits[col * kk_count..][..kk_count]);
+                        float::tensor_core_dot(rule, (kind.a, kind.b), kind.acc, c_bits.unwrap_or(0), ar, bc)
+                    } else if kind.is_integer() {
                         // Exact, wrapping modulo 2^32 (no .satfinite).
                         let mut acc = c_bits.map_or(0i64, |x| x as u32 as i32 as i64);
                         for (x, y) in ar.iter().zip(bc) {
@@ -572,7 +582,7 @@ impl<'a> Machine<'a> {
         block: usize,
         warps: &[usize],
         what: &str,
-    ) -> R<(Vec<f64>, Vec<ByteRange>)> {
+    ) -> R<(Vec<u64>, Vec<ByteRange>)> {
         let d = decode_descriptor(desc);
         let t0 = self.warp_thread(warps[0]);
         if d.base_offset != 0 {
@@ -588,7 +598,7 @@ impl<'a> Machine<'a> {
         }
         let bytes = ty.bytes() as u64;
         let kk_count = 32 / bytes as usize;
-        let mut values = vec![0f64; rows * kk_count];
+        let mut values = vec![0u64; rows * kk_count];
         let mut ranges = Vec::new();
         for row in 0..rows {
             for k in 0..kk_count {
@@ -617,7 +627,7 @@ impl<'a> Machine<'a> {
                 for (i, &x) in sh.data[byte..byte + n].iter().enumerate() {
                     raw |= (x as u64) << (8 * i);
                 }
-                values[row * kk_count + k] = operand_f64(ty, raw);
+                values[row * kk_count + k] = raw;
                 ranges.push((b, byte..byte + n));
             }
         }
@@ -796,6 +806,24 @@ impl<'a> Machine<'a> {
             self.whereabouts_of(&missing, false)
         )
     }
+}
+
+/// How the tensor cores of `model` sum a floating-point `wgmma` of `kind` (see
+/// [`MmaModel`](crate::sim::MmaModel)), or `None` for the simulator's own order: integer
+/// kinds (exact), and every kind under the models of GPUs without `wgmma`.
+fn wgmma_rule(model: MmaModel, kind: &WgmmaKind) -> Option<float::BlockSum> {
+    if model != MmaModel::Hopper || kind.is_integer() {
+        return None;
+    }
+    // The whole instruction is one block: K = 16 products of Float16 or BFloat16, cut 25 bits
+    // below the largest, as the H100's `mma.sync`; K = 32 of FP8, cut 13 bits below, and a
+    // Float32 sum keeps 13 bits of fraction, as the Ada's FP8 `mma.sync`. A Float16 sum that
+    // rounds to zero is +0.
+    let (block, align, frac) = match kind.a {
+        DType::F8E4M3FN | DType::F8E5M2 => (32, 13, 13),
+        _ => (16, 25, 23),
+    };
+    Some(float::BlockSum { block, align, frac, positive_zero: true })
 }
 
 /// The value of an operand element of type `ty` (FP8 decoded exactly).

@@ -429,7 +429,57 @@ fn llvm_int_through_half() {
     );
 }
 
-/// The runner: every reproducer on GPU 0, with what it shows.
+/// How the PTX is turned into machine code: the driver's JIT (as the recorded runs did), or
+/// `ptxas` (from `PATH`, or `/usr/local/cuda/bin`) at `-O3` and at `-O0`, for this device.
+#[cfg(feature = "cuda")]
+const WAYS: [&str; 3] = ["driver JIT", "ptxas -O3", "ptxas -O0"];
+
+/// The machine code `ptxas` makes of `ptx` for `sm_<sm>` (an `a` target when the PTX's is) at
+/// optimisation level `level`, or why it could not.
+#[cfg(feature = "cuda")]
+fn ptxas(ptx: &str, sm: u32, level: u32) -> Result<Vec<u8>, String> {
+    let dir = std::env::temp_dir().join(format!("cute-rs-quirks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (src, out) = (dir.join(format!("k{level}.ptx")), dir.join(format!("k{level}.cubin")));
+    std::fs::write(&src, ptx).map_err(|e| e.to_string())?;
+    let arch = if ptx.contains(&format!(".target sm_{sm}a")) { format!("sm_{sm}a") } else { format!("sm_{sm}") };
+    let mut last = String::from("ptxas not found");
+    for exe in ["ptxas", "/usr/local/cuda/bin/ptxas"] {
+        match std::process::Command::new(exe)
+            .arg(format!("-arch={arch}"))
+            .arg(format!("-O{level}"))
+            .arg(&src)
+            .arg("-o")
+            .arg(&out)
+            .output()
+        {
+            Ok(o) if o.status.success() => return std::fs::read(&out).map_err(|e| e.to_string()),
+            Ok(o) => return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("").to_string()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last)
+}
+
+/// `ptx` loaded the `way`-th of [`WAYS`].
+#[cfg(feature = "cuda")]
+fn load_way<'c>(
+    ctx: &'c cute::cuda::CudaContext,
+    ptx: &str,
+    name: &str,
+    sm: u32,
+    way: usize,
+) -> Result<cute::cuda::CudaFunction<'c>, String> {
+    match way {
+        0 => ctx.load_ptx(ptx, name).map_err(|e| e.to_string()),
+        _ => {
+            let cubin = ptxas(ptx, sm, if way == 1 { 3 } else { 0 })?;
+            ctx.load_cubin(&cubin, name).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// The runner: every reproducer on GPU 0, compiled each of the [`WAYS`], with what it shows.
 #[cfg(feature = "cuda")]
 #[test]
 #[ignore]
@@ -442,90 +492,99 @@ fn toolchain_quirks_on_this_device() {
     let (major, minor) = ctx.compute_capability();
     let sm = (major * 10 + minor) as u32;
     let driver = ctx.driver_version().map_or("unknown".to_string(), |v| format!("{}.{}", v / 1000, v % 1000 / 10));
-    println!("{} (sm_{sm}), CUDA driver {driver}; the PTX is compiled by the driver's JIT", ctx.name());
-    let mut summary = Vec::new();
+    println!("{} (sm_{sm}), CUDA driver {driver}; each PTX file compiled by: {}", ctx.name(), WAYS.join(", "));
+    let mut summary: Vec<(&str, Vec<String>)> = Vec::new();
     for case in STANDALONE {
         println!("\n{} ({DIR}/{})", case.pattern, case.file);
         if sm < case.sm {
             println!("  not run: the PTX is for sm_{}", case.sm);
-            summary.push((case.pattern, "not run"));
+            summary.push((case.pattern, vec!["not run".into(); WAYS.len()]));
             continue;
         }
-        let (kernel, cfg, mut args, out, ty) = standalone_kernel(case);
-        let name = case.file.trim_end_matches(".ptx");
-        let result = ctx.load_ptx(case.ptx, name).and_then(|f| ctx.launch(&kernel, &f, cfg, &mut args).map(|_| ()));
-        if let Err(e) = result {
-            println!("  failed to run: {e}");
-            summary.push((case.pattern, "failed to run"));
-            continue;
-        }
-        let mut shown = false;
-        for (i, row) in case.rows.iter().enumerate() {
-            let device = element(&args[out], ty, i);
-            let (defined, this) = match case.defined[i] {
-                Some(d) if case.shows == Shows::Differs => (format!("{d:#x}"), device != d),
-                Some(d) => (format!("{d:#x} by the IR, {:#x} by the PTX", case.recorded[i]), false),
-                None => {
-                    let this = device == case.recorded[i] && device != 0x7fff_ffff_e000_0000;
-                    ("a NaN (unspecified)".to_string(), this)
-                }
+        let mut verdicts = Vec::new();
+        for (way, how) in WAYS.iter().enumerate() {
+            let (kernel, cfg, mut args, out, ty) = standalone_kernel(case);
+            let name = case.file.trim_end_matches(".ptx");
+            let result = load_way(&ctx, case.ptx, name, sm, way)
+                .and_then(|f| ctx.launch(&kernel, &f, cfg, &mut args).map(|_| ()).map_err(|e| e.to_string()));
+            if let Err(e) = result {
+                println!("  {how}: failed to run: {e}");
+                verdicts.push("failed to run".to_string());
+                continue;
+            }
+            println!("  {how}:");
+            let mut shown = false;
+            for (i, row) in case.rows.iter().enumerate() {
+                let device = element(&args[out], ty, i);
+                let (defined, this) = match case.defined[i] {
+                    Some(d) if case.shows == Shows::Differs => (format!("{d:#x}"), device != d),
+                    Some(d) => (format!("{d:#x} by the IR, {:#x} by the PTX", case.recorded[i]), false),
+                    None => {
+                        let this = device == case.recorded[i] && device != 0x7fff_ffff_e000_0000;
+                        ("a NaN (unspecified)".to_string(), this)
+                    }
+                };
+                shown |= this;
+                let inputs: Vec<String> = row.iter().map(|v| format!("{v:#x}")).collect();
+                println!(
+                    "    [{}] defined {defined}, device {device:#x} (recorded {:#x}){}",
+                    inputs.join(", "),
+                    case.recorded[i],
+                    if this { "  <- the pattern" } else { "" }
+                );
+            }
+            let verdict = match case.shows {
+                Shows::InThePtx => "in the PTX (LLVM)",
+                _ if shown => "shown",
+                _ => "not shown",
             };
-            shown |= this;
-            let inputs: Vec<String> = row.iter().map(|v| format!("{v:#x}")).collect();
-            println!(
-                "  [{}] defined {defined}, device {device:#x} (recorded {:#x}){}",
-                inputs.join(", "),
-                case.recorded[i],
-                if this { "  <- the pattern" } else { "" }
-            );
+            println!("    {verdict}");
+            verdicts.push(verdict.to_string());
         }
-        let verdict = match case.shows {
-            Shows::InThePtx => "in the saved PTX (LLVM); see llvm_int_through_half",
-            _ if shown => "shown",
-            _ => "not shown",
-        };
-        println!("  {verdict}");
-        summary.push((case.pattern, verdict));
+        summary.push((case.pattern, verdicts));
     }
     println!("\n{WITHOUT_PTX}\n  not run: no PTX was saved");
-    summary.push((WITHOUT_PTX, "not run"));
+    summary.push((WITHOUT_PTX, vec!["not run".into(); WAYS.len()]));
     for case in GENERATED {
         println!("\n{} ({DIR}/{}, generated kernel rk_{}_{})", case.pattern, case.file, case.seed, case.index);
         if sm < 90 {
             println!("  not run: the PTX is for sm_90");
-            summary.push((case.pattern, "not run"));
+            summary.push((case.pattern, vec!["not run".into(); WAYS.len()]));
             continue;
         }
-        let c = rk::families::generate_for(case.seed, case.index, case.arch);
-        let mut args = c.args.clone();
-        let name = case.file.trim_end_matches(".ptx");
-        let result = ctx.load_ptx(case.ptx, name).and_then(|f| ctx.launch(&c.kernel, &f, c.cfg, &mut args).map(|_| ()));
-        if let Err(e) = result {
-            println!("  failed to run: {e}");
-            summary.push((case.pattern, "failed to run"));
-            continue;
+        let mut verdicts = Vec::new();
+        for (way, how) in WAYS.iter().enumerate() {
+            let c = rk::families::generate_for(case.seed, case.index, case.arch);
+            let mut args = c.args.clone();
+            let name = case.file.trim_end_matches(".ptx");
+            let result = load_way(&ctx, case.ptx, name, sm, way)
+                .and_then(|f| ctx.launch(&c.kernel, &f, c.cfg, &mut args).map(|_| ()).map_err(|e| e.to_string()));
+            if let Err(e) = result {
+                println!("  {how}: failed to run: {e}");
+                verdicts.push("failed to run".to_string());
+                continue;
+            }
+            let differ: Vec<(usize, u128, u128)> = case
+                .positions
+                .iter()
+                .map(|&(i, d, _)| (i, d, element(&args[case.arg], case.ty, i)))
+                .filter(|&(_, d, g)| d != g)
+                .collect();
+            println!(
+                "  {how}: argument {}: {} of the {} recorded elements differ from the defined value (recorded run: all)",
+                case.arg,
+                differ.len(),
+                case.positions.len()
+            );
+            if let Some(&(i, d, g)) = differ.first() {
+                println!("    first: element {i}, defined {d:#x}, device {g:#x}");
+            }
+            verdicts.push(if differ.is_empty() { "not shown" } else { "shown" }.to_string());
         }
-        let differ: Vec<(usize, u128, u128)> = case
-            .positions
-            .iter()
-            .map(|&(i, d, _)| (i, d, element(&args[case.arg], case.ty, i)))
-            .filter(|&(_, d, g)| d != g)
-            .collect();
-        println!(
-            "  argument {}: {} of the {} recorded elements differ from the defined value (recorded run: all)",
-            case.arg,
-            differ.len(),
-            case.positions.len()
-        );
-        if let Some(&(i, d, g)) = differ.first() {
-            println!("  first: element {i}, defined {d:#x}, device {g:#x}");
-        }
-        let verdict = if differ.is_empty() { "not shown" } else { "shown" };
-        println!("  {verdict}");
-        summary.push((case.pattern, verdict));
+        summary.push((case.pattern, verdicts));
     }
-    println!("\nsummary:");
-    for (pattern, verdict) in summary {
-        println!("  {verdict:<52} {pattern}");
+    println!("\nsummary ({}):", WAYS.join(" / "));
+    for (pattern, verdicts) in summary {
+        println!("  {:<52} {pattern}", verdicts.join(" / "));
     }
 }

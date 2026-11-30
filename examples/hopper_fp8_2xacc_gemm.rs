@@ -38,9 +38,12 @@
 //!   cluster of 1x2, swizzle 1, rastering along M and a promotion interval
 //!   of 4.
 //!
-//! cute-rs has no SM90 GPU to run it on today: the port has not run on an
-//! SM90 GPU. The tests check it in the simulator against a plain Rust GEMM and
-//! assemble its PTX with `ptxas -arch=sm_90a`.
+//! The tests check it in the simulator against a plain Rust GEMM and assemble
+//! its PTX with `ptxas -arch=sm_90a`; `tests/gpu_hopper.rs` runs it on an H100
+//! (every output type, tile and cluster shape, grids with fewer clusters than
+//! tiles, 100 launches of one configuration), and on the same inputs its D is
+//! bit-identical to that of CuTe DSL's build of the example in all 10 cases of
+//! `cutedsl-check outputs`.
 //!
 //! Differences from the example:
 //!
@@ -89,6 +92,8 @@ use cute::warpgroup::{self};
 // Re-exported for the tests.
 #[allow(unused_imports)]
 pub use hopper_persistent_gemm::Problem;
+#[allow(unused_imports)]
+pub use hopper_persistent_gemm::hopper_gemm::Data;
 use hopper_persistent_gemm::hopper_gemm::{self, SharedStorage};
 use hopper_persistent_gemm::{
     HopperWgmmaGemmKernel, HopperWgmmaGemmPersistentKernel, Majors, smem_extent, static_usize,

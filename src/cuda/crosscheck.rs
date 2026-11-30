@@ -24,7 +24,8 @@
 //! ```
 //!
 //! `CUTE_RS_CROSSCHECK_DUMP=<directory>` also saves the buffers of every kernel that differs
-//! (before the run, after the device and after the simulator), for looking at afterwards.
+//! (before the run, after the device and after the simulator), for looking at afterwards;
+//! with `CUTE_RS_CROSSCHECK_DUMP_ALL=1` those of every kernel that ran, the same ones too.
 //!
 //! `CUTE_RS_CROSSCHECK_REPLAY=<directory>` uses such a directory in place of a device, on
 //! any machine: a simulated kernel that has a saved run with the same inputs is compared with
@@ -45,10 +46,10 @@
 //!   not of: how products and partial sums are cut and rounded, and where an intermediate sum
 //!   overflows (an infinity on one side can be a NaN or a finite value on the other). The
 //!   default model reproduces an RTX 2000 Ada's results exactly, and `CUTE_RS_SIM_MMA=hopper`
-//!   an H100's except FP8, where about one result in a thousand still differs (by a few units
-//!   in the last place, or an infinity or NaN for a finite value);
-//! * the same for `wgmma` and `tcgen05.mma`, which the simulator sums in the order of K in
-//!   Float32, as no device model is fitted for them;
+//!   an H100's (FP8 included, which `ptxas` expands for sm_90 into Float16 MMAs);
+//! * the same for `wgmma`, which the Hopper model sums as an H100 does and the other models in
+//!   the order of K in Float32, and for `tcgen05.mma`, which every model sums in the order of
+//!   K, as no device model is fitted for it;
 //! * which of two NaN operands a Float64 instruction returns, which follows the order the
 //!   compiled code gives them;
 //! * the payload of a NaN that LLVM computes when it compiles the kernel rather than the
@@ -151,7 +152,10 @@ pub(crate) fn run(kernel: &Kernel, cfg: LaunchConfig, before: Vec<KernelArg>, si
             return log(&format!("FAIL {tag}: launch: {}", first_line(&e.to_string())));
         }
         match compare(&gpu, sim) {
-            None => log(&format!("SAME {tag}")),
+            None => {
+                let saved = inputs.filter(|_| dump_all()).and_then(|inputs| dump(kernel.name(), &inputs, &gpu, sim));
+                log(&format!("SAME {tag}{}", saved.map(|s| format!(" [saved {s}]")).unwrap_or_default()))
+            }
             Some(diff) => {
                 let saved = inputs.and_then(|inputs| dump(kernel.name(), &inputs, &gpu, sim));
                 log(&format!("DIFF {tag}: {diff}{}", saved.map(|s| format!(" [saved {s}]")).unwrap_or_default()));
@@ -166,6 +170,12 @@ pub(crate) fn run(kernel: &Kernel, cfg: LaunchConfig, before: Vec<KernelArg>, si
 fn dump_dir() -> Option<&'static str> {
     static DIR: OnceLock<Option<String>> = OnceLock::new();
     DIR.get_or_init(|| std::env::var("CUTE_RS_CROSSCHECK_DUMP").ok().filter(|s| !s.is_empty())).as_deref()
+}
+
+/// `CUTE_RS_CROSSCHECK_DUMP_ALL`: save the runs that gave the simulator's buffers as well.
+fn dump_all() -> bool {
+    static ALL: OnceLock<bool> = OnceLock::new();
+    *ALL.get_or_init(|| std::env::var("CUTE_RS_CROSSCHECK_DUMP_ALL").is_ok_and(|s| !s.is_empty() && s != "0"))
 }
 
 fn dump(kernel: &str, inputs: &[KernelArg], gpu: &[KernelArg], sim: &[KernelArg]) -> Option<String> {

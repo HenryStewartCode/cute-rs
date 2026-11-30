@@ -252,6 +252,72 @@ impl Gen<'_> {
         }
     }
 
+    /// One FP8 `mma.sync` per warp on operands chosen to show how the tensor core lines up
+    /// and cuts its terms: each element of A and B is zero or, with a chance the kernel draws,
+    /// a finite value anywhere in its format's range, so that a dot product holds zero, one,
+    /// two (often of opposite sign) or a few products at all exponents; C is zero, a finite
+    /// value of the products' scale, or one of the accumulator's edge values.
+    pub fn mma_fp8_targeted(&mut self) {
+        let kind = self.rng.pick(&MMA_KINDS[9..17]);
+        let (na, nb, nc) = kind.fragment_sizes();
+        let (ta, tb, tc) = kind.dtypes();
+        let threads = self.p.threads;
+        let density = self.rng.pick(&[4u64, 8, 15, 30, 100]);
+        // 0: C zero; 1: finite C near the products' scale; 2: the accumulator's edge values.
+        let c_mode = self.rng.below(3);
+        let fp8 = |g: &mut Self, ty: DType| -> u128 {
+            let x = g.rng.next() as u128 & 0xff;
+            // Finite: E4M3's NaN is S.1111.111; E5M2's infinities and NaNs have exponent 31.
+            match ty {
+                DType::F8E4M3FN if x & 0x7f == 0x7f => x & 0xfe,
+                DType::F8E5M2 if x & 0x7c == 0x7c => x & 0x83,
+                _ => x,
+            }
+        };
+        let fragment = |g: &mut Self, ty: DType, n: usize, what: &str, c: bool| -> Vec<ValueId> {
+            let mut data = Vec::with_capacity(threads * n * ty.bytes());
+            for _ in 0..threads * n {
+                let bits = match (c, c_mode) {
+                    (false, _) if g.rng.chance(density) => fp8(g, ty),
+                    (false, _) | (true, 0) => 0,
+                    (true, 1) => {
+                        // A product's exponent is from -18 (E4M3) or -32 (E5M2) up to 31.
+                        let e = g.rng.range(0, 64) as i32 - 32;
+                        let sign = (g.rng.next() & 1) as u32;
+                        let mant = (g.rng.next() & 0x7f_ffff) as u32;
+                        let f = f32::from_bits(sign << 31 | ((127 + e) as u32) << 23 | mant);
+                        if ty == DType::F16 { cute::F16::from_f32(f).0 as u128 } else { f.to_bits() as u128 }
+                    }
+                    (true, _) => values::input_bits(ty, g.rng),
+                };
+                data.extend_from_slice(&bits.to_le_bytes()[..ty.bytes()]);
+            }
+            let (buffer, base, arg) = g.p.input(ty, n, data);
+            let mut xs = g.p.load(buffer, base, 0, 1, arg, n);
+            for k in 1..n {
+                xs.extend(g.p.load(buffer, base, k, 1, arg, n));
+            }
+            g.p.line(format!("({what} fragment)"));
+            xs
+        };
+        let a = fragment(self, ta, na, "A", false);
+        let b = fragment(self, tb, nb, "B", false);
+        let c = fragment(self, tc, nc, "C", true);
+        let d: Vec<ValueId> = (0..nc).map(|_| self.p.value(tc)).collect();
+        self.p.push(Op::Mma { kind, d: d.clone(), a: a.clone(), b: b.clone(), c: c.clone(), e: None });
+        self.p.line(format!("{} = mma {kind:?} a({}) b({}) c({})", args(&d), args(&a), args(&b), args(&c)));
+        for (i, &x) in d.iter().enumerate() {
+            let label = format!("{} {} = D[{i}] of mma {kind:?}", v(x), tc.name());
+            self.p.store(super::prog::Slot {
+                value: x,
+                label,
+                class: format!("Mma {kind:?} on sparse FP8 values"),
+                operands: Vec::new(),
+                tol: Tol::TensorCore,
+            });
+        }
+    }
+
     /// `ldmatrix` of 8x8 16-bit matrices from shared memory the block filled, with every lane
     /// giving the address of a random row.
     pub fn ldmatrix(&mut self) {

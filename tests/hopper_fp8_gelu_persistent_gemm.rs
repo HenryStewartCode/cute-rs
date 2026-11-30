@@ -42,6 +42,10 @@ fn problem(m: usize, n: usize, k: usize, l: usize) -> Problem {
 type Case = ((usize, usize, usize, usize), (f32, f32), u32);
 
 fn check_all(g: &Gemm, cases: &[Case]) {
+    check_all_with(g, cases, Data::Fractions);
+}
+
+fn check_all_with(g: &Gemm, cases: &[Case], data: Data) {
     // One kernel for each `apply_scale`.
     for apply in [false, true] {
         let cases: Vec<_> = cases.iter().filter(|&&(_, (a, b), _)| Gemm::combined_scale(a, b).1 == apply).collect();
@@ -51,7 +55,7 @@ fn check_all(g: &Gemm, cases: &[Case]) {
         let kernel = g.build(apply);
         for &&((m, n, k, l), (sa, sb), clusters) in &cases {
             let (scale_ab, _) = Gemm::combined_scale(sa, sb);
-            g.run(&kernel, &problem(m, n, k, l), scale_ab, clusters);
+            g.run(&kernel, &Problem { data, ..Problem::new(m, n, k, l) }, scale_ab, clusters);
         }
     }
 }
@@ -165,9 +169,12 @@ fn float16_majors() {
 fn k_tiles_and_stages() {
     let mut g = gemm((E4, E4, DType::F16), Majors::KKN, (64, 64), (1, 1), 1, true, GeluKind::Erf);
     g.gemm.base.ab_stage = 2;
-    check_all(
+    // Small integers: the H100 sums FP8 products with 13 bits of fraction (`CUTE_RS_SIM_MMA=hopper`
+    // models it), so fractional sums over 768 k miss the example's tolerance; integer sums are exact.
+    check_all_with(
         &g,
         &[((64, 64, 128, 1), (1.0, 1.0), 1), ((128, 64, 768, 1), (0.5, 1.0), 2), ((72, 72, 640, 2), (1.0, 1.0), 3)],
+        Data::Integers,
     );
 }
 

@@ -24,6 +24,8 @@ pub struct Case {
     pub lines: Vec<String>,
     /// The undefined instruction the kernel ends in, if it is a probe.
     pub probe: Option<&'static str>,
+    /// For a warpgroup MMA kernel, what it computes.
+    pub tile: Option<super::wgmma::Tile>,
 }
 
 impl Case {
@@ -34,15 +36,18 @@ impl Case {
 }
 
 /// The architecture the kernels are generated for: `CUTE_RS_RANDOM_ARCH` (`sm_89`, the
-/// default, or `sm_90`). For sm_90 the generator also uses what sm_90 adds (BFloat16 add,
-/// sub and ex2, `cvt.rn.bf16.s8`, `stmatrix`, `mbarrier.try_wait`, arrival counts and
+/// default, `sm_90` or `sm_90a`). For sm_90 the generator also uses what sm_90 adds (BFloat16
+/// add, sub and ex2, `cvt.rn.bf16.s8`, `stmatrix`, `mbarrier.try_wait`, arrival counts and
 /// transaction counts), with `elect`, `activemask` and named barriers, which are older but
-/// were not in the sm_89 runs; an sm_89 run is unchanged.
+/// were not in the sm_89 runs; an sm_89 run is unchanged. For sm_90a, 55 kernels in 100 are
+/// warpgroup MMAs ([`super::wgmma`]) and 20 FP8 `mma.sync`s on sparse operands; the others are
+/// the sm_90 run's kernels of the same seed and index.
 pub fn target() -> Arch {
     match std::env::var("CUTE_RS_RANDOM_ARCH").as_deref() {
         Ok("sm_90" | "90") => Arch::Sm90,
+        Ok("sm_90a" | "90a") => Arch::Sm90a,
         Ok("" | "sm_89" | "89") | Err(_) => Arch::Sm89,
-        Ok(other) => panic!("CUTE_RS_RANDOM_ARCH={other}: the generator knows sm_89 and sm_90"),
+        Ok(other) => panic!("CUTE_RS_RANDOM_ARCH={other}: the generator knows sm_89, sm_90 and sm_90a"),
     }
 }
 
@@ -53,8 +58,17 @@ pub fn generate(seed: u64, index: u64) -> Case {
 
 /// Kernel `index` of the run with seed `seed`, for `arch`.
 pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
-    let mut rng = Rng::for_kernel(seed, index);
     let name = format!("rk_{seed}_{index}");
+    if arch == Arch::Sm90a {
+        // A draw of its own, so that the other kernels are the sm_90 run's.
+        let mut rng = Rng::for_kernel(seed ^ 0x9a9a_9a9a_9a9a_9a9a, index);
+        match rng.below(100) {
+            0..55 => return wgmma_case(&name, &mut rng),
+            55..75 => return fp8_mma_case(seed, index, &name, &mut rng),
+            _ => {}
+        }
+    }
+    let mut rng = Rng::for_kernel(seed, index);
     let grid = rng.range(1, 2) as u32;
     let block = 32 * rng.range(1, 4) as u32;
     let p = Prog::new(&name, grid, block);
@@ -133,6 +147,61 @@ pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
         threads: f.threads,
         lines,
         probe,
+        tile: None,
+    }
+}
+
+/// A warpgroup MMA kernel (sm_90a): its result buffer is compared as a whole.
+fn wgmma_case(name: &str, rng: &mut Rng) -> Case {
+    let (kernel, cfg, args, tile) = super::wgmma::generate(name, rng);
+    let lines = vec![format!("{tile:?}")];
+    Case {
+        family: "wgmma",
+        kernel,
+        cfg,
+        args,
+        outs: Vec::new(),
+        extras: vec![super::prog::Extra {
+            arg: super::wgmma::ARG_D,
+            ty: tile.acc,
+            label: format!("D of wgmma {}{}{} (tensor core)", tile.a.name(), tile.b.name(), tile.acc.name()),
+        }],
+        places: HashMap::new(),
+        constants: HashMap::new(),
+        threads: 128,
+        lines,
+        probe: None,
+        tile: Some(tile),
+    }
+}
+
+/// An FP8 `mma.sync` on sparse operands, after a few scalar instructions (sm_90a).
+fn fp8_mma_case(seed: u64, index: u64, name: &str, rng: &mut Rng) -> Case {
+    let _ = (seed, index);
+    let block = 32 * rng.range(1, 2) as u32;
+    let p = Prog::new(name, 1, block);
+    let mut g = scalar::Gen::new(p, rng);
+    g.sm90 = true;
+    g.control = false;
+    g.mma_fp8_targeted();
+    let p = g.p;
+    let cfg = p.cfg();
+    let (ir, f) = p.finish();
+    let lines = f.lines;
+    let kernel = Kernel::from_ir(ir).unwrap_or_else(|e| panic!("the generator built an invalid kernel {name}: {e}"));
+    Case {
+        family: "fp8 mma",
+        kernel,
+        cfg,
+        args: f.args,
+        outs: f.outs,
+        extras: f.extras,
+        places: f.places,
+        constants: f.constants,
+        threads: f.threads,
+        lines,
+        probe: None,
+        tile: None,
     }
 }
 

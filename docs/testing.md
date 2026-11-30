@@ -619,8 +619,9 @@ the same kernels from cute-rs. Two differ in where the producer's loop and tail 
 and the only instructions found on one side only are `elect.sync` and the `tcgen05` fences.
 
 Two pipelines that move data (`PipelineCpAsync` with `cp.async` copies, `PipelineTmaAsync`
-with TMA loads) have the same special instructions but for spelling. Their outputs are not
-compared: CuTe DSL builds `PipelineCpAsync` for sm_90 or later only.
+with TMA loads) have the same special instructions but for spelling. CuTe DSL builds
+`PipelineCpAsync` for sm_90 or later only, so its outputs were compared on an H100: 1, 4 and
+9 tiles, identical bit for bit, and the simulator agrees.
 
 ### Tile schedulers
 
@@ -644,8 +645,8 @@ sm_100, so it is compared by its PTX only.
 ### Comparing the examples' outputs with CuTe DSL's
 
 On an RTX 2000 Ada, 87 of 94 runs are identical to CuTe DSL's bit for bit and 7 differ in
-rounding for a known reason. On an H100, 163 of 183 runs are identical and 20 differ in
-rounding for a known reason; every Hopper GEMM case is identical. The comparison found two
+rounding for a known reason. On an H100, 194 of 221 runs are identical and 27 differ in
+rounding for a known reason; every Hopper GEMM case is identical but five that take `erf`. The comparison found two
 faults in the ports, both fixed.
 
 `cutedsl-check/reference/gen_outputs.py` runs NVIDIA's examples under CuTe DSL 4.8.1 on a GPU
@@ -706,6 +707,37 @@ The fault: `hopper_fmha` took the approximate logarithm for the log-sum-exp wher
 takes the precise one, and a fifth to a half of the rows differed. The port now takes the
 precise one.
 
+A rerun of the same recordings on the present code (2026-11-30, on another H100) gave 161
+identical and 22 in rounding: two atomic sums of `block_reduce` moved from identical to within
+the bound for a sum in any order, and nothing else moved, down to the number of differing
+elements in each case.
+
+The three ports written after the first run were then compared, on 35 cases:
+
+| Port | Cases | Identical |
+| --- | ---: | ---: |
+| `hopper_fp8_2xacc_gemm` | 10 | 10 |
+| `hopper_grouped_gemm` | 16 | 16 |
+| `hopper_fp8_gelu_persistent_gemm`, polynomial GELU | 4 | 4 |
+| `hopper_fp8_gelu_persistent_gemm`, erf GELU | 5 | 0 |
+
+The five differ in the rounding of `erf`: CuTe DSL compiles `cute.erf` to CUDA's `erff`, and
+cute-rs's `math::erf` is another algorithm. Between 0.5 and 2% of the elements differ, by one
+ulp where the result is not tiny; in the case measured against float64, cute-rs is the nearer
+in 987 of 1,428. With the `cp.async` pipeline's three cases (identical), that is 221 runs on an
+H100: 194 identical, 27 in rounding.
+
+The same ports pass device tests of their own in `tests/gpu_hopper.rs` (tiles, cluster shapes,
+element types, both descriptor-update modes of the grouped GEMM, a group with K = 0, 40
+groups, and 100 launches in a row with every result checked).
+
+The simulator was run on the same cases. Under the Hopper tensor-core model it gives the
+H100's bits in 42 of the 46 runs of the Ada's cases, in 33 of the 44 groups of sm_90 cases
+and in 16 of the 18 groups of the new ports' cases; under the default model, in 36, 16 and 1.
+What still differs is FMA contraction and the approximate `rsqrt`, `exp2`, `lg2` and `rcp`
+(the norms and the FMHA), which the simulator does not imitate, and two FP8 GELU GEMM cases
+with E5M2 operands, where a third to a half of the outputs differ for a reason not yet found.
+
 Blackwell examples have not been compared this way.
 
 ## The simulator against real GPUs
@@ -713,8 +745,8 @@ Blackwell examples have not been compared this way.
 ### Checking the simulator against a GPU
 
 Every kernel the test suite simulates can also be run on a GPU and the buffers compared. On a
-B200, 15,140 of 15,522 kernel runs gave exactly the simulator's buffers; on an H100, 18,998 of
-20,237. [Results on a B200](#results-on-a-b200) and [Results on an H100](#results-on-an-h100)
+B200, 15,140 of 15,522 kernel runs gave exactly the simulator's buffers; on an H100, 19,281 of
+20,173 (the core package, under the Hopper tensor-core model). [Results on a B200](#results-on-a-b200) and [Results on an H100](#results-on-an-h100)
 say what the rest are and which of them were faults in the simulator.
 
 With the `cuda` feature, set `CUTE_RS_CROSSCHECK_GPU` to a log file:
@@ -805,14 +837,15 @@ kernels each leave nothing unexplained, and of the added instructions only `ex2.
 differs.
 
 Not generated: CuTe layouts and the typed copy and MMA atoms (the kernels are raw IR), masked
-loads with pass-through values, warp operations under a partial mask, clusters, TMA and
-`wgmma`, and what needs sm_100.
+loads with pass-through values, warp operations under a partial mask, clusters and TMA, and
+what needs sm_100. (`wgmma` is generated for sm_90a, as described under the tensor-core
+model.)
 
 ### The tensor-core model
 
 With the matching model the simulator reproduces all 175,680 values of the Ada's seed-4 run,
-the 2,054 differing `mma.sync` values among them, and all but 35 of the H100's 2,179 differing
-`mma.sync` values; those 35 are all FP8, for which none of the rules tried is exact.
+the 2,054 differing `mma.sync` values among them, and every `mma.sync` and `wgmma` value the
+H100 gave in its runs.
 
 The model was fitted to the operands and results that the random-kernel runs saved: one rule
 with two sets of parameters. In one step the hardware adds the accumulator and a block of
@@ -824,24 +857,44 @@ are canonical. The Ada takes blocks of 8 products of Float16 or BFloat16, 4 of T
 FP8, cut 24 bits down (13 for FP8); the H100 takes one block of 16, or 8 of TF32, cut 25 bits
 down. Float64 `mma.sync` is a chain of fused multiply-adds on both.
 
+The H100 has no FP8 `mma.sync` of its own, which is why no block rule fitted it. `ptxas`
+expands the instruction for sm_90, as its machine code shows: A and B are converted to Float16
+exactly, two Float16 MMAs sum the products from zero (those with `k % 4 < 2`, then the rest),
+and C is added last, rounded to nearest even. Modelled so, every FP8 value the H100 gave is
+reproduced: 139,392 of 139,392 in a run aimed at them, and the 35 the first fit left.
+
+`wgmma` follows the same rule on the H100, with one block for the whole instruction: 16
+products of Float16 or BFloat16 cut 25 bits below the largest, or 32 products of FP8 cut 13
+bits below, with a Float32 sum that keeps 13 bits of fraction, so the accumulator loses its
+low bits even when every product is zero. The integer kinds are exact. The data came from a
+generator of `wgmma` kernels (`CUTE_RS_RANDOM_ARCH=sm_90a`: every kind the builder offers,
+operands from shared memory or registers, N from 8 to 256, one to four k-blocks, exact and
+inexact values). Seed 21, 3,000 kernels, ran on an H100 with none refused or failed, and the
+model reproduces all 6,777,344 `wgmma` values of the 1,690 kernels that have one, in each of
+the 15 kinds.
+
 `SimOptions::mma_model` (or `CUTE_RS_SIM_MMA`) chooses the model: `Ada` (the default, since
 the tests that name a device name that one), `Hopper`, or `Sequential`, what the simulator
 did before. Either model on the other GPU's run leaves several hundred values different. As a
 check on data the fit never saw, the H100's saved run of `runtime_gemm`, tens of thousands of
 outputs from long chains of `mma.sync`, is reproduced bit for bit by the Hopper model, where
-the sequential one left 13,349 and 29,458 values different. `wgmma` and `tcgen05` are not
-modelled this way: the saved runs hold no inexact operands of theirs to fit.
+the sequential one left 13,349 and 29,458 values different. `wgmma` takes the fitted rule
+under the Hopper model only; under the others it sums in order of K in Float32, as before.
+`tcgen05` is not modelled this way: no B200 run has saved operands to fit.
 
 ### Where the tools do not do what the PTX says
 
 In nine patterns found by the random kernels, the device's result is not the one the simulator
 computes from the PTX, and the difference traces back to the compilers, not to cute-rs or the
-simulator. The device code in these runs was made by the driver's own compiler (driver
-595.112.07, which reports CUDA 13.2), or by LLVM 22 for the PTX; `ptxas` 12.8 only produced
-the saved disassembly and one sweep, and the H100 kernels were built for sm_90a. Six of the
-nine give a result the PTX ISA's text leaves no other choice of (for the last, the page does
-not say whether the compiler or the hardware is at fault); it does not call the other three
-faults (a pair the ISA does not say outright wraps, LLVM's semantics, an unspecified NaN).
+simulator. The device code in those runs was made by the driver's own compiler (driver
+595.112.07, which reports CUDA 13.2), or by LLVM 22 for the PTX. A runner
+(`tests/gpu_toolchain_quirks.rs`) then loaded each reproducer on an H100 three ways: through
+the driver, and as `ptxas` 12.8 output at `-O3` and at `-O0`. All seven patterns it can run
+show through the driver and at `-O3`, with the same values, and none shows at `-O0`. So they
+are made by the optimising compiler, which the driver and `ptxas` appear to share; the
+hardware runs the unoptimised code as the PTX says. Six of the nine give a result the PTX
+ISA's text leaves no other choice of; the page does not call the other three faults (a pair
+the ISA does not say outright wraps, LLVM's semantics, an unspecified NaN).
 [toolchain-quirks.md](toolchain-quirks.md) has each
 with its inputs, values and a reproducer. Where it names a mechanism ("folded") that is an
 inference from the device's values; no disassembly was saved for it. In brief:
@@ -858,16 +911,18 @@ inference from the device's values; no disassembly was saved for it. In brief:
   reproducer;
 * LLVM, an integer converted to Float16 and then to Float32 or Float64: the PTX has no
   Float16 step, so 65536 stays 65536 where the program gives infinity;
-* sm_90 only: a `cvt.rzi.s16` or `.s8` result in a following signed use. Seen in generated
-  kernels on the H100, never reproduced stand-alone;
-* `abs.f32` of a NaN then `cvt.f64.f32` (sm_90): the NaN keeps its sign and payload. The ISA
-  leaves the NaN of `abs.f32` unspecified, so this is a difference the simulator does not
-  reproduce, not a fault;
-* sm_90 only: `bfe.u32` of a constant with a start past the width, in one generated kernel.
-  Compiler or hardware is not known; the same instructions built for sm_89 were right on the
-  Ada.
+* sm_90 only: a `cvt.rzi.s16` or `.s8` result in a following signed use. A kernel reduced to
+  69 lines shows it in the machine code: the low half of a register is filled from the
+  conversion, the stale upper half kept, and all 32 bits compared;
+* `abs.f32` of a NaN then `cvt.f64.f32` (sm_90): the NaN keeps its sign and payload, because
+  the optimiser folds the `abs` into the conversion. The ISA leaves the NaN of `abs.f32`
+  unspecified, so this is a difference the simulator does not reproduce, not a fault;
+* sm_90 only: `bfe.u32` of a constant with a start past the width, in one generated kernel,
+  reduced to 54 lines. It appears at every optimisation level but `-O0`, so the compiler
+  makes it; what in its machine code is wrong has not been found.
 
-The first six were seen on the Ada, the last three on the H100.
+The first six were first seen on the Ada, the last three on the H100; the first four show on
+the H100 too.
 
 ## Checking the JAX and TVM-FFI bindings under the real libraries
 
@@ -996,6 +1051,26 @@ A validation pass of the code as published after these changes (`scripts/gpu-val
 the same H100) passed: the 7 Hopper device tests and all 2,015 tests of the workspace. In that
 pass's own timings, where the card ran faster than in the table, the dense GEMM took 2.11 ms
 and the persistent GEMM 1.86 ms against 2.52 ms for cuBLAS.
+
+The three ports written afterwards, timed on 2026-11-30 against CuTe DSL's builds on an H100
+SXM (8192 x 8192 x 8192; the grouped GEMM 8 groups of 4096 x 4096 x 4096; medians of 100
+launches, two alternating rounds):
+
+| Kernel | cute-rs | CuTe DSL's build |
+|---|---|---|
+| FP8 2xAcc GEMM, tile 128 x 128, cluster 1 x 2 | 1.91 ms | 2.43 ms |
+| FP8 2xAcc GEMM, tile 128 x 256, cluster 2 x 1 | 2.68 ms | 2.82 ms |
+| FP8 GELU GEMM, polynomial GELU, tile 128 x 128 | 0.99 ms | 1.09 ms |
+| FP8 GELU GEMM, polynomial GELU, tile 128 x 256, cluster 2 x 1 | 0.85 ms | 0.83 ms |
+| FP8 GELU GEMM, erf GELU, tile 128 x 128 | 6.57 ms | 1.15 ms |
+| FP8 GELU GEMM, erf GELU, tile 128 x 256, cluster 2 x 1 | 3.60 ms | 0.80 ms |
+| Grouped GEMM, tile 128 x 128 | 2.11 ms | 2.27 ms |
+| Grouped GEMM, tile 128 x 256, cluster 2 x 1 | 1.56 ms | 1.52 ms |
+
+The erf GELU is about five times slower, and that is the library's `math::erf`: a precise erf
+that evaluates every branch and selects, with four divisions and an `exp` per element, about
+115 lines of PTX where CUDA's `erff` is about 20. A faster erf of `erff`'s accuracy has not
+been written.
 
 The first H100 run (2026-11-26), before these changes and with CuTe DSL not timed, measured
 at 8192 x 8192 x 8192, Float16 operands and result, Float32 accumulator, timed as on the B200;
@@ -1132,6 +1207,17 @@ depends on the order threads run in (54), `cta_norm`, which now takes the approx
 (15), FP8 `mma.sync` kernels that were skipped then and run now (3), and the TF32 sum
 described under random kernels (1). Nothing that agreed then differs now for another reason,
 and the 46 FP8 kernels that were skipped then all agree.
+
+**Again on 2026-11-30**, on another H100, with the Hopper tensor-core model
+(`CUTE_RS_SIM_MMA=hopper`): 19,281 runs identical, 750 different, 142 failed to launch and
+1,725 skipped. Matched test for test with the 29th, 26 kernels went from different to
+identical, all of them tensor-core kernels (every `tensorop_gemm` run, `runtime_gemm`, the FP8
+`hopper_gemm`, 11 random kernels and others), and none went the other way. Every Hopper GEMM
+output and every `wgmma` kernel is now identical. The differences that are new come from
+tests that are new: the grouped GEMM's tensor-map workspace, which holds device addresses (45;
+its outputs agree), the compiler-pattern reproducers (7), device vectors checked under the
+other models on purpose (26), and more kernels whose result depends on the order threads run
+in. `hopper_fmha` keeps the 47 differences of one ulp it had.
 
 ## Testing the tests
 

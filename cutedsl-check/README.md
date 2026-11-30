@@ -450,8 +450,15 @@ cluster, arrives on the CTA's own; and NVVM drops the scheduler warp's `get_firs
 whose coordinates that warp does not use, where cute-rs keeps them. CuTe DSL builds
 `PipelineCpAsync` for sm_90 and later only, so the cp.async kernel's output could not be compared
 on the RTX 2000 Ada; on an sm_90 GPU `gen_pipes.py` saves it under `OUT_DIR/cases/` and
-`cutedsl-check outputs OUT_DIR/cases` compares it. The TMA-UMMA and UMMA pipelines with data are
-the tutorial GEMMs `blackwell_fp16_gemm.0` and `ts_gemm_simple` of the table above.
+`cutedsl-check outputs OUT_DIR/cases` compares it. On an H100 its three cases (1, 4 and 9 tiles of
+random Float32) are bit-identical to CuTe DSL's, and the simulator gives the same output. The
+TMA-UMMA and UMMA pipelines with data are the tutorial GEMMs `blackwell_fp16_gemm.0` and
+`ts_gemm_simple` of the table above.
+
+```bash
+python cutedsl-check/reference/gen_pipes.py pipes/ pipe.cp_async.data
+cargo run --release -p cute-rs-cutedsl-check --features cuda -- outputs pipes/cases
+```
 
 `reference/gen_sched.py` records, for `StaticPersistentTileScheduler`, the grid
 `get_grid_shape` gives and the params' cluster layout for 1,008 host configurations (problem,
@@ -600,6 +607,15 @@ and Float16 sums came out identical this time (the order of the `red`s is not fi
 identical, 5 rounding (`cta_norm` RMSNorm Float32 N = 1024 with the same 675 elements,
 `call_bypass_dlpack` with 50 and 639, `red` Float32 random with 1 of 1 each).
 
+Rerun on 2026-11-30 with the present code (after the changes to the atoms' forms, the layouts
+with runtime sizes and the tcgen05 layouts) on an H100 SXM (sm_90, 132 SMs), on the same
+recorded inputs and NVIDIA outputs: 183 runs, 161 bit-identical, 22 rounding, no fault. Every
+run gives the verdict and the count of differing elements it gave before except two, both sums
+whose order neither side fixes: `block_reduce` BFloat16 random (sm_90 cases) and Float16
+random (the Ada's cases), identical before, now 6 of 16 sums apart, each within the bound for
+any order of summation (the `red` sums of `block_reduce` BFloat16 of the example's data and of
+`red` Float32 random differ as before, by other amounts).
+
 | Example | Cases | Result |
 | --- | --- | --- |
 | hopper_gemm (`dense_gemm.py`) | Float16 A/B with Float32 or Float16 accumulator and Float16 or Float32 C; BFloat16; E4M3 x E4M3 to Float16, E4M3 x E5M2 to Float32, E5M2 x E5M2 to E5M2; Int8 x Int8 to Int32, Uint8 x Int8 to Float16; majors kkn, mnm, mkn, knm, kkm; tiles 128x128, 128x256 (two MMA warpgroups), 64x64, 64x128, 128x64; clusters 1x1, 2x1, 1x2, 2x2; 26 problems from 64x128x160 to 1024x1024x1024, ragged ones (1000x776x520, 520x392x264) and batches (L = 3, 4) | identical (26 of 26) |
@@ -622,6 +638,36 @@ CuTe DSL's. It now takes `cute::math::log(sum, false)`. What is left is cute-rs'
 rows (3 of 256 to 480 of 16,384) by one or two ulp, the port's largest error at most 1.18 times
 CuTe DSL's and equal in half the cases.
 
+The three Hopper ports that had only run in the simulator were recorded on an H100 SXM
+(sm_90, 132 SMs) on 2026-11-30: 35 cases, all with the device's `max_active_clusters` or 3
+clusters, so that clusters walk several tiles. 30 are bit-identical and 5 differ in the last
+bits for a documented reason; no fault.
+
+| Example | Cases | Result |
+| --- | --- | --- |
+| hopper_fp8_2xacc_gemm (`dense_gemm_fp8_2xacc.py`) | E4M3 A and B, D Float16, Float32 or E4M3; tiles 128x128, 128x256 (two MMA warpgroups), 64x64, 128x64; clusters 1x2, 2x1, 2x2, 1x1; promotion intervals 4, 8, 12 (a residue) and 16; scales 1, 0.5 x 2, 0.25 x 0.5, 1.5 x 0.75; swizzle 1 and 2, both raster orders; 10 problems from 128x128x128 to 1024x1024x1024 and K up to 2048, ragged ones (1000x776x528) and a batch (L = 2) | identical (10 of 10) |
+| hopper_fp8_gelu_gemm (`dense_gemm_fp8_gelu_persistent.py`) | `erf_gelu` and `poly11_gelu`; E4M3, E4M3 x E5M2, E5M2 and Float16 A and B; C Float16, BFloat16, Float32; majors kkn and (Float16) mnm; tiles 128x128, 128x256, 64x128, 128x64 in 1x1, 2x1, 1x2 and 2x2 clusters; a scale of 1 and scales whose product is not (`apply_scale`); 9 problems from 256x256x256 to 2048x1024x768x2 | identical with `poly11_gelu` (4 of 4); with `erf_gelu` 0.5 to 2% of C differ in the last bits (5 of 5, below) |
+| hopper_grouped_gemm (`grouped_gemm.py`) | Float16 to Float16 or Float32, E4M3 to Float16, Int8 to Int32; majors kkn and mnm; tiles 128x128, 128x256, 64x64, 64x128 in 1x1, 2x1, 1x2, 2x2 clusters; both tensor-map update modes (`SMEM`, `GMEM`); sets of groups: 3 ragged ones (48x128x192 to 256x192x64), 4 large ones (to 1024x1024x512, and 8x8x16), one with K = 0, 40 groups (more than the scheduler's search window) | identical (16 of 16) |
+
+The erf GELU: CuTe DSL compiles `cute.erf` to CUDA's `erff` (one polynomial and
+`ex2.approx`, inlined: its PTX has no call), and cute-rs's `math::erf` is msun's algorithm.
+They round some arguments the other way. A Float16 C of magnitude 10^-3 or more differs by
+one unit in the last place (14 to 402 elements a case); the rest of the differences (431 to
+19,046) are where 1 + erf(x) cancels (x below about -3) and the result is below 10^-3, at most
+4.8e-7 apart. In the case with Float16 inputs and a Float32 C, where the GEMM is nearly exact
+and the error of each element against the float64 GELU means something, 1,428 of 65,536
+elements differ, cute-rs's is the closer in 987 of them, and the largest errors among them
+are 9.0e-6 (cute-rs) and 9.3e-6 (CuTe DSL). The whole outputs' largest errors are the same on
+both sides in every case, set by the GEMM: the FP8 tensor cores sum products with fewer bits
+than Float32 (the reason for the 2xAcc example), so neither build's output meets
+`dense_gemm_fp8_gelu_persistent.py`'s own tolerance for fractional FP8 inputs with K in the
+hundreds (`tests/gpu_hopper.rs` checks the FP8 cases on small integers).
+
+The grouped GEMM's groups each pass the example's alignment check (every contiguous extent a
+multiple of 16 bytes). A group that does not (M = 130 with M-major A or C) gives wrong tiles
+on the device; the simulator refuses it (a tensor map whose stride is not a multiple of 16
+bytes), as the example's host refuses it.
+
 The simulator ran the smallest case of each group of the sm_90 cases: it equals the GPU on the
 integer GEMMs and the copies, pipelines and PDL kernels, and differs on every floating-point
 WGMMA GEMM (4 to 127 of the Float16, BFloat16 and E5M2 outputs, 22% of the E4M3 GEMM's Float16
@@ -630,12 +676,18 @@ simulator does), on FMHA (the simulator rounds `exp2`, `lg2` and `rcp` correctly
 clustered RMSNorms (`rsqrt.approx`, as on the Ada) and in one element of a BFloat16 sum (the
 order of the `red`s).
 
+In the rerun the simulator, with its default tensor-core model (the Ada's), equals the H100 on
+36 of the 46 runs of the Ada's cases, 16 of the 44 groups of sm_90 cases and 1 of the 18 groups
+of the three newer ports (the Int8 grouped GEMM). With `CUTE_RS_SIM_MMA=hopper`, whose fitted
+rules cover `wgmma` and the H100's FP8 `mma.sync`, it equals the H100 on 42 of 46, 33 of 44 and
+16 of 18. What still differs under that model: FMA contraction and `rsqrt.approx` (`cta_norm`,
+`rmsnorm_cluster`, the clustered RMSNorms), the approximate `exp2`, `lg2` and `rcp` of FMHA
+(the simulator rounds them correctly), and two FP8 GELU GEMMs with E5M2 operands and the
+polynomial GELU (21,407 and 29,992 of 65,536 outputs; not investigated).
+
 Not compared: `redux_sync` kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and
 `cooperative_launch` (the DSL kernels print and write no tensor), `async_pipeline` (a notebook),
-the Hopper `grouped_gemm.py`, `dense_gemm_fp8_2xacc.py` and `dense_gemm_fp8_gelu_persistent.py`
-(ported, but they need an sm_90 GPU, which has not run the comparison; cute-rs's `grouped_gemm` is
-its own SM80 kernel), `all_reduce_two_shot_multimem` (several
-GPUs) and the Blackwell examples (no sm_100 GPU).
+`all_reduce_two_shot_multimem` (several GPUs) and the Blackwell examples (no sm_100 GPU).
 
 ## What it does not cover
 
@@ -643,8 +695,7 @@ Basis strides are drawn only for the first layout of a call, with integer scales
 values only for 21 operations, and the comparison of traced answers is of their text. The
 tensor maps are compared only as far as their bytes were decoded (rank, extents, strides, box,
 swizzle), of static tensors, and only for tiled TMA atoms (no im2col, gather or reduction
-stores); the output of the pipeline that moves data with `cp.async` needs an sm_90 GPU, and the
-CLC scheduler is compared on the host, by the tiles it starts each CTA on and by its PTX, not
-in a run. Beyond these, the atoms, the special instructions of the example kernels and the
+stores); the CLC scheduler is compared on the host, by the tiles it starts each CTA on and by
+its PTX, not in a run. Beyond these, the atoms, the special instructions of the example kernels and the
 outputs of those that run on sm_89 and sm_90, nothing is compared: not what the Blackwell
 kernels compute, and not the rest of the code generated.

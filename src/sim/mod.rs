@@ -509,7 +509,7 @@ pub struct SimOptions {
     pub mma_model: MmaModel,
 }
 
-/// How `mma.sync` sums its products ([`SimOptions::mma_model`]). The tensor cores do not
+/// How `mma.sync` and `wgmma` sum their products ([`SimOptions::mma_model`]). The tensor cores do not
 /// round each product or partial sum. In one step they add the accumulator and a block of
 /// products (exact): each term is aligned to the largest exponent among them (a product's is
 /// the sum of its factors' exponents) and cut toward zero a fixed number of bits below it, the
@@ -519,9 +519,10 @@ pub struct SimOptions {
 /// multiply-adds in the order of K on both GPUs: a NaN operand gives itself, quieted (B's
 /// before the accumulator's before A's), and an invalid operation `0xfff8000000000000`.
 ///
-/// The models were fitted to every `mma.sync` result of the random kernels run on each GPU
-/// (`tests/random_kernels`), and the kernel's target does not choose them: an sm_89 kernel
-/// running on an H100 gives the H100's results.
+/// The models were fitted to every `mma.sync` and `wgmma` result of the random kernels run on
+/// each GPU (`tests/random_kernels`), and the kernel's target does not choose them: an sm_89
+/// kernel running on an H100 gives the H100's results. `tcgen05.mma` is summed in the order of
+/// K in Float32 under every model, and so is `wgmma` under the models of GPUs without it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MmaModel {
@@ -533,9 +534,14 @@ pub enum MmaModel {
     #[default]
     Ada,
     /// An H100 (sm_90): one block for the whole instruction (16 products for Float16 and
-    /// BFloat16, 8 for TF32), cut 25 bits below the largest. Its FP8 results follow no rule
-    /// found: they are given the Float16 rule, which leaves about one in a thousand a few
-    /// units in the last place away (or an infinity or NaN for a finite value).
+    /// BFloat16, 8 for TF32), cut 25 bits below the largest; a nonzero Float16 sum that
+    /// rounds to zero is +0. The H100 has no FP8 `mma.sync`: `ptxas` converts A and B to
+    /// Float16 and sums the products of the elements `k` with `k % 4 < 2`, then those with
+    /// `k % 4 >= 2`, by two Float16 MMAs from zero, and adds C to that sum last with a
+    /// rounding to nearest even. `wgmma` is one block for the whole instruction: 16 products
+    /// of Float16 or BFloat16 cut 25 bits below the largest, or 32 of FP8 cut 13 bits below
+    /// it, whose Float32 sums keep 13 bits of fraction (C's low bits are lost even when every
+    /// product is zero); a Float16 sum that rounds to zero is +0, and integer kinds are exact.
     Hopper,
     /// No GPU's: each product, exact, is added to the Float32 sum in the order of K with
     /// one rounding to nearest even (the Float16 result is rounded from it at the end), and

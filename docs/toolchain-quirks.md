@@ -17,10 +17,35 @@ table of inputs and values; the runner is `tests/gpu_toolchain_quirks.rs`:
 cargo test --release --features cuda --test gpu_toolchain_quirks -- --ignored --nocapture
 ```
 
-It prints each pattern's defined and device values and whether this device and toolchain
-show it, and does not fail when a pattern is absent. **The committed runner has not been run
-on a GPU.** The kernels it loads have: each file is the PTX that ran (with one exception,
-pattern 9, said there), and the device values below are the recorded ones.
+It loads each file three ways, with the driver's JIT (as the recorded runs did) and as a
+cubin from `ptxas` at `-O3` and at `-O0`, prints each pattern's defined and device values and
+whether this device and toolchain show it, and does not fail when a pattern is absent. Each
+file is the PTX that ran (with one exception, pattern 9, said there).
+
+## On an H100 80GB HBM3, 2026-11-30
+
+The runner on an H100 80GB HBM3 (sm_90, driver 595.112.07, CUDA 13.2; `ptxas` 12.8.93), its
+log in `gpu-results/h100-20261130/sim/quirks/runner2.log`:
+
+| # | Pattern | Driver JIT | `ptxas -O3` | `ptxas -O0` |
+| --- | --- | --- | --- | --- |
+| 1 | `abs.s16` of -32768, then `cvt.s32.s16` | shown | shown | not shown |
+| 2 | `add.s32` that wraps, then `sub.sat.s32` | shown | shown | not shown |
+| 3 | `lop3.b32` with a repeated operand, then `or` | shown | shown | not shown |
+| 4 | `sin.approx` of inf or NaN, compared | shown | shown | not shown |
+| 5 | `fma.rn.bf16x2` of constant signed zeros | not run (no PTX) | | |
+| 6 | LLVM: integer to Float16 to Float32 | in the PTX | in the PTX | in the PTX |
+| 7 | sm_90: `cvt.rzi.s16` result in a signed use | shown | shown | not shown |
+| 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | shown | shown | not shown |
+| 9 | sm_90: `bfe.u32` of a constant | shown | shown | not shown |
+
+Every pattern the runner can run shows on this device, with the driver's JIT exactly as with
+`ptxas` 12.8 at `-O3` (the same values, element for element, where both were compared), and
+none at `-O0`. So each is made by the optimising compiler that the driver's JIT and `ptxas`
+share, not by the hardware executing the instructions as the PTX gives them: the same
+hardware runs the `-O0` code right. (That the JIT and `ptxas` share it is an inference from
+their identical results, not something either documents.) Patterns 1 to 4 were seen on the
+Ada with the JIT; on the H100 they are now stand-alone too.
 
 ## Where and with what
 
@@ -70,8 +95,8 @@ gives 0 or -1, and `max.s16` of 0x0f35 and anything is at least 0x0f35. So the d
 results are unambiguous and these are faults. No SASS was saved.
 
 Seen: Ada, stand-alone, 2026-11-29; in 111 generated kernels of seed 4 on the Ada, and in
-generated kernels of every H100 run (about 115 per 3,000). **Stand-alone on the Ada;
-generated only on the H100.**
+generated kernels of every H100 run (about 115 per 3,000). **Stand-alone on the Ada and (2026-11-30)
+on the H100.**
 
 ## 2. `add.s32` that wraps, then `sub.sat.s32` of the same operand
 
@@ -98,7 +123,7 @@ was saved, so the folding is an inference.
 
 Seen: Ada, stand-alone, 2026-11-29; in generated kernel rk_3_1509 (seed 3) on the Ada with
 the same operands; on the H100 in rk_11_1920 (`sub.sat` of 0x7fffffe1 and -32: device
-0x80000001, defined 0x7fffffff). **Stand-alone on the Ada; generated only on the H100.**
+0x80000001, defined 0x7fffffff). **Stand-alone on the Ada and (2026-11-30) on the H100.**
 
 ## 3. `lop3.b32` with an operand given twice, then `or.b32`
 
@@ -117,7 +142,7 @@ bit by bit by its table, so the result is unambiguous and this is a fault. No SA
 
 Seen: Ada, stand-alone, 2026-11-29; generated kernels on both GPUs (rk_4_354 on both,
 rk_11_2211 and rk_11_988 on the H100, where the wrong value became a loop's trip count).
-**Stand-alone on the Ada; generated only on the H100.**
+**Stand-alone on the Ada and (2026-11-30) on the H100.**
 
 ## 4. `sin.approx` or `cos.approx` of an infinity or a NaN, compared
 
@@ -140,7 +165,7 @@ compiler got there is not shown. An H100 kernel (rk_11_1931) showed a Float16 co
 with a NaN that came from `cos.approx` giving true as well.
 
 Seen: Ada, stand-alone, 2026-11-29; generated kernel rk_4_613 on both GPUs.
-**Stand-alone on the Ada; generated only on the H100.**
+**Stand-alone on the Ada and (2026-11-30) on the H100.**
 
 ## 5. `fma.rn.bf16x2` of constant signed zeros
 
@@ -220,8 +245,32 @@ rk_4_1704: 0). Small kernels with the same conversions followed by `cvt.s32.s16`
 
 Seen: H100, 2026-11-29, in the cross-check (sm_90a) and in a separate run of the kernel
 compiled for sm_90 (`rk_4_2911.ptx` is that build; its PTX was written with the same
-options, not captured from the run). **Generated only; H100 only** (an sm_90 target needs an
-sm_90 device).
+options, not captured from the run).
+
+On the H100 80GB HBM3 (2026-11-30) the same file gives all 14 wrong values with the driver's
+JIT and with the `ptxas` 12.8 cubin at `-O3`, and none with the cubin at `-O0`. A reducer
+deleting PTX lines while the wrong values stayed (it kept the conversion, the compare, the
+store and every instruction they depend on) brought the kernel from 300 lines to 69, and the
+SASS of that kernel shows the fault on paper:
+
+```
+/*0480*/  PRMT R16, R27, 0x7610, R16 ;           // low half from an earlier F2I, upper half kept
+/*0550*/  PRMT R3, R20, 0x9910, RZ ;             // %rs1 sign-extended to 32 bits
+/*0560*/  F2I.S16.BF16.TRUNC.NTZ R2, R2 ;        // cvt.rzi.s16.bf16
+/*0590*/  PRMT R16, R2, 0x7610, R16 ;            // low half from it, upper half still kept
+/*05b0*/  ISETP.GE.AND P0, PT, R3, R16, PT ;     // setp.ge.s16 done as a 32-bit compare
+```
+
+The compare reads all 32 bits of R16, whose upper half is not the sign extension of the
+converted value, so the SASS itself computes the wrong result whatever the hardware does: a
+fault of the optimising compiler that `ptxas` and (by their identical values) the driver's
+JIT share. The reduced kernel still holds unrelated code and reads registers it never sets,
+so it is kept with the run's results (`gpu-results/h100-20261130/sim/s16/s16.tgz`), not
+added here as a reproducer. Small kernels written by hand with the same conversion and
+compare stayed right, as on 2026-11-29: the register allocation that packs the converted
+value into the low half of a register in use is what makes it, and that has not been
+produced in a short kernel. **Generated only (reduced, not stand-alone); H100 only;
+compiler fault shown in the SASS.**
 
 ## 8. `abs.f32` of a NaN, then `cvt.f64.f32`
 
@@ -245,12 +294,31 @@ as if the `abs` were not there. Stored on its own, the same `abs.f32` gave 0x7ff
 every one of these inputs on the H100. The ISA's notes for `abs` say "For `abs.f32`, `NaN`
 input yields unspecified `NaN`", so a negative NaN is an allowed result, and this is **not a
 fault**: it is a difference from the value the instructions give one at a time, which is why
-the simulator's canonical NaN and the device's differ. `docs/testing.md` says `ptxas` "folds"
-the `abs` into the conversion; no SASS was saved, so that is an inference from the values.
-Seen with the sm_90 target in the reproducer, and in rk_11_2043 in both H100 cross-check
-runs of seed 11 (sm_90a). Not tried on the Ada.
+the simulator's canonical NaN and the device's differ. Seen with the sm_90 target in the
+reproducer, and in rk_11_2043 in both H100 cross-check runs of seed 11 (sm_90a). Not tried on
+the Ada.
 
-Seen: H100, stand-alone, 2026-11-29. **Stand-alone; H100 only.**
+How it comes about is now shown (H100 80GB HBM3, 2026-11-30). `ptxas` 12.8 at `-O3` folds the
+`abs` into the conversion as an operand modifier:
+
+```
+/*00b0*/  F2F.F64.F32 R4, |R2| ;
+```
+
+and at `-O0` keeps it apart:
+
+```
+/*0250*/  FADD R2, -RZ, |R2| ;
+/*0270*/  F2F.F64.F32 R2, R2 ;
+```
+
+The `-O3` cubin and the driver's JIT give the values in the table; the `-O0` cubin gives
+0x7fffffffe0000000 for every NaN row, the simulator's value (`FADD` returns the canonical
+NaN). So the conversion's `|x|` modifier passes a NaN through with its sign and payload (the
+conversion quiets it), where `FADD` gives the canonical NaN: both are NaNs the ISA allows.
+
+Seen: H100, stand-alone, 2026-11-29 and 2026-11-30. **Stand-alone; H100 only; mechanism
+shown in the SASS.**
 
 ## 9. sm_90: `bfe.u32` of a constant
 
@@ -294,19 +362,44 @@ JIT. A one-instruction kernel with the same operands was right on the H100 as we
 
 This file is the kernel compiled for sm_90; the cross-check run that showed the values
 compiled the same kernel for sm_90a, whose PTX was not saved (it differs at least in the
-`.target` line). Seen: H100, 2026-11-29. **Generated only; H100 only; not reduced** (that
-needs an sm_90 GPU).
+`.target` line). Seen: H100, 2026-11-29.
+
+On the H100 80GB HBM3 (2026-11-30), with the start taken from the input (the H100's computed
+starts, as on the Ada): the driver's JIT, `ptxas` 12.8 at `-O3`, `-O2` and `-O1`, for sm_90
+and for sm_90a, all give the same 30 wrong values; `-O0` gives none. The four small kernels
+of the Ada sweep (the constant with and without the `lop3`, the length the bit reverse of the
+start), built for sm_90, gave the defined value for all 65,536 start and length pairs, from
+the JIT and from `ptxas`. Storing the `bfe`'s operands and result to a buffer of their own
+made the fault go away. A reducer that kept the `bfe`, its store and everything they depend
+on brought the kernel from 325 lines to 54 body lines (still with unrelated code and
+registers read before they are set); its SASS has the same shape as before: the constant in
+`UR8` (`UMOV UR8, 0x1`, `MOV R13, UR8`), the `lop3` rewriting `UR8` in the next instruction
+(`ULOP3.LUT UR8, UR8, 0x1, UR8, 0x9b`), `SHF.R.U32.HI R6, RZ, R6, R13`, `R2UR UR6, R6`,
+`IMAD.U32 R4, RZ, RZ, UR6`, `SGXT.U32 R21, R4, R21`. Read with the usual meaning of these
+instructions it gives the defined value, so the SASS does not show the fault on paper the way
+pattern 7's does.
+
+So it is made by optimised code from the compiler that `ptxas` and the JIT share (the same
+hardware runs the `-O0` code right), but whether that code is wrong (a missing wait or a
+hazard the control bits do not cover, which would be the compiler's) or right and run wrong
+by the hardware is still **not established**: settling it needs the SASS semantics or
+control-bit rules NVIDIA does not publish, or the same cubin on another sm_90 GPU. The files
+are in `gpu-results/h100-20261130/sim/bfe/bfe.tgz`. **Generated only (reduced, not
+stand-alone); H100 only; compiler-made, cause not known.**
 
 ## Summary
 
 | # | Pattern | Evidence | Fault by the ISA's text? |
 | --- | --- | --- | --- |
-| 1 | `abs`/`neg.s16` of -32768, then signed use | stand-alone (Ada); generated (H100) | yes |
-| 2 | `add.s32` that wraps, then `sub.sat.s32` | stand-alone (Ada); generated (H100) | not stated: the ISA does not say outright that `add` wraps |
-| 3 | `lop3.b32` with a repeated operand, then `or` | stand-alone (Ada); generated (H100) | yes |
-| 4 | `sin`/`cos.approx` of inf or NaN, compared | stand-alone (Ada); generated (both) | yes |
+| 1 | `abs`/`neg.s16` of -32768, then signed use | stand-alone (Ada, H100) | yes |
+| 2 | `add.s32` that wraps, then `sub.sat.s32` | stand-alone (Ada, H100) | not stated: the ISA does not say outright that `add` wraps |
+| 3 | `lop3.b32` with a repeated operand, then `or` | stand-alone (Ada, H100) | yes |
+| 4 | `sin`/`cos.approx` of inf or NaN, compared | stand-alone (Ada, H100) | yes |
 | 5 | `fma.rn.bf16x2` of constant signed zeros | generated only (both); no PTX saved | yes (IEEE 754 rounding of signed zeros) |
 | 6 | LLVM: integer to Float16 to Float32 folded | in the PTX (stand-alone) | not judged: LLVM's semantics, not the ISA's |
-| 7 | sm_90: `cvt.rzi.s16` result in a signed use | generated only; H100 only | yes |
-| 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | stand-alone; H100 only | no: the ISA leaves the NaN unspecified |
-| 9 | sm_90: `bfe.u32` of a constant | generated only; H100 only; not reduced | yes, but compiler or hardware is not known |
+| 7 | sm_90: `cvt.rzi.s16` result in a signed use | generated only (reduced); H100 only; the SASS compares 32 bits | yes, of the compiler |
+| 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | stand-alone; H100 only; the `abs` folded into `F2F` as `\|x\|` | no: the ISA leaves the NaN unspecified |
+| 9 | sm_90: `bfe.u32` of a constant | generated only (reduced); H100 only; only optimised code | yes, but compiler or hardware is not known |
+
+On the H100 every pattern the runner runs shows with the driver's JIT and with `ptxas -O3`,
+and none with `ptxas -O0` ([above](#on-an-h100-80gb-hbm3-2026-11-30)).

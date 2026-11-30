@@ -227,7 +227,9 @@ each need their own tensor map.
   its load and store descriptors with `TensorMapManager` in both modes for four groups of
   different shapes (partial tiles) and TMA-loads and stores every tile; all under the
   built-in and seeded schedules; the misuse reports; PTX for sm_90a from LLVM 21 and 23,
-  assembled by `ptxas`. Nothing here has run on an SM90 GPU.
+  assembled by `ptxas`. These tests have not run on an SM90 GPU; the grouped GEMM port
+  (`examples/hopper_grouped_gemm.rs`), which rewrites its descriptors in both modes, has
+  run on an H100.
 
 ### Im2col and the SM100 TMA modes
 
@@ -356,10 +358,12 @@ with `mlir-opt` and their PTX assembled with `ptxas` for sm_90a and sm_90.
 | `CopyS2ROp()`, `CopyR2SOp()` with `memory_order`, `memory_scope`, `shared_space` | `CopyOp::S2R { bits, attrs: S2RAttrs { .. } }`, `CopyOp::R2S { bits, attrs: R2SAttrs { .. } }` (`bits` 0: the widest vector) |
 | `cpasync.CopyDsmemStoreOp()`, `cute.copy(atom, src, dst, mbar_ptr=)` | `CopyOp::DsmemStore { bits }` (0, 32, 64, 128), `copy_with(&atom, &regs, &dsmem_dst, CopyArgs::new().mbar_ptr(&map_dsmem_ptr(&mbar, rank)))`: `st.async...mbarrier::complete_tx::bytes{.v2,.v4}.b32` |
 
-* **FP8 accumulation.** The simulator adds each MMA's 32 exact products to C in Float32 in
-  order of K and rounds once; Hopper accumulates FP8 with less internal precision, so
-  hardware results match only within a tolerance unless the sums are exact (on an H100, 0.007
-  at most on values up to 25).
+* **FP8 accumulation.** By default the simulator adds each MMA's 32 exact products to C in
+  Float32 in order of K and rounds once; Hopper accumulates FP8 with less internal
+  precision, so hardware results match only within a tolerance unless the sums are exact (on
+  an H100, 0.007 at most on values up to 25). With `SimOptions::mma_model` set to `Hopper`
+  (`CUTE_RS_SIM_MMA=hopper`) the simulator sums as the H100 does and gives its bits
+  ([testing.md](testing.md#the-tensor-core-model)).
 * **Simulator, DSMEM.** An access reaches the peer's shared memory, with the cluster-wide
   vector clocks: races between CTAs are reported, and the peer must be known to have
   started (a cluster barrier, relaxed or not, or a release chain before the first access),

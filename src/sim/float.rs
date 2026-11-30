@@ -889,13 +889,15 @@ fn one(f: Format) -> u64 {
 /// the sum of its factors' exponents, before normalising, and a subnormal's is its format's
 /// smallest) and cut toward zero to `align` bits below it, the cut terms are added exactly, and
 /// the sum is rounded to the accumulator's format: Float32 toward zero, keeping `frac` bits of
-/// fraction (23, or fewer), with an infinity past its range, or Float16 to nearest even. The
-/// result is the accumulator of the next step.
+/// fraction (23, or fewer), with an infinity past its range, or Float16 to nearest even (a
+/// nonzero sum that rounds to zero gives +0 when `positive_zero`, the sum's signed zero
+/// otherwise). The result is the accumulator of the next step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BlockSum {
     pub block: usize,
     pub align: i32,
     pub frac: i32,
+    pub positive_zero: bool,
 }
 
 /// A term of a tensor-core sum: `(-1)^neg * sig * 2^exp` (`sig` zero for a zero), aligned by
@@ -984,7 +986,8 @@ fn block_step(rule: BlockSum, acc_ty: DType, acc: u64, products: &[Term]) -> u64
     }
     let (neg, mut mag) = (sum < 0, sum.unsigned_abs());
     if acc_ty == DType::F16 {
-        return round_pack(neg, mag, q, RoundingMode::NearestEven, f);
+        let r = round_pack(neg, mag, q, RoundingMode::NearestEven, f);
+        return if rule.positive_zero && r & 0x7fff == 0 { 0 } else { r };
     }
     let msb = q + bit_length(mag) - 1;
     if msb > f.bias() {
@@ -998,12 +1001,37 @@ fn block_step(rule: BlockSum, acc_ty: DType, acc: u64, products: &[Term]) -> u64
     round_pack(neg, mag, q, RoundingMode::Zero, f)
 }
 
-/// `c + sum(a[i] * b[i])` by a tensor core summing by `rule`: `ab` the operand type (Float16,
-/// BFloat16, Float32 holding TF32, or an FP8 type), `acc_ty` the accumulator's (Float32 or
-/// Float16). A NaN result is the canonical NaN.
-pub(super) fn tensor_core_dot(rule: BlockSum, ab: DType, acc_ty: DType, c: u64, a: &[u64], b: &[u64]) -> u64 {
-    let products: Vec<Term> = a.iter().zip(b).map(|(&x, &y)| product(term(ab, x), term(ab, y))).collect();
+/// `c + sum(a[i] * b[i])` by a tensor core summing by `rule`: `ab` the types of A and B
+/// (Float16, BFloat16, Float32 holding TF32, or FP8 types), `acc_ty` the accumulator's (Float32
+/// or Float16). A NaN result is the canonical NaN.
+pub(super) fn tensor_core_dot(rule: BlockSum, ab: (DType, DType), acc_ty: DType, c: u64, a: &[u64], b: &[u64]) -> u64 {
+    let products: Vec<Term> = a.iter().zip(b).map(|(&x, &y)| product(term(ab.0, x), term(ab.1, y))).collect();
     products.chunks(rule.block.max(1)).fold(c, |acc, chunk| block_step(rule, acc_ty, acc, chunk))
+}
+
+/// An FP8 `mma.sync` on an H100, as `ptxas` expands it for sm_90 (the GPU has no FP8
+/// `mma.sync` of its own): A and B are converted to Float16 (exactly), the products of the
+/// elements `k` with `k % 4 < 2` and those with `k % 4 >= 2` are summed by two Float16 MMAs
+/// (`HMMA`) in turn, from a zero accumulator, by `rule`, and C is added to that sum last,
+/// rounded to nearest even (`FADD` or `HADD2`).
+pub(super) fn hopper_fp8_mma(rule: BlockSum, ab: (DType, DType), acc_ty: DType, c: u64, a: &[u64], b: &[u64]) -> u64 {
+    let half = |ty: DType, bits: u64| -> u64 {
+        match ty {
+            DType::F8E5M2 => bits << 8,
+            _ => f64_to_f16(decode(ty.float_format().expect("an FP8 type"), bits as u32).to_bits()),
+        }
+    };
+    let mut sum = 0;
+    for upper in [false, true] {
+        let products: Vec<Term> = (0..a.len().min(b.len()))
+            .filter(|k| (k % 4 >= 2) == upper)
+            .map(|k| product(term(DType::F16, half(ab.0, a[k])), term(DType::F16, half(ab.1, b[k]))))
+            .collect();
+        sum = block_step(rule, acc_ty, sum, &products);
+    }
+    let f = Format::of(acc_ty);
+    let d = add(c, sum, RoundingMode::NearestEven, f);
+    if nan_in(f, d) { f.nan() } else { d }
 }
 
 /// One step of a Float64 `mma.sync` (m8n8k4) on an SM89 or SM90 GPU: `a * b + acc` fused,
@@ -1595,26 +1623,32 @@ mod tests {
 
     #[test]
     fn tensor_core_block_sums() {
-        let ada = BlockSum { block: 4, align: 24, frac: 23 };
-        let hopper = BlockSum { block: 8, align: 25, frac: 23 };
+        let ada = BlockSum { block: 4, align: 24, frac: 23, positive_zero: false };
+        let hopper = BlockSum { block: 8, align: 25, frac: 23, positive_zero: false };
         let one = 1f32.to_bits() as u64;
         // 1 + 1.5 * 2^-24: cut toward zero, where rounding to nearest gives 1 + 2^-23.
-        let d = tensor_core_dot(ada, DType::F16, DType::F32, one, &[0x0e00], &[0x0c00]);
+        let d = tensor_core_dot(ada, (DType::F16, DType::F16), DType::F32, one, &[0x0e00], &[0x0c00]);
         assert_eq!(d, one);
         // TF32 max * 2 + max * -2: in one block the products cancel; in two (a product in
         // each) the first overflows to +inf, even though the sum is cut toward zero.
         let (max, two, minus_two) = (0x7f7f_e000u64, 2f32.to_bits() as u64, (-2f32).to_bits() as u64);
         let (a, b) = ([max, 0, 0, 0, max, 0, 0, 0], [two, 0, 0, 0, minus_two, 0, 0, 0]);
-        assert_eq!(tensor_core_dot(hopper, DType::F32, DType::F32, 0, &a, &b), 0);
-        assert_eq!(tensor_core_dot(ada, DType::F32, DType::F32, 0, &a, &b), 0x7f80_0000);
+        assert_eq!(tensor_core_dot(hopper, (DType::F32, DType::F32), DType::F32, 0, &a, &b), 0);
+        assert_eq!(tensor_core_dot(ada, (DType::F32, DType::F32), DType::F32, 0, &a, &b), 0x7f80_0000);
         // Zeros: -0 only if every term is -0.
         let neg_zero = 0x8000_0000u64;
-        assert_eq!(tensor_core_dot(ada, DType::F16, DType::F32, neg_zero, &[0x8000], &[0x3c00]), neg_zero);
-        assert_eq!(tensor_core_dot(ada, DType::F16, DType::F32, neg_zero, &[0x0000], &[0x3c00]), 0);
+        assert_eq!(
+            tensor_core_dot(ada, (DType::F16, DType::F16), DType::F32, neg_zero, &[0x8000], &[0x3c00]),
+            neg_zero
+        );
+        assert_eq!(tensor_core_dot(ada, (DType::F16, DType::F16), DType::F32, neg_zero, &[0x0000], &[0x3c00]), 0);
         // A NaN is the canonical one; E4M3 has no infinity (0x7e is 448), and 0x7f is NaN.
-        let fp8 = BlockSum { block: 16, align: 13, frac: 13 };
-        assert_eq!(tensor_core_dot(fp8, DType::F8E4M3FN, DType::F32, 0, &[0x7e], &[0x38]), 448f32.to_bits() as u64);
-        assert_eq!(tensor_core_dot(fp8, DType::F8E4M3FN, DType::F16, 0, &[0x7f], &[0x38]), 0x7fff);
+        let fp8 = BlockSum { block: 16, align: 13, frac: 13, positive_zero: false };
+        assert_eq!(
+            tensor_core_dot(fp8, (DType::F8E4M3FN, DType::F8E4M3FN), DType::F32, 0, &[0x7e], &[0x38]),
+            448f32.to_bits() as u64
+        );
+        assert_eq!(tensor_core_dot(fp8, (DType::F8E4M3FN, DType::F8E4M3FN), DType::F16, 0, &[0x7f], &[0x38]), 0x7fff);
         // Float64: B's NaN before the accumulator's before A's, quieted.
         let (na, nb, nc) = (0x7ff0_0000_0000_0001u64, 0x7ff0_0000_0000_0002u64, 0xfff0_0000_0000_0003u64);
         assert_eq!(dmma_step(nc, na, nb), nb | 1 << 51);

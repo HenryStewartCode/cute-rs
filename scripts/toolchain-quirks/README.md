@@ -10,10 +10,11 @@ describes each pattern and how sure the evidence is. The runner is
 cargo test --release --features cuda --test gpu_toolchain_quirks -- --ignored --nocapture
 ```
 
-It loads each file with the driver's JIT (as the recorded runs did), launches it on the
-inputs below and prints the defined value, the device's value and whether the pattern shows.
-It reports and does not fail. The runner itself has not been run on a GPU yet; the kernels
-it loads have.
+It loads each file three ways: with the driver's JIT (as the recorded runs did) and as a
+`ptxas` cubin at `-O3` and at `-O0` (`ptxas` from `PATH` or `/usr/local/cuda/bin`), launches
+it on the inputs below and prints the defined value, the device's value and whether the
+pattern shows. It reports and does not fail. On an H100 80GB HBM3 (2026-11-30) every pattern
+it runs showed with the JIT and with `-O3`, and none with `-O0`.
 
 Each stand-alone kernel runs one block of 32 threads; thread `i` takes row `i % rows`. All
 values are bit patterns in hexadecimal.

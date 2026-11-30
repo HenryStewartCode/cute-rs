@@ -2015,7 +2015,11 @@ impl<'a> Machine<'a> {
                         (_, None) => terms.fold(cm[r][col], |acc, kk| float::dmma_step(acc, am[r][kk], bm[kk][col])),
                         (_, Some(rule)) => {
                             let (x, y): (Vec<u64>, Vec<u64>) = terms.map(|kk| (am[r][kk], bm[kk][col])).unzip();
-                            float::tensor_core_dot(rule, ta, tc, cm[r][col], &x, &y)
+                            if model == MmaModel::Hopper && ta.is_narrow_float() {
+                                float::hopper_fp8_mma(rule, (ta, tb), tc, cm[r][col], &x, &y)
+                            } else {
+                                float::tensor_core_dot(rule, (ta, tb), tc, cm[r][col], &x, &y)
+                            }
                         }
                     };
                     self.set(*v, base + lane, bits);
@@ -2034,7 +2038,8 @@ fn mma_rule(model: MmaModel, kind: MmaKind) -> Option<float::BlockSum> {
     let hopper = model == MmaModel::Hopper;
     let (block, align, frac) = match ab {
         _ if model == MmaModel::Sequential || acc == DType::F64 => return None,
-        // The H100's FP8 results are not reproduced exactly: its Float16 rule comes closest.
+        // The H100 has no FP8 `mma.sync`: two Float16 MMAs by its Float16 rule
+        // ([`float::hopper_fp8_mma`]).
         DType::F8E4M3FN | DType::F8E5M2 if hopper => (16, 25, 23),
         DType::F8E4M3FN | DType::F8E5M2 => (16, 13, 13),
         _ if kind.is_tf32() && hopper => (8, 25, 23),
@@ -2042,5 +2047,7 @@ fn mma_rule(model: MmaModel, kind: MmaKind) -> Option<float::BlockSum> {
         _ if hopper => (16, 25, 23),
         _ => (8, 24, 23),
     };
-    Some(float::BlockSum { block, align, frac })
+    // On the H100 a nonzero Float16 sum that rounds to zero is +0 (seen in the Float16 MMAs of
+    // its FP8 `mma.sync` and in `wgmma`).
+    Some(float::BlockSum { block, align, frac, positive_zero: hopper })
 }

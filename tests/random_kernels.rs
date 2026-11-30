@@ -15,7 +15,11 @@
 //!   `CUTE_RS_CROSSCHECK_DUMP` saved for the kernels that differed, regenerate each kernel,
 //!   and print the instructions whose results differ while their operands agree;
 //! * `CUTE_RS_RANDOM_MMA_SAMPLES=<directory>`: print every `mma.sync` of those kernels with
-//!   its operands and both results, one line per warp, for fitting a tensor-core model.
+//!   its operands and both results, one line per warp, for fitting a tensor-core model;
+//!   `CUTE_RS_RANDOM_WGMMA_SAMPLES=<directory>` the same for the warpgroup MMA kernels, one
+//!   line per kernel (`CUTE_RS_CROSSCHECK_DUMP_ALL=1` saves the kernels that agree as well);
+//! * `CUTE_RS_RANDOM_ARCH`: `sm_89` (the default), `sm_90` or `sm_90a`, whose kernels are
+//!   more than half warpgroup MMAs and FP8 `mma.sync`s on sparse operands.
 //!
 //! The simulator's tensor cores are an RTX 2000 Ada's unless `CUTE_RS_SIM_MMA` names another
 //! model (`hopper` for an H100's results, `sequential`), which the triage of a run on that GPU
@@ -141,6 +145,56 @@ fn mma_samples_of_saved_run() {
     print!("{}", triage::mma_samples(std::path::Path::new(&dir)));
 }
 
+/// With `CUTE_RS_RANDOM_WGMMA_SAMPLES=<dump directory>`, print every warpgroup MMA kernel of
+/// the saved runs with its operands and both results (see [`triage::wgmma_samples`]).
+#[test]
+fn wgmma_samples_of_saved_run() {
+    let Ok(dir) = std::env::var("CUTE_RS_RANDOM_WGMMA_SAMPLES") else { return };
+    if dir.is_empty() {
+        return;
+    }
+    print!("{}", triage::wgmma_samples(std::path::Path::new(&dir)));
+}
+
+/// The warpgroup MMA kernels compute `D = C + A B^T` of their row-major buffers: on small
+/// integers, where every sum is exact, the simulator's D is the exact one.
+#[test]
+fn wgmma_kernels_compute_their_tiles() {
+    let mut checked = 0;
+    for index in 0..400 {
+        let mut case = rk::families::generate_for(1, index, cute::prelude::Arch::Sm90a);
+        let Some(tile) = case.tile else { continue };
+        case.kernel.simulate(case.cfg, &mut case.args).unwrap_or_else(|e| panic!("{}: {e}", case.kernel.name()));
+        if tile.values != "small integers" {
+            continue;
+        }
+        let value = |arg: usize, ty: cute::prelude::DType, i: usize| -> f64 {
+            let cute::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
+            let w = ty.bytes();
+            let mut b = [0u8; 8];
+            b[..w].copy_from_slice(&data[i * w..(i + 1) * w]);
+            cute::host::decode_f64(ty, u64::from_le_bytes(b))
+        };
+        use rk::wgmma::{ARG_A, ARG_B, ARG_C, ARG_D};
+        for r in 0..64 {
+            for col in 0..tile.n {
+                let c = if tile.accumulate { value(ARG_C, tile.acc, r * tile.n + col) } else { 0.0 };
+                let dot: f64 = (0..tile.k)
+                    .map(|k| value(ARG_A, tile.a, r * tile.k + k) * value(ARG_B, tile.b, col * tile.k + k))
+                    .sum();
+                assert_eq!(
+                    value(ARG_D, tile.acc, r * tile.n + col),
+                    c + dot,
+                    "{} D({r}, {col}) {tile:?}",
+                    case.kernel.name()
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked >= 20, "only {checked} kernels of small integers");
+}
+
 /// The same seed and index give the same kernel, inputs and listing.
 #[test]
 fn generation_is_deterministic() {
@@ -159,5 +213,6 @@ fn generation_is_deterministic() {
 fn recorded_gpu_values() {
     rk::recorded::check_mma();
     rk::recorded::check_mma_models();
+    rk::recorded::check_wgmma_model();
     rk::recorded::check_if_128();
 }

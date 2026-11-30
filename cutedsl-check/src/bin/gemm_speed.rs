@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Device time of the `tensorop_gemm`, `ampere_sgemm`, `hopper_gemm`, `hopper_persistent_gemm`
-//! and `hopper_fmha` ports on large problems, for the comparison with NVIDIA's kernels,
+//! Device time of the `tensorop_gemm`, `ampere_sgemm`, `hopper_gemm`, `hopper_persistent_gemm`,
+//! `hopper_fp8_2xacc_gemm`, `hopper_fp8_gelu_persistent_gemm`, `hopper_grouped_gemm` and
+//! `hopper_fmha` ports on large problems, for the comparison with NVIDIA's kernels,
 //! `torch.matmul` and PyTorch's attention that `reference/time_gemms.py` times.
 //!
 //! ```text
@@ -16,19 +17,28 @@
 //! and B, N-major C, a Float32 accumulator; options `tMxN` the CTA tile, default 128x256, `cMxN`
 //! the cluster, default 2x1, `clusterrel` to release peer CTAs' stages at cluster scope, and for
 //! the persistent kernel `swS` the scheduler's swizzle and `rn` rastering along N; its grid has
-//! the device's `max_active_clusters`), or `fmha.TYPE.BxHxSxD` (Float16 or BFloat16, H heads of
+//! the device's `max_active_clusters`), `fp8x2.D.MxNxK` (the FP8 GEMM with two accumulators: E4M3
+//! A and B, D `f16`, `f32` or `e4m3`, scales 1; options `tMxN`, `cMxN`, `swS` and `rn` as above,
+//! default 128x128 and 1x2 as the example's, and `iN` the promotion interval, default 4),
+//! `fp8gelu.AB.MxNxK` (the FP8 GEMM with the erf GELU epilogue: A and B both `e4m3`, `e5m2` or
+//! `f16`, Float16 C, no scale; options as above, default 128x128 and 1x1, `poly` for the
+//! polynomial GELU, `scaled` for a scale of 0.5), `grouped.TYPE.GxMxNxK` (the grouped GEMM on G
+//! groups of M x N x K: TYPE `f16` or `e4m3` A and B, Float16 C; options `tMxN`, `cMxN`, default
+//! 128x128 and 1x1, `gmem` for the global-memory tensor-map update), all K-major with an
+//! N-major output and the device's `max_active_clusters`, or `fmha.TYPE.BxHxSxD` (Float16 or BFloat16, H heads of
 //! queries and of keys; options `causal`, `nN` the K/V tile, default 128, `static` for one CTA
 //! per tile, `nowaitlimit` for waits without a suspend-time hint). Each kernel is compiled once,
 //! its inputs (uniform in [-1, 1) rounded to the input type; the FMHA's are its example's)
 //! uploaded once, and then launched `--warmup` times and `--reps` times more, every launch
 //! between its own pair of CUDA events on one stream, all queued before the host waits, so the
 //! times are the kernels' alone. The median and the minimum are printed, with TFLOP/s at the
-//! median, the registers per thread and a check: 256 elements of C against a float64 reference,
-//! or for the FMHA 64 rows of O against an f64 attention. `--dump DIR` keeps the PTX (and with
+//! median, the registers per thread and a check: 256 elements of C against a float64 reference
+//! (of the GELU for `fp8gelu`, over the groups for `grouped`), or for the FMHA 64 rows of O
+//! against an f64 attention. `--dump DIR` keeps the PTX (and with
 //! `--ptxas` the cubin and SASS) in DIR; `--ptxas` loads the cubin of the CUDA toolkit's
 //! `ptxas` instead of leaving the PTX to the driver's JIT. Needs the `cuda` feature.
 
-#![allow(dead_code, unexpected_cfgs, clippy::duplicate_mod, clippy::too_many_arguments)]
+#![allow(dead_code, unexpected_cfgs, clippy::duplicate_mod, clippy::too_many_arguments, clippy::type_complexity)]
 
 #[cfg(feature = "cuda")]
 #[path = "../../../examples/ampere_sgemm.rs"]
@@ -37,8 +47,17 @@ mod ampere_sgemm;
 #[path = "../../../examples/hopper_fmha.rs"]
 mod hopper_fmha;
 #[cfg(feature = "cuda")]
+#[path = "../../../examples/hopper_fp8_2xacc_gemm.rs"]
+mod hopper_fp8_2xacc_gemm;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/hopper_fp8_gelu_persistent_gemm.rs"]
+mod hopper_fp8_gelu_persistent_gemm;
+#[cfg(feature = "cuda")]
 #[path = "../../../examples/hopper_gemm.rs"]
 mod hopper_gemm;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/hopper_grouped_gemm.rs"]
+mod hopper_grouped_gemm;
 #[cfg(feature = "cuda")]
 #[path = "../../../examples/hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
@@ -64,7 +83,10 @@ fn main() {
 
 #[cfg(feature = "cuda")]
 mod speed {
-    use super::{ampere_sgemm, hopper_fmha, hopper_gemm, hopper_persistent_gemm, tensorop_gemm};
+    use super::{
+        ampere_sgemm, hopper_fmha, hopper_fp8_2xacc_gemm, hopper_fp8_gelu_persistent_gemm, hopper_gemm,
+        hopper_grouped_gemm, hopper_persistent_gemm, tensorop_gemm,
+    };
     use cute::cuda::{CudaContext, DeviceArg, EventFlags};
     use cute::prelude::*;
 
@@ -173,6 +195,9 @@ mod speed {
         let d = dims(shape)?;
         if family == "fmha" {
             return fmha(case, variant, &d);
+        }
+        if family == "grouped" {
+            return grouped(case, variant, &d);
         }
         let [m, n, k] = d[..] else { return Err(format!("{case}: not MxNxK")) };
         let gemm_flops = 2.0 * (m * n * k) as f64;
@@ -310,8 +335,199 @@ mod speed {
                     flops: gemm_flops,
                 })
             }
+            "fp8x2" | "fp8gelu" => fp8(case, family, variant, (m, n, k)),
             f => Err(format!("{case}: no family {f}")),
         }
+    }
+
+    /// The options shared by the persistent Hopper kernels: `tMxN`, `cMxN`, `swS`, `rn`, and the
+    /// rest returned.
+    struct Persistent<'a> {
+        tile: (usize, usize),
+        cluster: (usize, usize),
+        swizzle: usize,
+        along_m: bool,
+        rest: Vec<&'a str>,
+    }
+
+    fn persistent<'a>(
+        case: &str,
+        opts: Vec<&'a str>,
+        tile: (usize, usize),
+        cluster: (usize, usize),
+    ) -> Result<Persistent<'a>, String> {
+        let mut p = Persistent { tile, cluster, swizzle: 1, along_m: true, rest: vec![] };
+        for opt in opts {
+            match opt {
+                "rn" => p.along_m = false,
+                o if o.starts_with("sw") => p.swizzle = o[2..].parse().map_err(|e| format!("{case}: {e}"))?,
+                o if o.starts_with('t') && o.contains('x') => p.tile = pair(o)?,
+                o if o.starts_with('c') && o.contains('x') => p.cluster = pair(o)?,
+                o => p.rest.push(o),
+            }
+        }
+        Ok(p)
+    }
+
+    /// `fp8x2.D+opts.MxNxK` and `fp8gelu.AB+opts.MxNxK` (K-major A and B, N-major output).
+    fn fp8(case: &str, family: &str, variant: &str, (m, n, k): (usize, usize, usize)) -> Result<Problem, String> {
+        let (ty, opts) = options(variant);
+        let dtype = |t: &str| match t {
+            "f16" => Ok(DType::F16),
+            "f32" => Ok(DType::F32),
+            "e4m3" => Ok(DType::F8E4M3FN),
+            "e5m2" => Ok(DType::F8E5M2),
+            t => Err(format!("{case}: no type {t}")),
+        };
+        let gemm_flops = 2.0 * (m * n * k) as f64;
+        let mn_args = |ab: DType, c: DType| {
+            let a_arg = hopper_gemm::buffer(ab, &uniform(m * k, 1));
+            let b_arg = hopper_gemm::buffer(ab, &uniform(n * k, 2));
+            let (a, b) = (a_arg.to_f32(), b_arg.to_f32());
+            let args = vec![
+                KernelArg::ScalarI32(m as i32),
+                KernelArg::ScalarI32(n as i32),
+                KernelArg::ScalarI32(k as i32),
+                KernelArg::ScalarI32(1),
+                a_arg,
+                b_arg,
+                hopper_gemm::buffer(c, &vec![0.0; m * n]),
+            ];
+            (args, a, b)
+        };
+        if family == "fp8x2" {
+            use hopper_fp8_2xacc_gemm::HopperFP8WarpSpecialized2xAccGemmKernel as Gemm;
+            let p = persistent(case, opts, (128, 128), (1, 2))?;
+            let mut interval = 4;
+            for o in p.rest {
+                match o {
+                    o if o.starts_with('i') => interval = o[1..].parse().map_err(|e| format!("{case}: {e}"))?,
+                    o => return Err(format!("{case}: no fp8x2 option {o}")),
+                }
+            }
+            let g = Gemm::new(p.tile, p.cluster, p.swizzle, p.along_m, interval).setup(dtype(ty)?);
+            let (mut args, a, b) = mn_args(DType::F8E4M3FN, dtype(ty)?);
+            args.push(KernelArg::f32(vec![1.0]));
+            args.push(KernelArg::f32(vec![1.0]));
+            args.extend(g.gemm.tile_sched_params(m, n, 1).kernel_args());
+            let clusters = g.max_active_clusters_on_device().map_err(|e| e.to_string())?;
+            return Ok(Problem {
+                kernel: g.build(),
+                launch: g.gemm.launch(m, n, 1, clusters),
+                args,
+                out: 6,
+                check: gemm_check(a, b, (m, n, k), Box::new(|c| c.to_f32())),
+                tol: 1e-3,
+                flops: gemm_flops,
+            });
+        }
+        use hopper_fp8_gelu_persistent_gemm::{GeluKind, HopperFP8GeluPersistentGemmKernel as Gemm, Majors};
+        let p = persistent(case, opts, (128, 128), (1, 1))?;
+        let (mut kind, mut scale) = (GeluKind::Erf, 1.0f32);
+        for o in p.rest {
+            match o {
+                "poly" => kind = GeluKind::Poly11,
+                "scaled" => scale = 0.5,
+                o => return Err(format!("{case}: no fp8gelu option {o}")),
+            }
+        }
+        let ab = dtype(ty)?;
+        let g = Gemm::new(p.tile, p.cluster, p.swizzle, p.along_m, kind).setup(ab, ab, DType::F16, Majors::KKN);
+        let (mut args, a, b) = mn_args(ab, DType::F16);
+        args.push(KernelArg::ScalarF32(scale));
+        args.extend(g.gemm.tile_sched_params(m, n, 1).kernel_args());
+        let clusters = g.max_active_clusters_on_device().map_err(|e| e.to_string())?;
+        // The GELU of the scaled f64 GEMM at 256 elements, the error relative to `sum |a| |b|`.
+        let check: Check = Box::new(move |arg| {
+            let c = arg.to_f32();
+            let mut worst = 0.0f64;
+            let mut state = 99u64;
+            for _ in 0..256 {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let (i, j) = ((state >> 33) as usize % m, (state >> 13) as usize % n);
+                let (mut s, mut abs) = (0.0f64, 0.0f64);
+                for l in 0..k {
+                    let x = a[i * k + l] as f64 * b[j * k + l] as f64;
+                    s += x;
+                    abs += x.abs();
+                }
+                let x = s * f64::from(scale);
+                let want = 0.5 * x * (1.0 + hopper_fp8_gelu_persistent_gemm::erf(x * std::f64::consts::FRAC_1_SQRT_2));
+                worst = worst.max((c[i * n + j] as f64 - want).abs() / abs.max(1e-30));
+            }
+            worst
+        });
+        Ok(Problem {
+            kernel: g.build(scale != 1.0),
+            launch: g.gemm.launch(m, n, 1, clusters),
+            args,
+            out: 6,
+            check,
+            tol: 1e-3,
+            flops: gemm_flops,
+        })
+    }
+
+    /// `grouped.TYPE+opts.GxMxNxK`: G groups of M x N x K, K-major A and B, N-major Float16 C,
+    /// values uniform in [-1, 1) rounded to TYPE.
+    fn grouped(case: &str, variant: &str, d: &[usize]) -> Result<Problem, String> {
+        use cute::utils::TensorMapUpdateMode;
+        use hopper_grouped_gemm::{Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
+        let [groups, m, n, k] = d[..] else { return Err(format!("{case}: not GxMxNxK")) };
+        let (ty, opts) = options(variant);
+        let ab = match ty {
+            "f16" => DType::F16,
+            "e4m3" => DType::F8E4M3FN,
+            t => return Err(format!("{case}: no grouped type {t}")),
+        };
+        let p = persistent(case, opts, (128, 128), (1, 1))?;
+        let mut mode = TensorMapUpdateMode::SMEM;
+        for o in p.rest {
+            match o {
+                "gmem" => mode = TensorMapUpdateMode::GMEM,
+                o => return Err(format!("{case}: no grouped option {o}")),
+            }
+        }
+        let g = Gemm::new(DType::F32, p.tile, p.cluster, groups, mode).setup(ab, ab, DType::F16, Majors::KKN);
+        let set = Groups::new(&vec![(m, n, k); groups]);
+        let mut host = g.host_problem(&set);
+        let held = |v: Vec<f32>| hopper_gemm::buffer(ab, &v).to_f32();
+        host.a = held(uniform(host.a.len(), 1));
+        host.b = held(uniform(host.b.len(), 2));
+        let cluster_tile = (p.tile.0 * p.cluster.0, p.tile.1 * p.cluster.1);
+        let clusters = g.max_active_clusters_on_device().map_err(|e| e.to_string())?;
+        let launch = g.launch(set.total_num_clusters(cluster_tile), clusters);
+        let ctas = launch.grid.iter().map(|&x| x as usize).product::<usize>();
+        let args = g.inputs(&set, &host, ctas);
+        let (a, b, offsets) = (host.a, host.b, host.offsets);
+        let check: Check = Box::new(move |arg| {
+            let c = arg.to_f32();
+            let mut worst = 0.0f64;
+            let mut state = 99u64;
+            for _ in 0..256 {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let (gi, i, j) =
+                    ((state >> 50) as usize % groups, (state >> 33) as usize % m, (state >> 13) as usize % n);
+                let o = offsets[gi];
+                let (mut s, mut abs) = (0.0f64, 0.0f64);
+                for l in 0..k {
+                    let x = a[o[0] + i * k + l] as f64 * b[o[1] + j * k + l] as f64;
+                    s += x;
+                    abs += x.abs();
+                }
+                worst = worst.max((c[o[2] + i * n + j] as f64 - s).abs() / abs.max(1e-30));
+            }
+            worst
+        });
+        Ok(Problem {
+            kernel: g.build(),
+            launch,
+            args,
+            out: 2,
+            check,
+            tol: 1e-3,
+            flops: 2.0 * (groups * m * n * k) as f64,
+        })
     }
 
     /// `fmha.TYPE+causal+nN+static.BxHxSxD`: the Hopper FMHA forward on B batches of H heads

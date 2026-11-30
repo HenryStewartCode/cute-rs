@@ -21,6 +21,18 @@ dense_gemm_persistent.py's `HopperWgmmaGemmPersistentKernel` (swizzle S, rasteri
 with `rn`; `max_active_clusters` from `HardwareInfo`), Float16 A, B and C (K-major A and B,
 N-major C), a Float32 accumulator, tile and cluster as given (default 128x256 and 2x1), the
 tensors marked dynamic as the examples' `run` marks them; then `torch.matmul`.
+`fp8x2.D[+tMxN][+cMxN][+swS][+rn][+iN].MxNxK` runs dense_gemm_fp8_2xacc.py's
+`HopperFP8WarpSpecialized2xAccGemmKernel` (E4M3 A and B, D `f16`, `f32` or `e4m3`, scales 1,
+promotion interval N, default 4; tile and cluster default 128x128 and 1x2, the example's), then
+`torch._scaled_mm` to the same D type. `fp8gelu.AB[+tMxN][+cMxN][+swS][+rn][+poly][+scaled].MxNxK`
+runs dense_gemm_fp8_gelu_persistent.py's `HopperFP8GeluPersistentGemmKernel` (A and B both of
+type AB, Float16 C, `erf_gelu` or with `poly` `poly11_gelu`, a scale of 1 or with `scaled` 0.5;
+default 128x128 and 1x1), then `torch._scaled_mm` (or `torch.matmul` for Float16) followed by
+PyTorch's GELU. `grouped.TYPE[+tMxN][+cMxN][+gmem].GxMxNxK` runs grouped_gemm.py's
+`HopperGroupedGemmPersistentKernel` on G groups of M x N x K (TYPE `f16` or `e4m3`, Float16 C,
+the tensor maps updated in shared memory or with `gmem` in global memory; default 128x128 and
+1x1), built as its `run` builds them, then `torch.bmm` (Float16) or one `torch._scaled_mm` per
+group. These are K-major with an N-major output and the device's `max_active_clusters`.
 `fmha.f16[+causal][+nN][+static].BxHxSxD` runs fmha.py's `HopperFusedMultiHeadAttentionForward`
 (MMA tile 64xN, default 128; persistent unless `static`; the window mask with a right window
 of 0 for `causal`, `1/sqrt(D)` as the softmax scale), H query and key heads, then PyTorch's
@@ -209,8 +221,8 @@ def options(variant, defaults):
             o[opt[0]] = tuple(int(x) for x in opt[1:].split("x"))
         elif opt.startswith("sw"):
             o["sw"] = int(opt[2:])
-        elif opt[0] == "n" and opt[1:].isdigit():
-            o["n"] = int(opt[1:])
+        elif opt[0] in "ni" and opt[1:].isdigit():
+            o[opt[0]] = int(opt[1:])
         else:
             o[opt] = True
     return ty, o
@@ -256,6 +268,144 @@ def hopper(gen, family, variant, mnk, a_arg, torch_only):
     err = ((c.float() - ref).abs().max() / ref.abs().max()).item()
     report(f"torch.matmul {ty}->{ty} {m}x{n}x{k}", mnk, time_it(lambda: torch.matmul(a2, bt), a_arg.warmup,
            a_arg.reps), f"rel_err {err:.1e}")
+
+
+def scaled_mm(a, b, out_dtype):
+    """`a @ b.T` through cuBLAS for FP8 (`torch._scaled_mm`, scales 1) or Float16 (`torch.matmul`)."""
+    if a.dtype in (torch.float16, torch.bfloat16):
+        return torch.matmul(a, b.t()).to(out_dtype)
+    one = torch.ones((), dtype=torch.float32, device="cuda")
+    return torch._scaled_mm(a, b.t(), one, one, out_dtype=out_dtype)
+
+
+def fp8(gen, family, variant, mnk, a_arg, torch_only):
+    import cutlass
+    import cutlass.cute as cute
+    import cutlass.utils as utils
+
+    m, n, k = mnk
+    is_2x = family == "fp8x2"
+    ty, o = options(variant, {"t": (128, 128), "c": (1, 2) if is_2x else (1, 1), "sw": 1})
+    out_ty = ty if is_2x else "f16"
+    ab_ty = "e4m3" if is_2x else ty
+    a = uniform(gen, (1, m, k), ab_ty).cuda().permute(1, 2, 0)
+    b = uniform(gen, (1, n, k), ab_ty).cuda().permute(1, 2, 0)
+    a2, b2 = a[:, :, 0], b[:, :, 0]
+    scale = 0.5 if o.get("scaled") else 1.0
+    ref = (a2.double() @ b2.double().t()) * scale
+    if not is_2x:
+        ref = torch.nn.functional.gelu(ref)
+    if not torch_only:
+        c = torch.zeros((1, m, n), dtype=TORCH_TYPES[out_ty], device="cuda").permute(1, 2, 0)
+        c_t = from_dlpack_dyn(c, out_ty)
+        a_t, b_t = from_dlpack_dyn(a, ab_ty), from_dlpack_dyn(b, ab_ty)
+        clusters = utils.HardwareInfo().get_max_active_clusters(o["c"][0] * o["c"][1])
+        s = stream()
+        if is_2x:
+            mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_fp8_2xacc.py")
+            gemm = mod.HopperFP8WarpSpecialized2xAccGemmKernel(o["t"], o["c"], o["sw"], not o.get("rn"), o.get("i", 4))
+            from cutlass.cute.runtime import from_dlpack
+
+            one = torch.ones((1,), dtype=torch.float32, device="cuda")
+            sa = sb = from_dlpack(one, assumed_align=16)
+            fn = cute.compile(gemm, a_t, b_t, c_t, sa, sb, clusters, s)
+            times = time_it(lambda: fn(a_t, b_t, c_t, sa, sb, s), a_arg.warmup, a_arg.reps)
+        else:
+            mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_fp8_gelu_persistent.py")
+            gemm = mod.HopperFP8GeluPersistentGemmKernel(cutlass.Float32, o["t"], o["c"], o["sw"], not o.get("rn"))
+            op = mod.poly11_gelu if o.get("poly") else mod.erf_gelu
+            fn = cute.compile(gemm, a_t, b_t, c_t, scale, scale != 1.0, clusters, s, op)
+            times = time_it(lambda: fn(a_t, b_t, c_t, scale, s), a_arg.warmup, a_arg.reps)
+        err = ((c[:, :, 0].double() - ref).abs().max() / ref.abs().max()).item()
+        report(f"cutedsl {family}.{variant}.{m}x{n}x{k}", mnk, times, f"rel_err {err:.1e}")
+    out = TORCH_TYPES[out_ty]
+    if is_2x:
+        name, fn_t = f"torch._scaled_mm e4m3->{out_ty}", lambda: scaled_mm(a2, b2, out)
+    else:
+        name = f"torch {'_scaled_mm' if ab_ty != 'f16' else 'matmul'} {ab_ty}->f16 + gelu"
+        fn_t = lambda: torch.nn.functional.gelu(scaled_mm(a2, b2, out) * scale)
+    try:
+        c = fn_t()
+        err = ((c.double() - ref).abs().max() / ref.abs().max()).item()
+        report(f"{name} {m}x{n}x{k}", mnk, time_it(fn_t, a_arg.warmup, a_arg.reps), f"rel_err {err:.1e}")
+    except RuntimeError as e:
+        print(f"{name}: not available ({str(e).splitlines()[0]})")
+
+
+def from_dlpack_dyn(t, ty):
+    """A (rows, cols, L) tensor with `cols` contiguous as a CuTe tensor of type `ty` with a
+    dynamic layout (FP8 through its bytes)."""
+    import cutlass
+    from cutlass.cute.runtime import from_dlpack
+
+    storage = t.view(torch.uint8) if ty in ("e4m3", "e5m2") else t
+    x = from_dlpack(storage, assumed_align=16)
+    x.element_type = {"f16": cutlass.Float16, "f32": cutlass.Float32, "e4m3": cutlass.Float8E4M3FN,
+                      "e5m2": cutlass.Float8E5M2}[ty]
+    return x.mark_layout_dynamic(leading_dim=1)
+
+
+def grouped(gen, variant, dims, a_arg, torch_only):
+    import cutlass
+    import cutlass.cute as cute
+    import cutlass.torch as cutlass_torch
+    import cutlass.utils as utils
+
+    groups, m, n, k = dims
+    ty, o = options(variant, {"t": (128, 128), "c": (1, 1)})
+    flops = 2 * groups * m * n * k
+    a = uniform(gen, (groups, m, k), ty).cuda()
+    b = uniform(gen, (groups, n, k), ty).cuda()
+
+    def rep(name, times, note):
+        median, low = times
+        print(f"{name:<44} {median:>10.4f} {low:>10.4f} {flops / (median * 1e-3) / 1e12:>8.2f}  {note}", flush=True)
+
+    ref = a.double() @ b.double().transpose(1, 2)
+    if not torch_only:
+        mod = load("cute/hopper/kernel/grouped_gemm/grouped_gemm.py")
+        c = torch.zeros((groups, m, n), dtype=torch.float16, device="cuda")
+        dt = {"f16": cutlass.Float16, "e4m3": cutlass.Float8E4M3FN}[ty]
+        hw = utils.HardwareInfo()
+        clusters = hw.get_max_active_clusters(o["c"][0] * o["c"][1])
+        K = mod.HopperGroupedGemmPersistentKernel
+        ab_size = 16 * 8 // dt.width
+        c_size = 16 * 8 // cutlass.Float16.width
+        initial = [
+            mod.create_tensor_and_stride(1, ab_size, ab_size, False, dt)[2],
+            mod.create_tensor_and_stride(1, ab_size, ab_size, False, dt)[2],
+            mod.create_tensor_and_stride(1, c_size, c_size, False, cutlass.Float16)[2],
+        ]
+        tensormaps, _ = cutlass_torch.cute_tensor_like(
+            torch.empty((hw.get_max_active_clusters(1), K.num_tensormaps, K.bytes_per_tensormap // 8),
+                        dtype=torch.int64), cutlass.Int64, is_dynamic_layout=False)
+
+        def table(values, t, ct):
+            return cutlass_torch.cute_tensor_like(torch.tensor(values, dtype=t), ct, is_dynamic_layout=False,
+                                                  assumed_align=16)[0]
+
+        shapes = table([[m, n, k, 1]] * groups, torch.int32, cutlass.Int32)
+        strides = table([[(k, 1), (k, 1), (n, 1)]] * groups, torch.int32, cutlass.Int32)
+        ptrs = table([[a[g].data_ptr(), b[g].data_ptr(), c[g].data_ptr()] for g in range(groups)], torch.int64,
+                     cutlass.Int64)
+        total = groups * -(-m // (o["t"][0] * o["c"][0])) * -(-n // (o["t"][1] * o["c"][1]))
+        mode = utils.TensorMapUpdateMode.GMEM if o.get("gmem") else utils.TensorMapUpdateMode.SMEM
+        gemm = K(cutlass.Float32, o["t"], o["c"], swizzle_size=1, raster_along_m=True, tensormap_update_mode=mode)
+        s = stream()
+        fn = cute.compile(gemm, *initial, groups, shapes, strides, ptrs, total, tensormaps, clusters, s)
+        times = time_it(lambda: fn(*initial, shapes, strides, ptrs, tensormaps, s), a_arg.warmup, a_arg.reps)
+        err = ((c.double() - ref).abs().max() / ref.abs().max()).item()
+        rep(f"cutedsl grouped.{variant}.{groups}x{m}x{n}x{k}", times, f"rel_err {err:.1e}")
+    if ty == "f16":
+        bt = b.transpose(1, 2)
+        fn_t, name = (lambda: torch.bmm(a, bt)), "torch.bmm f16->f16"
+    else:
+        fn_t, name = (lambda: [scaled_mm(a[g], b[g], torch.float16) for g in range(groups)]), "torch._scaled_mm x G"
+    try:
+        fn_t()
+        rep(f"{name} {groups}x{m}x{n}x{k}", time_it(fn_t, a_arg.warmup, a_arg.reps), "")
+    except RuntimeError as e:
+        print(f"{name}: not available ({str(e).splitlines()[0]})")
 
 
 def fmha(gen, variant, dims, a_arg, torch_only):
@@ -333,6 +483,10 @@ def main():
             sgemm(gen, variant, mnk, a, a.torch_only)
         elif family in ("hopper", "hpersist"):
             hopper(gen, family, variant, mnk, a, a.torch_only)
+        elif family in ("fp8x2", "fp8gelu"):
+            fp8(gen, family, variant, mnk, a, a.torch_only)
+        elif family == "grouped":
+            grouped(gen, variant, mnk, a, a.torch_only)
         elif family == "fmha":
             fmha(gen, variant, mnk, a, a.torch_only)
         else:

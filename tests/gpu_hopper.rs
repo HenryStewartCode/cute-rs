@@ -2,10 +2,13 @@
 
 //! The Hopper examples on an sm_90 GPU: the WGMMA dense GEMM (clusters, multicast, every
 //! major mode, Float16, BFloat16, FP8 and 8-bit integers, batches), the persistent GEMM with
-//! the device's real cluster count, and the FMHA forward (causal, grouped-query, persistent),
+//! the device's real cluster count, the FMHA forward (causal, grouped-query, persistent), the
+//! FP8 GEMM with two accumulators, the FP8 GEMM with a GELU epilogue and the grouped GEMM,
 //! each checked against the same CPU references as the simulator tests (`tests/hopper_gemm.rs`,
-//! `tests/hopper_persistent_gemm.rs`, `tests/hopper_fmha.rs`), on problems larger than the
-//! simulator can run. The `#[ignore]`d `bench_*` tests time the GEMM and the FMHA at full size.
+//! `tests/hopper_persistent_gemm.rs`, `tests/hopper_fmha.rs`, `tests/hopper_fp8_2xacc_gemm.rs`,
+//! `tests/hopper_fp8_gelu_persistent_gemm.rs`, `tests/hopper_grouped_gemm.rs`), on problems
+//! larger than the simulator can run. The `#[ignore]`d `bench_*` tests time the GEMM and the
+//! FMHA at full size.
 //!
 //! Skipped on anything but sm_90 (set `CUTE_RS_EXPECT_SM=90` to make that a failure):
 //!
@@ -27,6 +30,15 @@ mod hopper_persistent_gemm;
 
 #[path = "../examples/hopper_fmha.rs"]
 mod hopper_fmha;
+
+#[path = "../examples/hopper_fp8_2xacc_gemm.rs"]
+mod hopper_fp8_2xacc_gemm;
+
+#[path = "../examples/hopper_fp8_gelu_persistent_gemm.rs"]
+mod hopper_fp8_gelu_persistent_gemm;
+
+#[path = "../examples/hopper_grouped_gemm.rs"]
+mod hopper_grouped_gemm;
 
 #[path = "support/gpu_device.rs"]
 mod gpu_device;
@@ -234,5 +246,240 @@ fn bench_fmha() {
             flops,
             s,
         );
+    }
+}
+
+/// The FP8 GEMM with two accumulators: each problem with as many clusters as the device holds
+/// and with 3 (so that each cluster runs several tiles), checked against the scaled CPU GEMM.
+#[test]
+fn fp8_2xacc_gemm_on_device() {
+    use hopper_fp8_2xacc_gemm::{Data, HopperFP8WarpSpecialized2xAccGemmKernel as Gemm, Problem};
+    let Some(dev) = hopper("fp8_2xacc_gemm_on_device") else { return };
+    // (tile, cluster, swizzle, raster along M, promotion interval, D), scales, problems, data.
+    type Config = ((usize, usize), (usize, usize), usize, bool, usize, DType);
+    let cases: [(Config, (f32, f32), &[(usize, usize, usize, usize)], Data); 6] = [
+        (
+            ((128, 128), (1, 2), 1, true, 4, DType::F16),
+            (1.0, 1.0),
+            &[(256, 256, 512, 1), (1000, 776, 528, 1), (1024, 1024, 1024, 1)],
+            Data::Integers,
+        ),
+        (
+            ((128, 256), (2, 1), 2, true, 8, DType::F32),
+            (0.5, 2.0),
+            &[(512, 512, 256, 1), (520, 392, 272, 2)],
+            Data::Integers,
+        ),
+        (
+            ((64, 64), (2, 2), 1, false, 4, DType::F8E4M3FN),
+            (0.25, 0.5),
+            &[(128, 128, 128, 1), (384, 256, 512, 1)],
+            Data::Integers,
+        ),
+        (
+            ((128, 64), (1, 1), 2, false, 12, DType::F16),
+            (1.0, 1.0),
+            &[(256, 192, 160, 1), (640, 512, 736, 1)],
+            Data::Integers,
+        ),
+        (
+            ((128, 128), (2, 1), 1, true, 4, DType::F16),
+            (1.5, 0.75),
+            &[(256, 256, 1024, 1), (768, 512, 1024, 2)],
+            Data::Fractions,
+        ),
+        (((128, 128), (1, 1), 1, true, 16, DType::F32), (1.0, 1.0), &[(384, 256, 2048, 1)], Data::Fractions),
+    ];
+    for ((tile, cluster, swizzle, along_m, interval, d), scales, problems, data) in cases {
+        let g = Gemm::new(tile, cluster, swizzle, along_m, interval).setup(d);
+        let device_clusters = g.max_active_clusters_on_device().expect("max active clusters");
+        let kernel = g.build();
+        let loaded = dev.load(&kernel);
+        for &(m, n, k, l) in problems {
+            for clusters in [device_clusters, 3] {
+                let problem = Problem { data, ..Problem::new(m, n, k, l) };
+                let mut args = g.inputs(&problem, scales.0, scales.1);
+                loaded.launch(g.gemm.launch(m, n, l, clusters), &mut args);
+                g.check(&problem, scales, &args);
+            }
+        }
+    }
+}
+
+/// The FP8 GEMM with the GELU epilogue: both GELUs, neutral and other scales, FP8 and Float16
+/// inputs, Float16, BFloat16 and Float32 output, against the f64 GELU of the CPU GEMM with
+/// the example's tolerances. The FP8 inputs are small integers: the tensor cores sum FP8
+/// products with fewer bits than Float32 (which is what the 2xAcc example works around), so
+/// fractions over a few hundred k drift past the example's tolerance on the device (on CuTe
+/// DSL's build of the example as on the port's); the Float16 inputs are fractions.
+#[test]
+fn fp8_gelu_persistent_gemm_on_device() {
+    use DType::{BF16, F8E4M3FN as E4, F8E5M2 as E5, F16, F32};
+    use hopper_fp8_gelu_persistent_gemm::{
+        DEFAULT_VALIDATION_ATOL, Data, GeluKind, HopperFP8GeluPersistentGemmKernel as Gemm, Majors, Problem,
+    };
+    let Some(dev) = hopper("fp8_gelu_persistent_gemm_on_device") else { return };
+    let problems = [(256, 256, 256, 1), (1000, 776, 512, 1), (1024, 512, 768, 2)];
+    let cases = [
+        (Gemm::new((128, 128), (1, 1), 1, true, GeluKind::Erf).setup(E4, E4, F16, Majors::KKN), (1.0, 1.0)),
+        (Gemm::new((128, 128), (1, 1), 1, true, GeluKind::Erf).setup(E4, E4, F16, Majors::KKN), (0.75, 1.25)),
+        (Gemm::new((128, 256), (2, 1), 2, true, GeluKind::Poly11).setup(E4, E5, BF16, Majors::KKN), (0.5, 1.0)),
+        (
+            Gemm::new((64, 128), (1, 2), 1, false, GeluKind::Erf).setup(F16, F16, F32, Majors::new('m', 'n', 'm')),
+            (1.0, 1.0),
+        ),
+        (Gemm::new((128, 64), (2, 2), 1, true, GeluKind::Poly11).setup(E5, E5, F16, Majors::KKN), (2.0, 1.0)),
+    ];
+    for (g, (sa, sb)) in &cases {
+        let (scale_ab, apply_scale) = Gemm::combined_scale(*sa, *sb);
+        let data = if g.gemm.base.a_dtype.bits() == 8 { Data::Integers } else { Data::Fractions };
+        let device_clusters = g.max_active_clusters_on_device().expect("max active clusters");
+        let kernel = g.build(apply_scale);
+        let loaded = dev.load(&kernel);
+        for &(m, n, k, l) in &problems {
+            for clusters in [device_clusters, 3] {
+                let problem = Problem { data, ..Problem::new(m, n, k, l) };
+                let mut args = g.inputs(&problem, scale_ab);
+                loaded.launch(g.gemm.launch(m, n, l, clusters), &mut args);
+                g.check(&problem, scale_ab, &args, DEFAULT_VALIDATION_ATOL, None);
+            }
+        }
+    }
+}
+
+/// Run the grouped GEMM `g` on `groups` with at most `clusters` clusters on the device and check
+/// every group's C and the elements between the groups. Each group must pass the example's
+/// alignment check: a TMA descriptor's strides are multiples of 16 bytes, and the device
+/// computes wrong tiles for a group whose contiguous extent is not (the simulator does not).
+fn grouped_on_device(
+    loaded: &gpu_device::Loaded<'_>,
+    g: &hopper_grouped_gemm::HopperGroupedGemmPersistentKernel,
+    groups: &hopper_grouped_gemm::Groups,
+    clusters: u32,
+) {
+    let b = &g.gemm.base;
+    let majors = hopper_gemm::Majors::new(
+        if b.a_layout.is_m_major_a() { 'm' } else { 'k' },
+        if b.b_layout.is_n_major_b() { 'n' } else { 'k' },
+        if b.c_layout.is_m_major_c() { 'm' } else { 'n' },
+    );
+    for &(m, n, k) in &groups.mnk {
+        assert!(
+            hopper_gemm::HopperWgmmaGemmKernel::is_valid_tensor_alignment(m, n, k, 1, b.a_dtype, b.c_dtype, majors),
+            "group {m}x{n}x{k}: a contiguous extent is not 16-byte aligned"
+        );
+    }
+    let host = g.host_problem(groups);
+    let total = groups
+        .total_num_clusters((b.tile_shape_mnk.0 * b.cluster_shape_mn.0, b.tile_shape_mnk.1 * b.cluster_shape_mn.1));
+    let launch = g.launch(total, clusters);
+    let ctas = launch.grid.iter().map(|&x| x as usize).product::<usize>();
+    let mut args = g.inputs(groups, &host, ctas);
+    loaded.launch(launch, &mut args);
+    g.check(groups, &host, &args);
+}
+
+/// The grouped GEMM: ragged groups, a group smaller than a tile and one with no k-tiles, more
+/// groups than the scheduler's search window, both tensor-map update modes, every cluster
+/// shape, two MMA warpgroups, FP8 and 8-bit integer inputs and the other majors.
+#[test]
+fn grouped_gemm_on_device() {
+    use DType::{F8E4M3FN as E4, F16, F32, I8, I32};
+    use cute::utils::TensorMapUpdateMode::{GMEM, SMEM};
+    use hopper_grouped_gemm::{Data, Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
+    let Some(dev) = hopper("grouped_gemm_on_device") else { return };
+    // Every contiguous extent a multiple of 16 bytes, as the example requires of each group.
+    let ragged: &[(usize, usize, usize)] = &[(256, 192, 64), (48, 128, 192), (136, 72, 64), (64, 64, 0)];
+    let large: &[(usize, usize, usize)] = &[(1024, 1024, 512), (512, 2048, 256), (1000, 776, 528), (8, 8, 16)];
+    let many: Vec<(usize, usize, usize)> =
+        (0..40).map(|i| (64 + 8 * (i % 7), 64 + 16 * (i % 5), 32 + 32 * (i % 3))).collect();
+    let cases: Vec<(Gemm, Vec<&[(usize, usize, usize)]>)> = vec![
+        (Gemm::new(F32, (128, 128), (1, 1), 4, SMEM).setup(F16, F16, F16, Majors::KKN), vec![ragged, large]),
+        (Gemm::new(F32, (128, 128), (1, 1), 4, GMEM).setup(F16, F16, F16, Majors::KKN), vec![ragged, large]),
+        (Gemm::new(F32, (128, 256), (2, 1), 4, SMEM).setup(F16, F16, F16, Majors::KKN), vec![ragged, large]),
+        (Gemm::new(F32, (128, 128), (1, 2), 4, GMEM).setup(F16, F16, F32, Majors::KKN), vec![ragged, large]),
+        (
+            Gemm::new(F32, (64, 64), (2, 2), 4, SMEM).setup(F16, F16, F16, Majors::new('m', 'n', 'm')),
+            vec![ragged, large],
+        ),
+        (Gemm::new(F32, (128, 128), (2, 1), 4, SMEM).setup(E4, E4, F16, Majors::KKN), vec![ragged, large]),
+        (Gemm::new(I32, (128, 128), (1, 1), 4, SMEM).setup(I8, I8, I32, Majors::KKN), vec![ragged, large]),
+        (Gemm::new(F32, (64, 128), (1, 1), 40, SMEM).setup(F16, F16, F16, Majors::KKN), vec![&many]),
+    ];
+    for (g, sets) in &cases {
+        let device_clusters = g.max_active_clusters_on_device().expect("max active clusters");
+        let kernel = g.build();
+        let loaded = dev.load(&kernel);
+        for mnk in sets {
+            for clusters in [device_clusters, 2] {
+                grouped_on_device(&loaded, g, &Groups::new(mnk), clusters);
+            }
+        }
+    }
+    // Fractions, whose sums round: within the check's tolerance.
+    let g = Gemm::new(F32, (128, 128), (2, 1), 3, SMEM).setup(F16, F16, F16, Majors::KKN);
+    let kernel = g.build();
+    let loaded = dev.load(&kernel);
+    let groups =
+        Groups { data: Data::Fractions, ..Groups::new(&[(512, 512, 1024), (136, 256, 64), (1024, 128, 2048)]) };
+    grouped_on_device(&loaded, &g, &groups, g.max_active_clusters_on_device().expect("max active clusters"));
+}
+
+/// Many launches of one configuration of each of the three ports, every output checked, with
+/// fewer clusters than tiles so that every cluster walks several tiles: nothing hangs and every
+/// launch gives the same right answer.
+#[test]
+fn fp8_and_grouped_gemms_many_launches_on_device() {
+    use cute::utils::TensorMapUpdateMode::SMEM;
+    const LAUNCHES: usize = 100;
+    let Some(dev) = hopper("fp8_and_grouped_gemms_many_launches_on_device") else { return };
+    {
+        use hopper_fp8_2xacc_gemm::{HopperFP8WarpSpecialized2xAccGemmKernel as Gemm, Problem};
+        let g = Gemm::new((128, 128), (1, 2), 1, true, 4).setup(DType::F16);
+        let kernel = g.build();
+        let loaded = dev.load(&kernel);
+        let problem = Problem::new(512, 512, 512, 1);
+        for i in 0..LAUNCHES {
+            let mut args = g.inputs(&problem, 1.0, 1.0);
+            // D starts as NaN, so that a launch that leaves a tile unwritten shows.
+            args[6] = KernelArg::f16_from_f32(&vec![f32::NAN; 512 * 512]);
+            loaded.launch(g.gemm.launch(512, 512, 1, 3 + (i % 5) as u32), &mut args);
+            g.check(&problem, (1.0, 1.0), &args);
+        }
+    }
+    {
+        use hopper_fp8_gelu_persistent_gemm::{
+            DEFAULT_VALIDATION_ATOL, Data, GeluKind, HopperFP8GeluPersistentGemmKernel as Gemm, Majors, Problem,
+        };
+        let g = Gemm::new((128, 128), (2, 1), 1, true, GeluKind::Erf).setup(
+            DType::F8E4M3FN,
+            DType::F8E4M3FN,
+            DType::F16,
+            Majors::KKN,
+        );
+        let kernel = g.build(true);
+        let loaded = dev.load(&kernel);
+        let problem = Problem { data: Data::Integers, ..Problem::new(512, 512, 512, 1) };
+        for i in 0..LAUNCHES {
+            let mut args = g.inputs(&problem, 0.75);
+            args[6] = KernelArg::f16_from_f32(&vec![f32::NAN; 512 * 512]);
+            loaded.launch(g.gemm.launch(512, 512, 1, 3 + (i % 5) as u32), &mut args);
+            g.check(&problem, 0.75, &args, DEFAULT_VALIDATION_ATOL, None);
+        }
+    }
+    {
+        use hopper_grouped_gemm::{Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
+        let groups = Groups::new(&[(256, 192, 64), (48, 128, 192), (136, 72, 64), (64, 64, 0), (512, 384, 256)]);
+        let g = Gemm::new(DType::F32, (128, 128), (2, 1), groups.mnk.len(), SMEM).setup(
+            DType::F16,
+            DType::F16,
+            DType::F16,
+            Majors::KKN,
+        );
+        let kernel = g.build();
+        let loaded = dev.load(&kernel);
+        for i in 0..LAUNCHES {
+            grouped_on_device(&loaded, &g, &groups, 2 + (i % 4) as u32);
+        }
     }
 }
