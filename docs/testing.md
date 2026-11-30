@@ -474,29 +474,30 @@ and tiled copies with their tilers, fragments and per-thread partitions, and `lo
 
 | | Cases |
 | --- | ---: |
-| same | 7,875 |
+| same | 8,769 |
 | both refuse | 549 |
-| same map | 762 |
+| same map | 4 |
 | DSL refuses | 63 |
 | ill-posed | 170 |
 | we refuse | 5 |
-| differ | 180 |
+| differ | 44 |
 
 No difference found moves an element to another thread. What remains:
 
-* **same map (762):** the same assignment written differently. An extent-1 mode has stride 0
-  in one and a product in the other; for the single-thread mode of the tcgen05 atoms and for
-  WGMMA's C with N = 8, cute-rs follows C++ CuTe, which CuTe DSL differs from; the value mode
-  of the transposed `ldmatrix` and `stmatrix` atoms is nested differently.
-* **differ (180):** the order of a fragment's rest modes (73: cute-rs lays a fragment out
-  column-major, CuTe DSL by the partition's strides, so a thread holds the same elements in
-  another register order); `partition_shape_*` under a nested permutation (64: cute-rs follows
-  C++ CuTe); the sparse A operand of tcgen05, which cute-rs partitions in its compressed
-  `(M, K/2)` form (32); and the tiler of a tiled copy with an extent-1 mode (11).
+* **differ (41) and same map (4):** the sparse A operand of tcgen05, which CuTe DSL counts in
+  logical elements of a sparse type, `(128,32)` for K = 32, and cute-rs takes as a plain tensor
+  of the stored type, `(M, K/2)`. This API difference is left on purpose.
+* **differ (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor memory over
+  more than one MMA tile. cute-rs puts the second tile in lanes 16 to 31 (C++ CuTe's interleaved
+  `tmem_frg_1sm`), CuTe DSL in the columns after the first. Only a Blackwell GPU can settle it.
 * **we refuse (5):** `tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216. cute-rs
   wants N to be a multiple of 16; CuTe DSL and C++ CuTe take a multiple of 8.
 * **ill-posed (170):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
+
+The change to CuTe DSL's forms was checked on 11,481 kernel IRs of the test suites: 485
+changed (register order only), all 21,377 simulated launches are bit-identical, and the PTX of
+the changed kernels is identical or differs only in the order of register moves.
 
 Two faults of form were found in cute-rs and fixed: a tiled MMA's thread mode was nested
 (`((4,8,4),2)` for `(4,8,4,2)`), and `partition_fragment_a` of a tcgen05 MMA with A in tensor
@@ -516,8 +517,8 @@ and swizzle, read out of the compiled host code): 1,112 lines, 984 the same, 128
 and none different. The ill-posed lines are 16 atoms over 8-bit tensors whose row stride is
 not a multiple of 16 bytes, for which CuTe DSL encodes another stride (128 bytes for 136)
 without a word. For WGMMA partitions and descriptor fragments, tcgen05's shared-memory
-layouts, descriptor fragments and accumulators, and `make_tmem_copy`: 743 lines, 698 the
-same, 36 refused by both, 9 the same map written differently.
+layouts, descriptor fragments and accumulators, and `make_tmem_copy`: 743 lines, 707 the
+same, 36 refused by both, none written differently.
 
 One fault was found and fixed: tcgen05's `tile_to_mma_shape` left the stage count as two
 modes, `(1,S)`, where CuTe has one, so all 27 tcgen05 shared-memory layouts and their

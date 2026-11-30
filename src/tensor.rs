@@ -2446,7 +2446,8 @@ pub fn make_fragment_like_dtype<T: Numeric>(src: &(impl LayoutSource + ?Sized)) 
 }
 
 /// A register fragment with the compact column-major layout of `t`'s shape,
-/// which must be static: what MMA operand fragments and [`Tensor::to`] use.
+/// which must be static: what [`Tensor::to`] uses. (MMA operand fragments
+/// are made like their partitions, with [`make_fragment_like_layout`].)
 #[track_caller]
 pub(crate) fn make_compact_fragment_like<T: Numeric, U>(t: &Tensor<U>) -> Tensor<T> {
     require_static_fragment_shape(t, "make_fragment_like");

@@ -375,6 +375,22 @@ pub(crate) fn make_umma_desc_fragment<T: Numeric>(
     Tensor::new(Engine::SmemDesc { desc: desc.checked() }, Layout::from_modes(modes))
 }
 
+/// The column-major layout of the MMA tiles `rest`, starting at a stride of
+/// `first`, with stride 0 for an extent of 1, as CuTe DSL gives a TMEM
+/// fragment's extent-1 modes (the same offsets).
+fn tmem_rest_layout(rest: &[usize], first: usize) -> Layout {
+    let mut acc = first;
+    let strides: Vec<usize> = rest
+        .iter()
+        .map(|&r| {
+            let d = if r == 1 { 0 } else { acc };
+            acc *= r;
+            d
+        })
+        .collect();
+    Layout::new(rest.to_vec(), strides)
+}
+
 /// The TMEM accumulator layout of a `cta_group::1` MMA of `m` rows (64 or
 /// 128) and `n` columns tiled over `rest` (MMA_M, MMA_N, ...), on elements
 /// of `bits` bits each held in a 32-bit column (CuTe C++'s
@@ -389,7 +405,7 @@ pub(crate) fn tmem_frg_1sm_layout(m: usize, n: usize, rest: &[usize], bits: usiz
         assert_eq!(m, 128, "tcgen05 MMAs with cta_group::1 have M of 64 or 128");
         Layout::new((128, n), (1, 128))
     };
-    let rest_layout = Layout::col_major(rest.to_vec());
+    let rest_layout = tmem_rest_layout(rest, 1);
     let logical = crate::layout::tiled_product(&atom, &rest_layout);
     let restride = Layout::new((128, 16384), ((1usize << 21) / bits, 32 / bits));
     restride.compose(&logical)
@@ -409,7 +425,7 @@ pub(crate) fn tmem_frg_2sm_layout(m: usize, n: usize, rest: &[usize], bits: usiz
         assert_eq!(m, 128, "a CTA of a cta_group::2 MMA holds 64 or 128 rows of D");
         Layout::new((128, n), (1, 128))
     };
-    let rest_layout = Layout::col_major(rest.to_vec());
+    let rest_layout = tmem_rest_layout(rest, 1);
     let logical = crate::layout::tiled_product(&atom, &rest_layout);
     let restride = Layout::new((128, 16384), ((1usize << 21) / bits, 32 / bits));
     restride.compose(&logical)
@@ -430,14 +446,7 @@ pub(crate) fn tmem_frg_a_layout(m: usize, k: usize, rest: &[usize], bits: usize)
         assert_eq!(m, 128, "tcgen05 MMAs with cta_group::1 have M of 64 or 128");
         Layout::new((128, k), (1, 128))
     };
-    let tile_stride = if m == 64 { 2 } else { 1 };
-    let mut strides = Vec::with_capacity(rest.len());
-    let mut acc = tile_stride;
-    for &r in rest {
-        strides.push(acc);
-        acc *= r;
-    }
-    let rest_layout = Layout::new(rest.to_vec(), strides);
+    let rest_layout = tmem_rest_layout(rest, if m == 64 { 2 } else { 1 });
     let logical = crate::layout::tiled_product(&atom, &rest_layout);
     let restride = Layout::new((128, 16384), ((1usize << 21) / bits, 1));
     restride.compose(&logical)

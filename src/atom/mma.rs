@@ -27,7 +27,7 @@ use std::panic::Location;
 use crate::builder;
 use crate::ir::{DType, MmaKind, Op};
 use crate::layout::{Coord, IndexExpr, Layout, Shape, Tiler, Tree};
-use crate::tensor::{Tensor, make_compact_fragment_like, require_static_fragment_shape};
+use crate::tensor::{Tensor, make_fragment_with_layout, require_static_fragment_shape};
 use crate::value::{Numeric, Value};
 
 /// The instruction an MMA atom issues.
@@ -518,7 +518,14 @@ impl MmaAtom {
                     thr_id: Layout::new(128, 1),
                     a,
                     b: Layout::new((128, (n, k)), (0, (1, n))),
-                    c: Layout::new(((4, 8, 4), (2, 2, n / 8)), ((128, 1, 16), (64, 8, 512))),
+                    // For N = 8, CuTe DSL leaves out the extent-1 mode that C++
+                    // CuTe's `CLayout_64x8` has (`(2,2,1):(64,8,512)`); cute-rs
+                    // follows CuTe DSL.
+                    c: if n == 8 {
+                        Layout::new(((4, 8, 4), (2, 2)), ((128, 1, 16), (64, 8)))
+                    } else {
+                        Layout::new(((4, 8, 4), (2, 2, n / 8)), ((128, 1, 16), (64, 8, 512)))
+                    },
                     fields: super::fields::MmaFields::taking(&[crate::MmaField::ACCUMULATE]),
                 }
             }
@@ -556,9 +563,11 @@ impl MmaAtom {
                 // A CTA pair (ThrID 2) holds the upper and lower halves of A's,
                 // B's and C's rows (CUTLASS's SM100_MMA_*_2x1SM_SS traits).
                 let v = if kind.two_cta { 2 } else { 1 };
+                // The thread mode has stride `r` for one CTA too, as CuTe DSL gives
+                // it (C++ CuTe's 1-CTA traits give `_1:_0`).
                 let tv = |rows: usize, cols: usize| {
                     let r = rows / v;
-                    Layout::new((v, (r, cols)), (if v == 1 { 0 } else { r }, (1, rows)))
+                    Layout::new((v, (r, cols)), (r, (1, rows)))
                 };
                 MmaAtom {
                     op,
@@ -997,7 +1006,7 @@ impl TiledMma {
         }
         let what = if which == Operand::A { "make_fragment_a" } else { "make_fragment_b" };
         require_static_fragment_shape(input, what);
-        let frag = make_compact_fragment_like::<T, T>(input);
+        let frag = make_fragment_with_layout::<T>(operand_fragment_layout(input));
         if self.atom.is_warpgroup() {
             crate::nvgpu::warpgroup::mark_a_fragment(frag.register_storage().expect("a register fragment"), T::DTYPE);
         }
@@ -1008,7 +1017,8 @@ impl TiledMma {
     /// `tiled_mma.make_fragment_C(input)`): a register fragment of the
     /// atom's accumulator type `T`, shaped like `input` (a partition of C,
     /// `(MMA, MMA_M, MMA_N, ...)`, or a [`Layout`] or shape), which must be
-    /// static. The accumulators of a warpgroup MMA are fenced by
+    /// static, laid out compact column-major (stride 0 for an extent of 1)
+    /// whatever the partition's strides. The accumulators of a warpgroup MMA are fenced by
     /// [`warpgroup::fence`](crate::nvgpu::warpgroup::fence) and
     /// [`wait_group`](crate::nvgpu::warpgroup::wait_group).
     #[track_caller]
@@ -1059,9 +1069,9 @@ impl TiledMma {
             self.atom.op,
             shape.shape()
         );
-        let rest: Vec<usize> = (1..shape.rank()).map(|i| shape.mode(i).size()).collect();
-        let rest = if rest.is_empty() { vec![1] } else { rest };
+        let rest = tmem_rest_leaves(&shape);
         let layout = crate::nvgpu::tcgen05::mma::tmem_frg_a_layout(m, k, &rest, T::DTYPE.storage_bits());
+        let layout = regroup_rest(layout, &shape);
         let ptr = crate::make_ptr::<T>(crate::value::Int32::from(0), crate::tensor::AddressSpace::Tmem, Some(16));
         crate::make_tensor(ptr, layout)
     }
@@ -1084,14 +1094,14 @@ impl TiledMma {
             self.atom.op,
             shape.shape()
         );
-        let rest: Vec<usize> = (1..shape.rank()).map(|i| shape.mode(i).size()).collect();
-        let rest = if rest.is_empty() { vec![1] } else { rest };
+        let rest = tmem_rest_leaves(shape);
         let bits = T::DTYPE.storage_bits();
         let layout = if kind.two_cta {
             crate::nvgpu::tcgen05::mma::tmem_frg_2sm_layout(m, n, &rest, bits)
         } else {
             crate::nvgpu::tcgen05::mma::tmem_frg_1sm_layout(m, n, &rest, bits)
         };
+        let layout = regroup_rest(layout, shape);
         let ptr = crate::make_ptr::<T>(crate::value::Int32::from(0), crate::tensor::AddressSpace::Tmem, Some(16));
         crate::make_tensor(ptr, layout)
     }
@@ -1119,10 +1129,17 @@ impl TiledMma {
         self.partition_shape(shape.into(), Operand::C)
     }
 
+    /// The modes after the first are each one extent: CuTe DSL flattens them
+    /// (`((2,2),2,4)` where C++ CuTe's `partition_shape_A`, the shape of the
+    /// partition, keeps a nested permutation's `((2,2),2,(2,2))`), and cute-rs
+    /// follows CuTe DSL.
     #[track_caller]
     fn partition_shape(&self, shape: Shape, which: Operand) -> Shape {
         let t = crate::tensor::make_identity_tensor(shape);
-        self.get_slice(0).partition(&t, which).shape().clone()
+        let p = self.get_slice(0).partition(&t, which).shape().clone();
+        let modes: Vec<Shape> =
+            (0..p.rank()).map(|i| if i == 0 { p.mode(i).clone() } else { Tree::Leaf(p.mode(i).product()) }).collect();
+        Tree::Branch(modes)
     }
 
     /// Thread `thr_idx`'s view.
@@ -1239,7 +1256,13 @@ impl ThrMma {
             Operand::C => "partition_fragment_c",
         };
         require_static_fragment_shape(&p, what);
-        let frag = make_compact_fragment_like::<T, U>(&p);
+        // A and B as C++ CuTe's `make_fragment_A/B` (`make_fragment_like`): the
+        // atom's values first, the other modes ordered by the partition's
+        // strides. C as `make_fragment_C` (`make_tensor(shape(partition))`):
+        // compact column-major. CuTe DSL gives both.
+        let layout =
+            if which == Operand::C { compact_col_major(p.shape().clone()) } else { operand_fragment_layout(&p) };
+        let frag = make_fragment_with_layout::<T>(layout);
         if which == Operand::C && self.mma.atom.is_warpgroup() {
             crate::nvgpu::warpgroup::mark_accumulators(frag.register_storage().expect("a register fragment"), T::DTYPE);
         }
@@ -1336,7 +1359,10 @@ impl<U> MmaFragmentInput for Tensor<U> {
     #[track_caller]
     fn fragment_layout(&self, what: &str) -> Layout {
         require_static_fragment_shape(self, what);
-        crate::layout::make_layout_like(self.layout())
+        // Compact column-major whatever the partition's strides, as CuTe DSL's
+        // `make_fragment_C` of a partition is (C++ CuTe's
+        // `make_tensor(shape(partition))`).
+        compact_col_major(self.shape().clone())
     }
 }
 
@@ -1344,16 +1370,70 @@ impl MmaFragmentInput for Layout {
     #[track_caller]
     fn fragment_layout(&self, what: &str) -> Layout {
         self.require_static(what, "register fragments have static shapes");
-        Layout::col_major(self.shape().clone())
+        compact_col_major(self.shape().clone())
     }
 }
 
 impl MmaFragmentInput for Shape {
     #[track_caller]
     fn fragment_layout(&self, what: &str) -> Layout {
-        let l = Layout::col_major(self.clone());
+        let l = compact_col_major(self.clone());
         l.require_static(what, "register fragments have static shapes");
         l
+    }
+}
+
+/// The extents of the leaves of `shape`'s modes after the first (`[1]` for
+/// none), which a TMEM fragment tiles column-major.
+fn tmem_rest_leaves(shape: &Layout) -> Vec<usize> {
+    let rest: Vec<usize> = (1..shape.rank())
+        .flat_map(|i| shape.mode(i).shape().flat_leaves())
+        .map(|e| e.as_static().expect("a static extent"))
+        .collect();
+    if rest.is_empty() { vec![1] } else { rest }
+}
+
+/// `layout`, a TMEM fragment of mode 0 and one mode per leaf of `shape`'s
+/// other modes ([`tmem_rest_leaves`]), with those modes grouped as `shape`'s
+/// are: CuTe DSL keeps a nested rest mode of the partition (`(2,2)` under a
+/// nested permutation) in the fragment.
+fn regroup_rest(layout: Layout, shape: &Layout) -> Layout {
+    if shape.rank() < 2 {
+        return layout;
+    }
+    let mut modes = vec![layout.mode(0)];
+    let mut next = 1;
+    for i in 1..shape.rank() {
+        let n = shape.mode(i).shape().flat_leaves().len();
+        modes.push(if n == 1 {
+            layout.mode(next)
+        } else {
+            Layout::from_modes((next..next + n).map(|j| layout.mode(j)))
+        });
+        next += n;
+    }
+    Layout::from_modes(modes)
+}
+
+/// The compact column-major layout of `shape` with stride 0 for an extent
+/// of 1, as C++ CuTe's and CuTe DSL's `make_layout(shape)` give it.
+fn compact_col_major(shape: Shape) -> Layout {
+    crate::layout::make_layout_like(&Layout::col_major(shape))
+}
+
+/// The layout of an A or B register fragment for the partition `p` (C++
+/// CuTe's `make_fragment_like`, [`make_fragment_like_layout`]): mode 0, the
+/// values of one MMA, compact column-major, and the other modes after it
+/// in the order of `p`'s strides, so that a thread's registers follow the
+/// partition's memory order. A partition with basis strides (of a
+/// coordinate tensor) gives the compact column-major layout of its shape.
+///
+/// [`make_fragment_like_layout`]: crate::make_fragment_like_layout
+fn operand_fragment_layout<U>(p: &Tensor<U>) -> Layout {
+    if p.layout().stride().first_basis().is_some() {
+        compact_col_major(p.shape().clone())
+    } else {
+        crate::layout::make_fragment_like_layout(p)
     }
 }
 

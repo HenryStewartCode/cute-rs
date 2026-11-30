@@ -631,9 +631,12 @@ impl<T: Numeric> CopyAtom<T> {
                     (1, false) => Layout::new((32, 2), (2, 1)),
                     (2, false) => Layout::new((32, (2, 2)), (2, (1, 64))),
                     (4, false) => Layout::new((32, (2, 4)), (2, (1, 64))),
-                    (1, true) => Layout::new(((4, 8), 2), ((16, 1), 8)),
-                    (2, true) => Layout::new(((4, 8), (2, 2)), ((16, 1), (8, 64))),
-                    (4, true) => Layout::new(((4, 8), (2, 4)), ((16, 1), (8, 64))),
+                    // The value mode of a transposed layout starts with `1:1`, the
+                    // extent-1 rest of C++ CuTe's bit layout (`(16,2):(1,128)` bits)
+                    // in elements, as CuTe DSL keeps it.
+                    (1, true) => Layout::new(((4, 8), (1, 2)), ((16, 1), (1, 8))),
+                    (2, true) => Layout::new(((4, 8), (1, 2, 2)), ((16, 1), (1, 8, 64))),
+                    (4, true) => Layout::new(((4, 8), (1, 2, 4)), ((16, 1), (1, 8, 64))),
                     _ => unreachable!(),
                 };
                 (Layout::new(32, 1), src, dst.clone(), dst)
@@ -675,9 +678,12 @@ impl<T: Numeric> CopyAtom<T> {
                     (1, false) => Layout::new((32, 2), (2, 1)),
                     (2, false) => Layout::new((32, (2, 2)), (2, (1, 64))),
                     (4, false) => Layout::new((32, (2, 4)), (2, (1, 64))),
-                    (1, true) => Layout::new(((4, 8), 2), ((16, 1), 8)),
-                    (2, true) => Layout::new(((4, 8), (2, 2)), ((16, 1), (8, 64))),
-                    (4, true) => Layout::new(((4, 8), (2, 4)), ((16, 1), (8, 64))),
+                    // The value mode of a transposed layout starts with `1:1`, the
+                    // extent-1 rest of C++ CuTe's bit layout (`(16,2):(1,128)` bits)
+                    // in elements, as CuTe DSL keeps it.
+                    (1, true) => Layout::new(((4, 8), (1, 2)), ((16, 1), (1, 8))),
+                    (2, true) => Layout::new(((4, 8), (1, 2, 2)), ((16, 1), (1, 8, 64))),
+                    (4, true) => Layout::new(((4, 8), (1, 2, 4)), ((16, 1), (1, 8, 64))),
                     _ => unreachable!(),
                 };
                 (Layout::new(32, 1), regs.clone(), shared, regs)
@@ -688,10 +694,12 @@ impl<T: Numeric> CopyAtom<T> {
                 // CuTe C++'s SM100_U8x{4,8,16}_STSM_T, from bits to bytes: lane `l` byte `q`
                 // of register `m` is memory row `2 (l % 4) + q % 2`, byte `l / 4 + 8 (q / 2)`,
                 // of matrix `m` (128 bytes each).
+                // The value mode starts with `1:1`, as CuTe DSL gives it (see
+                // LdMatrix8x8x16b).
                 let regs = match num {
-                    1 => Layout::new(((4, 8), (2, 2)), ((32, 1), (16, 8))),
-                    2 => Layout::new(((4, 8), (2, 2, 2)), ((32, 1), (16, 8, 128))),
-                    4 => Layout::new(((4, 8), (2, 2, 4)), ((32, 1), (16, 8, 128))),
+                    1 => Layout::new(((4, 8), (1, 2, 2)), ((32, 1), (1, 16, 8))),
+                    2 => Layout::new(((4, 8), (1, 2, 2, 2)), ((32, 1), (1, 16, 8, 128))),
+                    4 => Layout::new(((4, 8), (1, 2, 2, 4)), ((32, 1), (1, 16, 8, 128))),
                     _ => panic!("cute: StMatrix16x8x8bOp stores 1, 2 or 4 matrices, not {num}"),
                 };
                 let shared = match num {
@@ -737,9 +745,11 @@ impl<T: Numeric> CopyAtom<T> {
                     1 => Layout::new(((16, 2), 16), ((16, 0), 1)),
                     _ => Layout::new((32, 16), (16, 1)),
                 };
+                // The value mode starts with `1:1`, as CuTe DSL gives it (see
+                // LdMatrix8x8x16b).
                 let dst = match num {
-                    1 => Layout::new(((4, 8), (4, 2)), ((64, 1), (16, 8))),
-                    _ => Layout::new(((4, 8), (4, 2, 2)), ((64, 1), (16, 8, 256))),
+                    1 => Layout::new(((4, 8), (1, 4, 2)), ((64, 1), (1, 16, 8))),
+                    _ => Layout::new(((4, 8), (1, 4, 2, 2)), ((64, 1), (1, 16, 8, 256))),
                 };
                 (Layout::new(32, 1), src, dst.clone(), dst)
             }
@@ -754,9 +764,11 @@ impl<T: Numeric> CopyAtom<T> {
                     2 => Layout::new(((2, 2, 4, 2), 16), ((16, 128, 32, 0), 1)),
                     _ => Layout::new(((2, 2, 4, 2), 16), ((16, 128, 32, 256), 1)),
                 };
+                // The value mode starts with `1:1`, as CuTe DSL gives it (see
+                // LdMatrix8x8x16b).
                 let dst = match num {
-                    2 => Layout::new(((4, 8), (2, 2, 2)), ((32, 1), (16, 8, 128))),
-                    _ => Layout::new(((4, 8), (2, 2, 4)), ((32, 1), (16, 8, 128))),
+                    2 => Layout::new(((4, 8), (1, 2, 2, 2)), ((32, 1), (1, 16, 8, 128))),
+                    _ => Layout::new(((4, 8), (1, 2, 2, 4)), ((32, 1), (1, 16, 8, 128))),
                 };
                 (Layout::new(32, 1), src, dst.clone(), dst)
             }
@@ -996,7 +1008,19 @@ pub fn make_tiled_copy<T: Numeric>(atom: &CopyAtom<T>, layout_tv: &Layout, tiler
         "cute: layout_tv {layout_tv} reaches index {} outside the {tile}-element tile",
         layout_tv.cosize() - 1
     );
-    TiledCopy { atom: atom.clone(), layout_tv: layout_tv.clone(), tiler }
+    TiledCopy { atom: atom.clone(), layout_tv: layout_tv.clone(), tiler: zero_unit_tilers(tiler) }
+}
+
+/// `tiler` with each one-element mode `1:d` written `1:0`, as CuTe DSL
+/// writes a tiled copy's tiler (`(256:1,1:0)`): the same selection.
+fn zero_unit_tilers(tiler: Tiler) -> Tiler {
+    match tiler {
+        Tree::Leaf(Some(l)) if l.rank() == 1 && l.shape().as_leaf().is_some() && l.size() == 1 => {
+            Tree::Leaf(Some(Layout::new(1, 0)))
+        }
+        Tree::Branch(ts) => Tree::Branch(ts.into_iter().map(zero_unit_tilers).collect()),
+        t => t,
+    }
 }
 
 /// Tile `atom` so that each thread of `thr_layout` (a compact `(m, n) ->

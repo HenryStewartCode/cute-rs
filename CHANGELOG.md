@@ -166,6 +166,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- Register fragments, partition shapes, transposed `ldmatrix` and `stmatrix` layouts, tilers and
+  tensor-memory fragments are written in CuTe DSL's form; every element stays on its thread and
+  no simulated result changes.
 - Composition and the divides on runtime extents compute what CuTe DSL computes at run time and
   no longer take an extent to be large or divisible; no existing kernel changes (one test
   kernel's IR is three operations shorter).

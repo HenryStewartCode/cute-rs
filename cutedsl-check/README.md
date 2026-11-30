@@ -191,33 +191,54 @@ With CuTe DSL 4.8.1 (seed 20261127, 9,604 cases). This check does not pass clean
 
 | | Cases |
 | --- | ---: |
-| same | 7,875 |
+| same | 8,769 |
 | both refuse | 549 |
-| same map | 762 |
+| same map | 4 |
 | DSL refuses | 63 |
 | ill-posed | 170 |
 | we refuse | 5 |
-| differ | 180 |
+| differ | 44 |
 
-No difference found moves an element to another thread. What remains:
+What remains:
 
-* **same map (762):** the same assignment written differently. An extent-1 mode has stride 0
-  in one and a product in the other; for the single-thread mode of the tcgen05 atoms and for
-  WGMMA's C with N = 8, cute-rs follows C++ CuTe, which CuTe DSL differs from; the value mode
-  of the transposed `ldmatrix` and `stmatrix` atoms is nested differently.
-* **differ (180):** the order of a fragment's rest modes (73: cute-rs lays a fragment out
-  column-major, CuTe DSL by the partition's strides, so a thread holds the same elements in
-  another register order); `partition_shape_*` under a nested permutation (64: cute-rs follows
-  C++ CuTe); the sparse A operand of tcgen05, which cute-rs partitions in its compressed
-  `(M, K/2)` form (32); and the tiler of a tiled copy with an extent-1 mode (11).
+* **differ (41) and same map (4):** the sparse A operand of the tcgen05 sparse MMAs. CuTe DSL
+  counts A in logical elements of a sparse element type (`(128,32)` for K = 32, two logical
+  elements to a stored one); cute-rs partitions compressed A as a plain tensor of the stored
+  type, `(M, K/2)` (`src/sparse_elem.rs`). Taking CuTe DSL's form would need sparse tensors
+  through the partitions and the shared-memory descriptors, so it is left.
+* **differ (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor memory,
+  tiled over more than one MMA. These are other TMEM addresses, not another form: cute-rs puts
+  the second MMA tile in lanes 16 to 31 (C++ CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the
+  columns after the first tile. The comparator compares every element of two layouts (it once
+  stopped at 4,096 and counted these as the same map, a replay still takes about a second), so
+  these three are a real difference in tensor-memory placement that only a Blackwell GPU can
+  settle.
 * **we refuse (5):** `tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216. cute-rs
   wants N to be a multiple of 16; CuTe DSL and C++ CuTe take a multiple of 8.
 * **ill-posed (170):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 
-Two faults of form were found in cute-rs and fixed: a tiled MMA's thread mode was nested
+Faults of form found in cute-rs and fixed: a tiled MMA's thread mode was nested
 (`((4,8,4),2)` for `(4,8,4,2)`), and `partition_fragment_a` of a tcgen05 MMA with A in tensor
-memory gave a register fragment instead of the tensor-memory one.
+memory gave a register fragment instead of the tensor-memory one. Later, these forms were brought
+to CuTe DSL's (each keeps every element on the same thread; where C++ CuTe differs, cute-rs
+follows CuTe DSL and says so in a comment):
+
+* A and B register fragments (`partition_fragment_a/b`, `make_fragment_a/b`) order their modes
+  after the first by the partition's strides (C++ `make_fragment_like`), so a thread holds the
+  same elements in another register order; C fragments (`partition_fragment_c`,
+  `make_fragment_c` of a partition, a layout or a shape) are compact column-major whatever the
+  partition's strides. Extent-1 modes of fragments have stride 0.
+* `partition_shape_A/B/C` gives each mode after the first as one extent (`((2,2),2,4)`; C++
+  CuTe keeps a nested permutation's `(2,2)`).
+* The thread mode of a one-CTA tcgen05 atom has stride M (or N) (`(1,(128,64)):(128,(1,128))`;
+  C++ CuTe's is `_0`); WGMMA's C for N = 8 has no extent-1 mode (`((4,8,4),(2,2))`; C++ CuTe's
+  `CLayout_64x8` has `(2,2,1)`).
+* The register side of the transposed `ldmatrix` and `stmatrix` atoms starts its value mode with
+  `1:1` (`((4,8),(1,2)):((16,1),(1,8))`).
+* A tiled copy's tiler writes a one-element mode `1:0`.
+* TMEM fragments keep a nested rest mode of the partition (`(2,2)`) and give extent-1 modes
+  stride 0.
 
 The TMA atoms, the descriptor fragments in shared memory and `make_tmem_copy`, which CuTe DSL
 builds only from real tensors, are compared by `gen_tma.py` (below).
@@ -286,9 +307,9 @@ With CuTe DSL 4.8.1 on the RTX 2000 Ada:
 
 | | TMA atoms | Fragments and TMEM copies |
 | --- | ---: | ---: |
-| same | 984 | 698 |
+| same | 984 | 707 |
 | both refuse | 0 | 36 |
-| same map | 0 | 9 |
+| same map | 0 | 0 |
 | ill-posed | 128 | 0 |
 | differ | 0 | 0 |
 
@@ -297,8 +318,6 @@ With CuTe DSL 4.8.1 on the RTX 2000 Ada:
   encodes the stride in units of 16 bytes and drops the remainder (136 bytes becomes 128), so
   its tensor map reads other rows than the tensor's; cute-rs refuses the atom
   (`TmaStrideNot16` in `src/ill_posed.rs`).
-* **same map (9):** the tcgen05 accumulator of an M = 64 tile, whose two extent-1 modes have
-  stride 1 in cute-rs and 0 in CuTe DSL.
 * **both refuse (36):** `Ld32x32bOp` copies of M = 64 accumulators, and repetitions wider than
   the subtile.
 
@@ -306,6 +325,8 @@ Found and fixed: `tile_to_mma_shape` (and so the tcgen05 `make_smem_layout_a/b/c
 stage mode as `(1,2):(0,S)` where CuTe DSL, like C++ CuTe's `tile_to_shape`, coalesces it to
 `2:S` (`tests/blackwell_layouts.rs`, `tile_to_mma_shape_stages_are_one_mode`); all 27 tcgen05
 shared-memory layouts and their descriptor fragments differed in that nesting.
+The extent-1 modes of the M = 64 accumulators (`make_fragment_C`) had stride 1 where CuTe DSL
+has 0; they now have 0.
 
 What is printed differently and normalised by `cutedsl-check tma`, not counted: CuTe DSL's
 composed layouts swizzle byte addresses and cute-rs's element offsets, so cute-rs's shared-memory

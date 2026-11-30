@@ -227,7 +227,7 @@ fn same_function(a: &str, b: &str) -> bool {
         a.is_static()
             && b.is_static()
             && a.size() == b.size()
-            && (0..a.size().min(4096)).all(|i| {
+            && (0..a.size()).all(|i| {
                 let i = Tree::Leaf(IndexExpr::from(i));
                 value_at(&a, &i) == value_at(&b, &i)
             })
