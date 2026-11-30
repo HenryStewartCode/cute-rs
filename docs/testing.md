@@ -1052,6 +1052,11 @@ the same H100) passed: the 7 Hopper device tests and all 2,015 tests of the work
 pass's own timings, where the card ran faster than in the table, the dense GEMM took 2.11 ms
 and the persistent GEMM 1.86 ms against 2.52 ms for cuBLAS.
 
+A validation pass on 2026-11-30, on an H100 SXM and with the three newest ports in the tree
+(commit 8f43aa9), passed too: the 11 Hopper device tests and all 2,076 tests of the workspace. Its
+timings on that card: the dense GEMM 1.35 ms, the persistent GEMM 1.24 ms and cuBLAS 1.45 ms;
+the FMHA 0.55 ms and PyTorch's attention 0.53 ms.
+
 The three ports written afterwards, timed on 2026-11-30 against CuTe DSL's builds on an H100
 SXM (8192 x 8192 x 8192; the grouped GEMM 8 groups of 4096 x 4096 x 4096; medians of 100
 launches, two alternating rounds):
