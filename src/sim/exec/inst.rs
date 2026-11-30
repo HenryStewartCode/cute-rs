@@ -2015,7 +2015,7 @@ impl<'a> Machine<'a> {
                         (_, None) => terms.fold(cm[r][col], |acc, kk| float::dmma_step(acc, am[r][kk], bm[kk][col])),
                         (_, Some(rule)) => {
                             let (x, y): (Vec<u64>, Vec<u64>) = terms.map(|kk| (am[r][kk], bm[kk][col])).unzip();
-                            if model == MmaModel::Hopper && ta.is_narrow_float() {
+                            if matches!(model, MmaModel::Hopper | MmaModel::Blackwell) && ta.is_narrow_float() {
                                 float::hopper_fp8_mma(rule, (ta, tb), tc, cm[r][col], &x, &y)
                             } else {
                                 float::tensor_core_dot(rule, (ta, tb), tc, cm[r][col], &x, &y)
@@ -2035,7 +2035,8 @@ impl<'a> Machine<'a> {
 /// for [`MmaModel::Sequential`]), from the fits [`MmaModel`] describes.
 fn mma_rule(model: MmaModel, kind: MmaKind) -> Option<float::BlockSum> {
     let (ab, _, acc) = kind.dtypes();
-    let hopper = model == MmaModel::Hopper;
+    // A B200's `mma.sync` gives the H100's results.
+    let hopper = matches!(model, MmaModel::Hopper | MmaModel::Blackwell);
     let (block, align, frac) = match ab {
         _ if model == MmaModel::Sequential || acc == DType::F64 => return None,
         // The H100 has no FP8 `mma.sync`: two Float16 MMAs by its Float16 rule

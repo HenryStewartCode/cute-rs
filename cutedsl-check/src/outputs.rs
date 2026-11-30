@@ -39,6 +39,12 @@ use cute::prelude::*;
 
 #[path = "../../examples/ampere_sgemm.rs"]
 mod ampere_sgemm;
+#[path = "../../examples/blackwell_dense_gemm.rs"]
+mod blackwell_dense_gemm;
+#[path = "../../examples/blackwell_fp16_gemm.rs"]
+mod blackwell_fp16_gemm;
+#[path = "../../examples/blackwell_nvfp4_gemm.rs"]
+mod blackwell_nvfp4_gemm;
 #[path = "../../examples/block_reduce.rs"]
 mod block_reduce;
 #[path = "../../examples/call_bypass_dlpack.rs"]
@@ -47,6 +53,8 @@ mod call_bypass_dlpack;
 mod cp_async_mbarrier_arrive;
 #[path = "../../examples/cta_norm.rs"]
 mod cta_norm;
+#[path = "../../examples/cute_ext_dense_gemm_persistent.rs"]
+mod cute_ext_dense_gemm_persistent;
 #[path = "../../examples/cute_ext_memcpy.rs"]
 mod cute_ext_memcpy;
 #[path = "../../examples/cute_ext_sgemm.rs"]
@@ -408,6 +416,10 @@ fn runner(example: &str) -> Option<Runner> {
         "hopper_fp8_2xacc_gemm" => run_hopper_fp8_2xacc_gemm,
         "hopper_fp8_gelu_gemm" => run_hopper_fp8_gelu_gemm,
         "hopper_grouped_gemm" => run_hopper_grouped_gemm,
+        "blackwell_fp16_gemm" => run_blackwell_fp16_gemm,
+        "blackwell_dense_gemm" => run_blackwell_dense_gemm,
+        "blackwell_nvfp4_gemm" => run_blackwell_nvfp4_gemm,
+        "cute_ext_dense_gemm_persistent" => run_cute_ext_dense_gemm_persistent,
         "warp_named_barrier" => run_warp_named_barrier,
         "pipeline_software_fill" => run_pipeline_software_fill,
         "cp_async_mbarrier_arrive" => run_cp_async_mbarrier_arrive,
@@ -952,6 +964,129 @@ fn run_hopper_persistent_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Ve
     args[6] = sentinel_arg(case, "c");
     let cfg = gemm.launch(m, n, l, case.param("clusters"));
     Ok(vec![simple("hopper_persistent_gemm", launch(dev, &gemm.build(), cfg, &args, sim)?, &[6], vec![reference])])
+}
+
+/// `m`, `n`, `k`, then A and B as recorded and the output's sentinel: the arguments of every
+/// Blackwell GEMM port here.
+fn blackwell_gemm_args(case: &Case, out: &str) -> Vec<KernelArg> {
+    let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+    vec![
+        KernelArg::scalar(m as i32),
+        KernelArg::scalar(n as i32),
+        KernelArg::scalar(k as i32),
+        case.input("a").arg(),
+        case.input("b").arg(),
+        sentinel_arg(case, out),
+    ]
+}
+
+fn run_blackwell_fp16_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use blackwell_fp16_gemm::*;
+    let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+    let which: String = case.param("which");
+    let (kernel, cfg) = match which.as_str() {
+        "fp16_gemm_0" => (FP16_GEMM_0.build(), FP16_GEMM_0.launch(m, n)),
+        "fp16_gemm_1" => (FP16_GEMM_1.build(), FP16_GEMM_1.launch(m, n)),
+        ws => {
+            let cfg = match ws {
+                "fp16_gemm_2" => FP16_GEMM_2,
+                "fp16_gemm_3" => FP16_GEMM_3,
+                "fp16_gemm_3_1" => FP16_GEMM_3_1,
+                "fp16_gemm_4" => FP16_GEMM_4,
+                _ => return Err(format!("no port of `{ws}`")),
+            };
+            let clusters = case.params.get("clusters").map_or(1, |c| c.parse().expect("a number"));
+            (cfg.build(), cfg.launch(m, n, clusters))
+        }
+    };
+    let args = blackwell_gemm_args(case, "c");
+    let reference = gemm_reference(m, n, k, &case.input("a").f64s(), &case.input("b").f64s());
+    Ok(vec![simple("blackwell_fp16_gemm", launch(dev, &kernel, cfg, &args, sim)?, &[5], vec![reference])])
+}
+
+fn run_blackwell_dense_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use blackwell_dense_gemm::{DENSE_GEMM_1CTA, DenseGemm};
+    let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+    let c_m = case.param::<String>("c_major") == "m";
+    let cfg = DenseGemm {
+        name: "blackwell_dense_gemm",
+        use_2cta_instrs: case.param::<String>("two_cta") == "true",
+        mma_tiler_mn: pair(case, "tile"),
+        cluster_shape_mn: pair(case, "cluster"),
+        c_layout: if c_m { cute::utils::LayoutEnum::COL_MAJOR } else { cute::utils::LayoutEnum::ROW_MAJOR },
+        ..DENSE_GEMM_1CTA
+    };
+    let kernel = match Ty::parse(&case.param::<String>("c"))? {
+        Ty::F16 => cfg.build::<F16>(),
+        Ty::F32 => cfg.build::<f32>(),
+        t => return Err(format!("C of {t:?} is not ported")),
+    };
+    let args = blackwell_gemm_args(case, "c");
+    let (a, b) = (case.input("a").f64s(), case.input("b").f64s());
+    let reference = batched_gemm_reference((m, n, k, 1), &a, &b, (false, false, c_m));
+    Ok(vec![simple("blackwell_dense_gemm", launch(dev, &kernel, cfg.launch(m, n), &args, sim)?, &[5], vec![reference])])
+}
+
+fn run_blackwell_nvfp4_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use blackwell_nvfp4_gemm::{AbDtype, NVFP4_GEMM_0, decode_e2m1, decode_sf, sf_offset, typed};
+    let cfg = NVFP4_GEMM_0;
+    let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+    // Two E2M1 codes a byte, the even element in the low nibble.
+    let codes = |name: &str| -> Vec<u8> { case.input(name).bytes.iter().flat_map(|&b| [b & 15, b >> 4]).collect() };
+    let (a, b) = (codes("a"), codes("b"));
+    let (sfa, sfb) = (&case.input("sfa").bytes, &case.input("sfb").bytes);
+    let args = vec![
+        KernelArg::scalar(m as i32),
+        KernelArg::scalar(n as i32),
+        KernelArg::scalar(k as i32),
+        typed::<AbDtype>(&a),
+        typed::<AbDtype>(&b),
+        typed::<F8E4M3FN>(sfa),
+        typed::<F8E4M3FN>(sfb),
+        sentinel_arg(case, "c"),
+    ];
+    // The f64 reference, decoding the codes and the scale factors in their blocked layout.
+    let vs = cfg.sf_vec_size;
+    let dec = |codes: &[u8], sf: &[u8], rows: usize| -> Vec<f64> {
+        (0..rows * k)
+            .map(|i| {
+                let (r, kk) = (i / k, i % k);
+                decode_e2m1(codes[i]) as f64 * decode_sf(sf[sf_offset(r, kk / vs, k, vs)], cfg.sf_dtype) as f64
+            })
+            .collect()
+    };
+    let reference = gemm_reference(m, n, k, &dec(&a, sfa, m), &dec(&b, sfb, n));
+    Ok(vec![simple(
+        "blackwell_nvfp4_gemm",
+        launch(dev, &cfg.build(), cfg.launch(m, n), &args, sim)?,
+        &[7],
+        vec![reference],
+    )])
+}
+
+fn run_cute_ext_dense_gemm_persistent(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use cute_ext_dense_gemm_persistent::{ONE_SM, PersistentDenseGemmConfig};
+    let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+    let fallback: String = case.param("fallback");
+    let cfg = PersistentDenseGemmConfig {
+        name: "cute_ext_dense_gemm_persistent",
+        mn_tiler: pair(case, "tile"),
+        use_2cta_instrs: case.param::<String>("two_cta") == "true",
+        cluster_shape_mn: pair(case, "cluster"),
+        fallback_cluster_shape_mn: (fallback != "none").then(|| pair(case, "fallback")),
+        swizzle_size: case.param("swizzle"),
+        raster_along_m: case.param::<String>("raster_m") == "true",
+        ..ONE_SM
+    };
+    let args = blackwell_gemm_args(case, "d");
+    let reference = gemm_reference(m, n, k, &case.input("a").f64s(), &case.input("b").f64s());
+    let launch_cfg = cfg.launch(m, n, case.param("clusters"));
+    Ok(vec![simple(
+        "cute_ext_dense_gemm_persistent",
+        launch(dev, &cfg.build(), launch_cfg, &args, sim)?,
+        &[5],
+        vec![reference],
+    )])
 }
 
 fn run_hopper_fp8_2xacc_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {

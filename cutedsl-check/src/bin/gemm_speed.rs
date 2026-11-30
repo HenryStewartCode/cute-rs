@@ -44,6 +44,15 @@
 #[path = "../../../examples/ampere_sgemm.rs"]
 mod ampere_sgemm;
 #[cfg(feature = "cuda")]
+#[path = "../../../examples/blackwell_dense_gemm.rs"]
+mod blackwell_dense_gemm;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/blackwell_fp16_gemm.rs"]
+mod blackwell_fp16_gemm;
+#[cfg(feature = "cuda")]
+#[path = "../../../examples/cute_ext_dense_gemm_persistent.rs"]
+mod cute_ext_dense_gemm_persistent;
+#[cfg(feature = "cuda")]
 #[path = "../../../examples/hopper_fmha.rs"]
 mod hopper_fmha;
 #[cfg(feature = "cuda")]
@@ -84,8 +93,9 @@ fn main() {
 #[cfg(feature = "cuda")]
 mod speed {
     use super::{
-        ampere_sgemm, hopper_fmha, hopper_fp8_2xacc_gemm, hopper_fp8_gelu_persistent_gemm, hopper_gemm,
-        hopper_grouped_gemm, hopper_persistent_gemm, tensorop_gemm,
+        ampere_sgemm, blackwell_dense_gemm, blackwell_fp16_gemm, cute_ext_dense_gemm_persistent, hopper_fmha,
+        hopper_fp8_2xacc_gemm, hopper_fp8_gelu_persistent_gemm, hopper_gemm, hopper_grouped_gemm,
+        hopper_persistent_gemm, tensorop_gemm,
     };
     use cute::cuda::{CudaContext, DeviceArg, EventFlags};
     use cute::prelude::*;
@@ -336,8 +346,103 @@ mod speed {
                 })
             }
             "fp8x2" | "fp8gelu" => fp8(case, family, variant, (m, n, k)),
+            "bwtut" | "bwdense" | "bwext" => blackwell(case, family, variant, (m, n, k)),
             f => Err(format!("{case}: no family {f}")),
         }
+    }
+
+    /// `max_active_clusters` of clusters of `size` CTAs on device 0.
+    fn device_clusters(size: usize) -> Result<u32, String> {
+        cute::cuda::HardwareInfo::new(0)
+            .and_then(|hw| hw.get_max_active_clusters(size as u32, None))
+            .map_err(|e| e.to_string())
+    }
+
+    /// The Blackwell GEMMs, all `C = A B^T` with K-major Float16 A and B, a Float32 accumulator
+    /// and a row-major C: `bwtut.G` the tutorial `fp16_gemm_G.py` (G `0`, `1`, `2`, `3`, `3_1`,
+    /// `4`), `bwdense.V` dense_gemm.py with the TMA-store epilogue and Float16 C (V `1cta`,
+    /// `2cta` or `mc`, the port's three configurations), `bwext.V` cute_ext's persistent GEMM
+    /// with Float32 D (V `1sm`, `2sm`, `mc` or `fb`, its four configurations, options `sN` the mainloop stages and `tMxN` the MMA tile).
+    fn blackwell(case: &str, family: &str, variant: &str, (m, n, k): (usize, usize, usize)) -> Result<Problem, String> {
+        let a_arg = hopper_gemm::buffer(DType::F16, &uniform(m * k, 1));
+        let b_arg = hopper_gemm::buffer(DType::F16, &uniform(n * k, 2));
+        let (a, b) = (a_arg.to_f32(), b_arg.to_f32());
+        let mut out_ty = DType::F16;
+        let (kernel, launch) = match (family, variant) {
+            ("bwtut", "0") => (blackwell_fp16_gemm::FP16_GEMM_0.build(), blackwell_fp16_gemm::FP16_GEMM_0.launch(m, n)),
+            ("bwtut", "1") => (blackwell_fp16_gemm::FP16_GEMM_1.build(), blackwell_fp16_gemm::FP16_GEMM_1.launch(m, n)),
+            ("bwtut", v) => {
+                use blackwell_fp16_gemm::*;
+                let cfg = match v {
+                    "2" => FP16_GEMM_2,
+                    "3" => FP16_GEMM_3,
+                    "3_1" => FP16_GEMM_3_1,
+                    "4" => FP16_GEMM_4,
+                    _ => return Err(format!("{case}: no tutorial GEMM {v}")),
+                };
+                let (cx, cy, cz) = cfg.cluster_shape_mnk;
+                (cfg.build(), cfg.launch(m, n, device_clusters(cx * cy * cz)?))
+            }
+            ("bwdense", v) => {
+                use blackwell_dense_gemm::*;
+                // `V+tMxN`: the MMA tile.
+                let (v, opts) = options(v);
+                let mut cfg = match v {
+                    "1cta" => DENSE_GEMM_1CTA,
+                    "2cta" => DENSE_GEMM_2CTA,
+                    "mc" => DENSE_GEMM_2CTA_MULTICAST,
+                    _ => return Err(format!("{case}: no dense GEMM configuration {v}")),
+                };
+                for o in opts {
+                    match o {
+                        o if o.starts_with('t') => cfg.mma_tiler_mn = pair(o)?,
+                        o => return Err(format!("{case}: no dense GEMM option {o}")),
+                    }
+                }
+                (cfg.build::<F16>(), cfg.launch(m, n))
+            }
+            ("bwext", v) => {
+                use cute_ext_dense_gemm_persistent::*;
+                // `V+sN+tMxN`: the mainloop stages and the MMA tile.
+                let (v, opts) = options(v);
+                let mut cfg = match v {
+                    "1sm" => ONE_SM,
+                    "2sm" => TWO_SM,
+                    "mc" => TWO_SM_MULTICAST,
+                    "fb" => ONE_SM_FALLBACK,
+                    _ => return Err(format!("{case}: no cute_ext configuration {v}")),
+                };
+                for o in opts {
+                    match o {
+                        o if o.starts_with('s') => {
+                            cfg.mainloop_stage = o[1..].parse().map_err(|e| format!("{case}: {e}"))?
+                        }
+                        o if o.starts_with('t') => cfg.mn_tiler = pair(o)?,
+                        o => return Err(format!("{case}: no cute_ext option {o}")),
+                    }
+                }
+                out_ty = DType::F32;
+                let (cm, cn) = cfg.cluster_shape_mn;
+                (cfg.build(), cfg.launch(m, n, device_clusters(cm * cn)?))
+            }
+            _ => return Err(format!("{case}: no Blackwell GEMM {family}.{variant}")),
+        };
+        Ok(Problem {
+            kernel,
+            launch,
+            args: vec![
+                KernelArg::ScalarI32(m as i32),
+                KernelArg::ScalarI32(n as i32),
+                KernelArg::ScalarI32(k as i32),
+                a_arg,
+                b_arg,
+                hopper_gemm::buffer(out_ty, &vec![0.0; m * n]),
+            ],
+            out: 5,
+            check: gemm_check(a, b, (m, n, k), Box::new(|c| c.to_f32())),
+            tol: 1e-3,
+            flops: 2.0 * (m * n * k) as f64,
+        })
     }
 
     /// The options shared by the persistent Hopper kernels: `tMxN`, `cMxN`, `swS`, `rn`, and the

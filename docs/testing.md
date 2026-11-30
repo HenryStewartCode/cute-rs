@@ -650,7 +650,8 @@ sm_100, so it is compared by its PTX only.
 
 On an RTX 2000 Ada, 87 of 94 runs are identical to CuTe DSL's bit for bit and 7 differ in
 rounding for a known reason. On an H100, 194 of 221 runs are identical and 27 differ in
-rounding for a known reason; every Hopper GEMM case is identical but five that take `erf`. The comparison found two
+rounding for a known reason; every Hopper GEMM case is identical but five that take `erf`.
+On a B200, all 51 runs of four Blackwell examples are identical. The comparison found two
 faults in the ports, both fixed.
 
 `cutedsl-check/reference/gen_outputs.py` runs NVIDIA's examples under CuTe DSL 4.8.1 on a GPU
@@ -746,7 +747,21 @@ and +3.0e-8 with the device compiler's fused multiply-adds, so the device return
 multiple of x where the simulator returns -0. The saved inputs and outputs confirm it
 (`cutedsl-check/README.md`).
 
-Blackwell examples have not been compared this way.
+#### On a B200
+
+On 2026-11-30 four Blackwell examples were compared the same way on a B200, in Float16 with
+random inputs. All 51 runs are identical to CuTe DSL's bit for bit:
+
+| Port | Cases | Identical |
+| --- | ---: | ---: |
+| `blackwell_fp16_gemm` (the tutorial's `fp16_gemm_0` to `_4`, with `3_1`) | 18 | 18 |
+| `blackwell_dense_gemm` (one CTA, a CTA pair, 2 x 2 with multicast; Float16 and Float32 C, both majors of C, ragged sizes) | 21 | 21 |
+| `cute_ext_dense_gemm_persistent` (1SM, 2SM, 2 x 2, preferred and fallback clusters) | 9 | 9 |
+| `blackwell_nvfp4_gemm` (UE4M3 scale factors) | 3 | 3 |
+
+Not compared: the mixed-input GEMM, NVFP4 with UE8M0 factors, `nvfp4_gemm_1`, `fp16_gemm_5`
+and `_6`, the custom-epilogue examples and the rest of `blackwell/kernel`.
+
 
 ## The simulator against real GPUs
 
@@ -978,8 +993,9 @@ compared.
 On an RTX 2000 Ada the Ampere tensor-core GEMM, and on an H100 the Hopper GEMMs and the FMHA,
 now run level with CuTe DSL 4.8.1's builds of the originals. In both cases the earlier gap was
 parts of the originals' designs that the ports had left out, not code generation, and nothing
-in the compiler was changed. On a B200 the Blackwell ports are slower than CuTe DSL's builds
-([Results on a B200](#results-on-a-b200)).
+in the compiler was changed. On a B200 the tutorial tcgen05 GEMMs are level and the `cute_ext`
+persistent GEMM within about 10%; the dense GEMM example is 23 to 45% slower, for a cause not
+yet found ([Speed of the Blackwell kernels](#speed-of-the-blackwell-kernels-on-a-b200)).
 
 ### Speed of the Ampere GEMMs on an RTX 2000 Ada
 
@@ -1098,6 +1114,53 @@ the FMHA about 30% longer than PyTorch's attention:
 | Persistent GEMM | 2.15 ms (511 TFLOP/s) | |
 | FMHA, causal, batch 4, 16 heads, 4,096 tokens, head dimension 64 | 0.69 ms (199 TFLOP/s) | PyTorch 0.52 ms (262 TFLOP/s) |
 
+### Speed of the Blackwell kernels on a B200
+
+On 2026-11-30 the Blackwell ports were timed beside CuTe DSL 4.8.1's builds of the originals
+on a B200, as on the H100: 8192 x 8192 x 8192 in Float16 on the same random inputs, 20
+warm-up and 100 timed launches, the two sides in alternating rounds. The GPU was shared with
+other work in turns and medians moved by up to 10% between rounds, so the table gives minima,
+in milliseconds:
+
+| Kernel | cute-rs | CuTe DSL's build |
+|---|---|---|
+| Tutorial GEMM `fp16_gemm_0` | 0.90 | 0.86 |
+| Tutorial GEMM `fp16_gemm_1` | 0.90 | 0.80 |
+| Tutorial GEMM `fp16_gemm_2` | 0.78 | 0.79 |
+| Tutorial GEMM `fp16_gemm_3` | 0.77 | 0.77 |
+| Tutorial GEMM `fp16_gemm_3_1` | 0.76 | 0.76 |
+| Tutorial GEMM `fp16_gemm_4` | 0.73 | 0.71 |
+| Dense GEMM, one CTA | 1.37 | 1.12 |
+| Dense GEMM, CTA pair | 1.44 | 0.98 |
+| Dense GEMM, 2 x 2 with multicast | 1.64 | 1.07 |
+| `cute_ext` persistent GEMM, 1SM | 2.08 | 1.94 |
+| `cute_ext` persistent GEMM, 2SM | 2.21 (6.22 before the fix below) | 1.96 |
+| `cute_ext` persistent GEMM, 2SM, 2 x 2 | 2.60 (7.05 before) | 2.34 |
+| `cute_ext` persistent GEMM, preferred and fallback clusters | 1.97 | 1.86 |
+| cuBLAS (`torch.matmul`) | | 0.69 |
+
+**The tutorial GEMMs are level** with CuTe DSL's builds from `fp16_gemm_2` on. The 15 to 30%
+gap in the first B200 run ([below](#results-on-a-b200)) was a difference of measurement: there
+CuTe DSL's side was timed on all-ones inputs over 20 launches.
+
+**The `cute_ext` GEMM in CTA pairs was three times slower, and is fixed.** The second CTA's
+producer told the leader that its loads were issued with `mbarrier.arrive.release.cluster`.
+The compiler puts a full memory barrier before that arrive, which waits for the thread's TMA
+loads to land, so the pair ran one k-tile at a time: more stages changed nothing, and the
+time per k-tile did not depend on the tile. CuTe DSL's arrive is relaxed, and the port's now
+is too (`src/cute_ext/pipeline_ops.rs`; that thread writes nothing the consumer reads). About
+10% remains.
+
+**The dense GEMM is still 23 to 45% slower, and the cause is not found.** What the
+measurements show: the gap is in the time one CTA takes in its main loop (a single wave of one
+CTA per SM is 1.3 times slower); it grows as the tile shrinks, and at the tutorial's 128 x 256
+tile the port is within 9%, as tutorial 0 is, whose main loop is the same; both sides scale
+alike from 148 to 592 CTAs, so neither fits more CTAs on an SM. Ruled out by measurement: the
+stage count, tile, cluster and grid (the same as the original's), the fence inside the
+`try_wait` loop, the L2 promotion of the tensor maps, a fence before the producer's arrive,
+and a peer arrive like the one above. The two sides' PTX main loops are alike, but the
+machine code is 1,288 instructions against 664.
+
 ## The hardware runs
 
 ### Results on a B200
@@ -1151,9 +1214,9 @@ overhead included); cuBLAS is `torch.matmul`.
 The NVFP4 GEMM takes 0.46-0.52 ms in cute-rs (about 2,100 TFLOP/s); CuTe DSL's example
 reports 0.21 ms, but with a cold cache and a different iteration count, so the two are not
 like for like. Raising LLVM's loop-unrolling limit (which unrolls the TMA load loops)
-changed none of the cute-rs times. Why CuTe DSL's builds are faster is not known yet. The
-Blackwell ports have not been gone through for missing parts of the originals' designs, as
-the Ampere and Hopper ports were.
+changed none of the cute-rs times. A second run on 2026-11-30
+([Speed of the Blackwell kernels](#speed-of-the-blackwell-kernels-on-a-b200)) timed both
+sides alike: the tutorial GEMMs are level, and the dense GEMM's gap is real and still open.
 
 ### Results on an H100
 

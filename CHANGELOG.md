@@ -6,6 +6,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- `cute_ext` pipelines: a peer CTA's TMA and CLC producers arrive `.relaxed.cluster`, as CuTe
+  DSL's do. With `release`, the compiler's memory barrier before the arrive made a CTA pair run
+  one k-tile at a time: the 2SM persistent GEMM took 6.2 ms on a B200 and now takes 2.2 ms
+  (CuTe DSL's build 2.0 ms).
 - The simulator's `multimem.ld_reduce` returns the NaN a pair of H100s returns for a NaN sum
   (`0x7fffffff`, or `0x7fff` for Float16 and BFloat16); it kept the first NaN's sign and payload.
 - `MulticastGroup::new` refuses one device named twice, which the driver answered with an
@@ -100,6 +104,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check outputs` on a B200: four Blackwell examples, 51 runs, all identical to CuTe
+  DSL's; `gemm_speed` and `time_gemms.py` time the tutorial, dense and `cute_ext` Blackwell
+  GEMMs (`docs/testing.md`).
 - `tests/gpu_multicast.rs`: multicast memory on two NVLink-connected GPUs, run on a pair of
   H100s (`multimem.ld_reduce`, `st` and `red` against the simulator, the all-reduce example with
   both ranks at once, misuse). `examples/all_reduce_two_shot_multimem.rs` runs on the GPUs with

@@ -691,8 +691,123 @@ saved inputs, 21,336 and 29,890 elements have x at or below -3.5; none of the de
 there is zero, and in the BFloat16 case 21,335 of them are x times the fused constant.
 
 Not compared: `redux_sync` kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and
-`cooperative_launch` (the DSL kernels print and write no tensor), `async_pipeline` (a notebook),
-`all_reduce_two_shot_multimem` (several GPUs) and the Blackwell examples (no sm_100 GPU).
+`cooperative_launch` (the DSL kernels print and write no tensor), `async_pipeline` (a notebook)
+and `all_reduce_two_shot_multimem` (several GPUs).
+
+### On a B200
+
+With CuTe DSL 4.8.1 on a B200 (sm_100, 148 SMs), on 2026-11-30: the first comparison of the
+Blackwell ports with NVIDIA's builds. There are 51 cases of 4 ports, recorded by
+`gen_outputs.py` (its sm_100 cases, which it skips on older GPUs; the WGMMA cases run only on
+sm_90) and run by `cutedsl-check outputs`. All 51 are bit-identical, with no rounding
+difference and no fault. The inputs are normal Float16 values, except for the NVFP4 GEMM, whose
+A and B take every E2M1 code and whose UE4M3 scale factors run from 0.25 to 3.25. The ragged
+problems check that both sides clip the same partial tiles. The persistent kernels run with the
+device's `max_active_clusters`.
+
+| Example | Cases | Result |
+| --- | --- | --- |
+| blackwell_fp16_gemm (tutorial `fp16_gemm_0.py` to `fp16_gemm_4.py`) | `fp16_gemm_0` (1 CTA, 128x256 tiles) and `fp16_gemm_1` (CTA pair, 2x1 cluster, multicast) on whole tiles: 128x256x64 to 1024x1024x1024. `fp16_gemm_2` (warp-specialized, TMA store), `fp16_gemm_3` (static persistent), `fp16_gemm_3_1` (CLC) and `fp16_gemm_4` (preferred 2x4 and fallback 2x1 clusters, CLC), each on 256x256x128 (512x1024x128 for `fp16_gemm_4`), 1000x1528x520 and 2048x2048x1024 | identical (18 of 18) |
+| blackwell_dense_gemm (`dense_gemm.py`, `use_tma_store`) | One CTA with 128x128 tiles; a CTA pair with 256x128 tiles in 2x1 and 2x2 (multicast) clusters. Float16 and Float32 C; N-major C and (Float16) M-major C. 21 problems from 128x128x64 to 2048x2048x1024, including ragged ones (200x136x200, 264x264x136, 1000x776x520, 1000x1528x520) | identical (21 of 21) |
+| cute_ext_dense_gemm_persistent (`cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py`) | Float32 D. The port's four configurations: 1SM 128x64 in 1x1; 2SM 256x64 in 2x1 and 2x2; 1SM in 1x2 preferred and 1x1 fallback clusters with swizzle 2 rastering along N. Problems 256x128x128, 200x104x72, 1000x776x520, 2048x2048x1024 | identical (9 of 9) |
+| blackwell_nvfp4_gemm (`nvfp4_gemm_0.py`, called on pointers as its `utils.run` calls it) | Float4E2M1FN A and B, UE4M3 scale factors in CUTLASS's blocked layout, Float16 C; 128x256x256, 256x512x512, 1024x1024x2048 | identical (3 of 3) |
+
+The simulator ran the smallest case of each of the 19 groups. It equals the B200 on the NVFP4
+GEMM. On the Float16 outputs it differs in 0.02% to 0.12% of elements (12 to 648 a case), each
+side's largest error against float64 being the same to three digits. On the Float32 outputs
+(dense GEMM Float32 C, cute_ext D) it differs in 53% to 84% of elements, its largest error 1.2
+to 1.7 times the device's: the tensor cores do not sum in Float32 one product at a time, and
+the simulator does, as with WGMMA on the H100.
+
+Not compared on Blackwell: the mixed-input GEMM (the port is reduced: build-time sizes and its
+own Int4 and scale layouts); the UE8M0 NVFP4 variant (`nvfp4_gemm_0.py` fixes UE4M3);
+`nvfp4_gemm_1.py`, `fp16_gemm_5.py` and `fp16_gemm_6.py` (not ported); the EFC examples;
+`dense_gemm.py` without the TMA store, with batches, or with Float8/Int8/TF32 inputs or M-major
+A and B (not ported); the rest of `blackwell/kernel` (attention, grouped, blockwise, conv,
+distributed, MoE).
+
+Rerun (on the pod, results under `gpu-results/b200-20261130/ports/outputs/`):
+
+    python reference/gen_outputs.py --examples CUTEDSL_EXAMPLES rec \
+        blackwell_fp16_gemm blackwell_dense_gemm cute_ext_dense_gemm_persistent blackwell_nvfp4_gemm
+    cutedsl-check outputs rec --no-sim
+    cutedsl-check outputs rec --sim-only
+
+### Speed on a B200
+
+`gemm_speed` and `reference/time_gemms.py` also time the Blackwell GEMMs, named alike:
+`bwtut.G.MxNxK` (the tutorial `fp16_gemm_G.py`, G `0`, `1`, `2`, `3`, `3_1`, `4`),
+`bwdense.V.MxNxK` (`dense_gemm.py` with the TMA store, V `1cta` 128x128, `2cta` 256x128 in 2x1,
+`mc` 256x128 in 2x2) and `bwext.V.MxNxK` (cute_ext's persistent GEMM with Float32 D, V `1sm`,
+`2sm`, `mc`, `fb`, the port's four configurations); K-major Float16 A and B uniform in [-1, 1),
+row-major C, the device's `max_active_clusters`, each kernel launched 20 times and then 100
+times between CUDA events, under a GPU lock, in alternating rounds with NVIDIA's builds and
+`torch.matmul` (cuBLAS). At 8192 x 8192 x 8192 on 2026-11-30 (ms, median and minimum; the
+medians move by up to 10% between rounds on this shared, power-limited GPU, the minima much
+less):
+
+| Kernel | cute-rs | CuTe DSL 4.8.1 |
+| --- | --- | --- |
+| `fp16_gemm_0` | 0.997 / 0.903 | 0.946 / 0.857 |
+| `fp16_gemm_1` | 1.007 / 0.899 | 0.918 / 0.803 |
+| `fp16_gemm_2` | 0.926-0.977 / 0.781-0.789 | 0.792 / 0.785 |
+| `fp16_gemm_3` | 0.875-0.939 / 0.771-0.779 | 0.880 / 0.767 |
+| `fp16_gemm_3_1` | 0.885 / 0.758 | 0.760 / 0.756 |
+| `fp16_gemm_4` | 0.811 / 0.734 | 0.736 / 0.708 |
+| dense GEMM, one CTA | 1.581-1.605 / 1.372-1.379 | 1.199-1.200 / 1.115-1.118 |
+| dense GEMM, CTA pair | 1.618-1.640 / 1.449 | 1.090-1.149 / 0.970-1.000 |
+| dense GEMM, CTA pair, 2x2 multicast | 1.675 / 1.636 | 1.163 / 1.069 |
+| cute_ext persistent, 1SM | 2.190 / 2.083 | 2.091 / 1.940 |
+| cute_ext persistent, 2SM (before the fix below) | 6.229 / 6.222 | 2.074 / 1.962 |
+| cute_ext persistent, 2SM (relaxed producer arrivals) | 2.288 / 2.220 | 2.074 / 1.962 |
+| cute_ext persistent, 2SM, 2x2 multicast (before) | 7.077 / 7.048 | 2.399 / 2.335 |
+| cute_ext persistent, 2SM, 2x2 multicast (relaxed) | 2.640 / 2.593 | 2.399 / 2.335 |
+| cute_ext persistent, 1SM, 1x2 preferred and 1x1 fallback | 1.980 / 1.971 | 1.893 / 1.858 |
+| cuBLAS (`torch.matmul`, Float16 C) | | 0.694-0.769 / 0.685-0.695 |
+
+The tutorial GEMMs are level by their minima (`fp16_gemm_2` to `_4` within 0-4%); their medians
+differ by more than the rounds repeat, and the 2026-11-25 gap (0.68 against 0.53 ms) came from
+NVIDIA's builds being timed on `torch.ones` inputs and averaged over 20 launches.
+
+**The 2SM cute_ext GEMM** was three times slower at every size (2048^3, 8192x8192x1024,
+8192^3), and its time did not move with 8 mainloop stages instead of 4 (NVIDIA's fell from 2.07
+to 1.56 ms) nor with a 256x128 tile (the same time per k-tile): the pair ran one k-tile at a
+time. The cause: the TMA producer of the non-leader CTA arrives on the leader's full barrier
+with `mbarrier.arrive.release.cluster`, before which `ptxas` puts a `MEMBAR.ALL.GPU`, which
+waits for that thread's TMA loads to land before the next k-tile is issued. NVIDIA's cute_ext
+arrivals are relaxed. The TMA and CLC producers' peer arrivals are now relaxed
+(`src/cute_ext/pipeline_ops.rs`; their thread wrote nothing the other side reads, the loads'
+bytes complete the phase): 2SM 6.23 to 2.29 ms (NVIDIA 2.07), 2x2 multicast 7.08 to 2.64 ms
+(NVIDIA 2.40), the 1SM configurations unchanged; with 8 stages 2.12 ms against NVIDIA's 1.57, so
+the pair now runs ahead but less far than NVIDIA's. The rest (about 10%) is not explained; the
+epilogue's releases of the accumulator to the leader are still cluster-scope releases from
+every thread (once per tile), a candidate not measured.
+
+**The dense GEMM** (non-persistent, one tile a CTA) is 23-45% slower by the minima, and the
+gap is in the main loop: timed at K = 512, 2048 and 8192, the time per k-tile is 1.8 times
+NVIDIA's (one CTA: 0.35 against 0.19 us a k-tile a wave), the fixed cost per tile 1.3 times
+(3.4 against 2.7 us). Stage count, tile, cluster and grid are the original's for the same
+options. The PTX main loops match NVIDIA's instruction for instruction (TMA loads, `try_wait`
+peeks, MMAs, commits; the DSL's TMA loads carry `.L2::cache_hint` with policy 0); the SASS of
+the one-CTA kernel is 1,288 instructions against 664, with 17 `ELECT`s against 8 (the MMAs are
+issued under an `activemask` election, not `elect.sync`), which is where to look next. Tried
+and measured without effect (not kept): moving the `tcgen05.fence::after_thread_sync` that
+follows each mbarrier wait out of the `try_wait` spin loop, so that `ptxas` emits its
+backing-off wait (NVIDIA's SASS has 11 `NANOSLEEP`s against cute-rs's 1); 256-byte L2 promotion
+in the TMA descriptors; no `tcgen05.fence::before_thread_sync` before the producer's
+`arrive.expect_tx` (the MMAs are issued by the same warp; 0.404 ms at 8192x8192x2048 either
+way). The gap grows as the tile shrinks, with the tile count: at 8192x8192x2048 (one CTA,
+`bwdense.1cta+tMxN`) 128x256 0.244 against 0.224 ms (as our tutorial `fp16_gemm_0`, the same
+main loop on a 128x256 tile: 0.240 against 0.220), 128x128 0.404 against 0.248, 128x64 0.766
+against 0.355. The two ports' PTX main loops are alike (prologue loads, try_wait, expect_tx, two
+TMA loads, four MMAs, commit); `fp16_gemm_2` to `_4`, which are level, are persistent and
+warp-specialised, so the cost looks tied to each CTA's start and end or to the main loop of a
+small tile on a non-persistent grid, not yet separated. It is not co-residency: grids of
+exactly 148, 296 and 592 one-CTA 128x128 tiles (K = 8192) take 0.054, 0.101 and 0.195 ms in
+cute-rs and 0.041, 0.072 and 0.136 ms in NVIDIA's build, both about doubling per doubling, so
+one wave of CTAs is already 1.3 times slower (0.42 against 0.32 us a k-tile). Saved logs, SASS
+and the tried patch:
+`gpu-results/b200-20261130/ports/speed/`.
 
 ## What it does not cover
 
@@ -702,5 +817,5 @@ tensor maps are compared only as far as their bytes were decoded (rank, extents,
 swizzle), of static tensors, and only for tiled TMA atoms (no im2col, gather or reduction
 stores); the CLC scheduler is compared on the host, by the tiles it starts each CTA on and by
 its PTX, not in a run. Beyond these, the atoms, the special instructions of the example kernels and the
-outputs of those that run on sm_89 and sm_90, nothing is compared: not what the Blackwell
-kernels compute, and not the rest of the code generated.
+outputs of those that run on sm_89, sm_90 and sm_100, nothing is compared: not the rest of the
+code generated.

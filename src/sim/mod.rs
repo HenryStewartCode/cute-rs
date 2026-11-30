@@ -503,7 +503,7 @@ pub struct SimOptions {
     /// collector that always holds the filled tile.
     pub collector_source_check: bool,
     /// Whose tensor-core arithmetic `mma.sync` follows: [`MmaModel::Ada`] by default, or
-    /// what the environment variable `CUTE_RS_SIM_MMA` names (`ada`, `hopper` or
+    /// what the environment variable `CUTE_RS_SIM_MMA` names (`ada`, `hopper`, `blackwell` or
     /// `sequential`), so that a whole test suite, the cross-check's replay of a saved run and
     /// its triage can be simulated as one GPU computes.
     pub mma_model: MmaModel,
@@ -522,7 +522,8 @@ pub struct SimOptions {
 /// The models were fitted to every `mma.sync` and `wgmma` result of the random kernels run on
 /// each GPU (`tests/random_kernels`), and the kernel's target does not choose them: an sm_89
 /// kernel running on an H100 gives the H100's results. `tcgen05.mma` is summed in the order of
-/// K in Float32 under every model, and so is `wgmma` under the models of GPUs without it.
+/// K in Float32 under every model but [`MmaModel::Blackwell`], and `wgmma` under the models
+/// other than [`MmaModel::Hopper`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MmaModel {
@@ -543,6 +544,14 @@ pub enum MmaModel {
     /// it, whose Float32 sums keep 13 bits of fraction (C's low bits are lost even when every
     /// product is zero); a Float16 sum that rounds to zero is +0, and integer kinds are exact.
     Hopper,
+    /// A B200 (sm_100a): `mma.sync` as [`MmaModel::Hopper`] (every result of the random
+    /// kernels of the sm_89 and sm_90 generators run on a B200 reproduces under it, FP8
+    /// included), and `tcgen05.mma` one block for the whole instruction (16 products of
+    /// Float16 or BFloat16, 8 of TF32, 32 of FP8), cut 25 bits below the largest; the
+    /// Float32 sum is cut toward zero (all 23 bits of fraction kept), a Float16 sum rounded to
+    /// nearest even, and +0 when it rounds to zero; Int8 kinds are exact. The block-scaled
+    /// kinds are not fitted and keep the simulator's order. There is no `wgmma` on sm_100.
+    Blackwell,
     /// No GPU's: each product, exact, is added to the Float32 sum in the order of K with
     /// one rounding to nearest even (the Float16 result is rounded from it at the end), and
     /// a Float64 product and sum are rounded apart, with the host's NaNs. A NaN result of the
@@ -555,16 +564,17 @@ impl MmaModel {
     ///
     /// # Panics
     ///
-    /// If the variable holds anything other than `ada`, `hopper` or `sequential` (or `sm_89`
-    /// and `sm_90`).
+    /// If the variable holds anything other than `ada`, `hopper`, `blackwell` or `sequential`
+    /// (or `sm_89`, `sm_90` and `sm_100`).
     pub fn from_env() -> MmaModel {
         static MODEL: std::sync::OnceLock<MmaModel> = std::sync::OnceLock::new();
         *MODEL.get_or_init(|| match std::env::var("CUTE_RS_SIM_MMA").as_deref() {
             Err(_) | Ok("") => MmaModel::default(),
             Ok("ada" | "sm_89") => MmaModel::Ada,
             Ok("hopper" | "sm_90") => MmaModel::Hopper,
+            Ok("blackwell" | "sm_100") => MmaModel::Blackwell,
             Ok("sequential") => MmaModel::Sequential,
-            Ok(other) => panic!("CUTE_RS_SIM_MMA={other}: the simulator knows ada, hopper and sequential"),
+            Ok(other) => panic!("CUTE_RS_SIM_MMA={other}: the simulator knows ada, hopper, blackwell and sequential"),
         })
     }
 }

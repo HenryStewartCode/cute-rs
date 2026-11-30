@@ -1009,6 +1009,34 @@ pub(super) fn tensor_core_dot(rule: BlockSum, ab: (DType, DType), acc_ty: DType,
     products.chunks(rule.block.max(1)).fold(c, |acc, chunk| block_step(rule, acc_ty, acc, chunk))
 }
 
+/// How the tensor cores of `model` sum a floating-point `tcgen05.mma` of operand type `a` and
+/// `k` products per instruction, or `None` for the simulator's own order (every model but
+/// [`MmaModel::Blackwell`](crate::sim::MmaModel::Blackwell)). On a B200 the whole instruction
+/// is one block (16 products of Float16 or BFloat16, 8 of TF32, 32 of FP8), cut 25 bits
+/// below the largest, the Float32 sum cut toward zero with all 23 bits of fraction; a
+/// Float16 sum is rounded to nearest even and is +0 when it rounds to zero.
+pub(super) fn umma_rule(model: crate::sim::MmaModel, k: usize) -> Option<BlockSum> {
+    (model == crate::sim::MmaModel::Blackwell).then_some(BlockSum {
+        block: k,
+        align: 25,
+        frac: 23,
+        positive_zero: true,
+    })
+}
+
+/// The bits of the operand value `x` of type `ty` as [`tensor_core_dot`] takes them: the
+/// type of the bits (Float32 for TF32) and the bits (`x` is a value of the type).
+pub(super) fn operand_bits(ty: DType, x: f64) -> (DType, u64) {
+    match ty {
+        DType::TF32 | DType::F32 => (DType::F32, (x as f32).to_bits() as u64),
+        DType::F16 | DType::BF16 => (ty, round_f64(x.to_bits(), Format::of(ty))),
+        _ => {
+            let f = ty.float_format().expect("a float operand type");
+            (ty, encode(f, x, NarrowRounding::NearestEven, false, false) as u64)
+        }
+    }
+}
+
 /// An FP8 `mma.sync` on an H100, as `ptxas` expands it for sm_90 (the GPU has no FP8
 /// `mma.sync` of its own): A and B are converted to Float16 (exactly), the products of the
 /// elements `k` with `k % 4 < 2` and those with `k % 4 >= 2` are summed by two Float16 MMAs

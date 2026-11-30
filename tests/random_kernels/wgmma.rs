@@ -117,7 +117,7 @@ fn small(ty: DType, k: i32) -> u128 {
 }
 
 /// `count` elements of `ty` by `mode`, as little-endian bytes.
-fn data(ty: DType, count: usize, mode: &str, density: u64, rng: &mut Rng) -> Vec<u8> {
+pub fn data(ty: DType, count: usize, mode: &str, density: u64, rng: &mut Rng) -> Vec<u8> {
     let mut out = Vec::with_capacity(count * ty.bytes());
     for _ in 0..count {
         let bits = match mode {

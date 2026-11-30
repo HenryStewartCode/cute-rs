@@ -270,6 +270,89 @@ def hopper(gen, family, variant, mnk, a_arg, torch_only):
            a_arg.reps), f"rel_err {err:.1e}")
 
 
+def max_active_clusters(size):
+    import cutlass.utils as utils
+
+    torch.zeros(1, device="cuda")
+    return utils.HardwareInfo().get_max_active_clusters(size)
+
+
+def blackwell(gen, family, variant, mnk, a_arg, torch_only):
+    """The Blackwell GEMMs, named as `gemm_speed` names them; K-major Float16 A and B, row-major C."""
+    import cutlass
+    import cutlass.cute as cute
+    from cutlass.cute.runtime import from_dlpack
+
+    m, n, k = mnk
+    a, a_t = mkl(gen, 1, m, k, "f16")
+    b, b_t = mkl(gen, 1, n, k, "f16")
+    a2, b2 = a[:, :, 0], b[:, :, 0]
+    ref = a2.float() @ b2.float().t()
+    if not torch_only:
+        s = stream()
+        if family == "bwtut":
+            mod = load(f"cute/blackwell/tutorial/tutorial_gemm/fp16_gemm_{variant}.py")
+            c = torch.zeros((m, n), dtype=torch.float16, device="cuda")
+            if variant in ("0", "1"):
+                ts = [from_dlpack(t, assumed_align=32).mark_layout_dynamic(leading_dim=1)
+                      .mark_compact_shape_dynamic(mode=1, divisibility=d) for t, d in ((a2, k), (b2, k), (c, n))]
+            else:
+                ts = [from_dlpack(t).mark_layout_dynamic() for t in (a2, b2, c)]
+            extra = {"3": [max_active_clusters(2)], "3_1": [max_active_clusters(2)],
+                     "4": [max_active_clusters(8), max_active_clusters(2)]}.get(variant, [])
+            # The cluster counts are compile-time values: the compiled kernel takes the tensors.
+            fn = cute.compile(mod.host_function, *ts, *extra)
+            run = lambda: fn(*ts)  # noqa: E731
+            out = c
+        elif family == "bwdense":
+            mod = load("cute/blackwell/kernel/dense_gemm/dense_gemm.py")
+            v, *opts = variant.split("+")  # `V[+tMxN]`: the MMA tile
+            tile, cluster, two = {"1cta": ((128, 128), (1, 1), False), "2cta": ((256, 128), (2, 1), True),
+                                  "mc": ((256, 128), (2, 2), True)}[v]
+            for opt in opts:
+                tile = tuple(int(x) for x in opt[1:].split("x"))
+            c, c_t = mkl(gen, 1, m, n, "f16")
+            gemm = mod.DenseGemmKernel(cutlass.Float32, two, tile, cluster, True)
+            fn = cute.compile(gemm, a_t, b_t, c_t, s)
+            run = lambda: fn(a_t, b_t, c_t, s)  # noqa: E731
+            out = c[:, :, 0]
+        elif family == "bwext":
+            sys.path.insert(0, EXAMPLES)
+            mod = load("cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py")
+            # `V[+sN][+tMxN]`: the mainloop stages and the MMA tile.
+            v, *opts = variant.split("+")
+            tile, two, cluster, fallback, swizzle, raster_m = {
+                "1sm": ((128, 64), False, (1, 1), None, 1, True),
+                "2sm": ((256, 64), True, (2, 1), None, 1, True),
+                "mc": ((256, 64), True, (2, 2), None, 1, True),
+                "fb": ((128, 64), False, (1, 2), (1, 1), 2, False)}[v]
+            stages = 4
+            for opt in opts:
+                if opt[0] == "s":
+                    stages = int(opt[1:])
+                elif opt[0] == "t":
+                    tile = tuple(int(x) for x in opt[1:].split("x"))
+            d, d_t = mkl(gen, 1, m, n, "f32")
+            gemm = mod.PersistentDenseGemmKernel(
+                mn_tiler=tile, mma_dtype=(cutlass.Float16, cutlass.Float32), tmem_output_dtype=cutlass.Float32,
+                max_active_clusters=max_active_clusters(cluster[0] * cluster[1]), use_2cta_instrs=two,
+                cluster_shape_mn=cluster, fallback_cluster_shape_mn=fallback,
+                max_active_fallback_clusters=max_active_clusters(fallback[0] * fallback[1]) if fallback else None,
+                swizzle_size=swizzle, raster_along_m=raster_m, mainloop_stage=stages)
+            fn = mod.cute_ext.compile(gemm, a_t, b_t, d_t)
+            fn.engine.initialize()
+            run = lambda: fn(a_t, b_t, d_t)  # noqa: E731
+            out = d[:, :, 0]
+        else:
+            sys.exit(f"no family {family}")
+        times = time_it(run, a_arg.warmup, a_arg.reps)
+        report(f"cutedsl {family}.{variant}.{m}x{n}x{k}", mnk, times, f"rel_err {rel_err(out, ref.double()):.1e}")
+    bt = b2.t()
+    c = torch.matmul(a2, bt)
+    report(f"torch.matmul f16->f16 {m}x{n}x{k}", mnk, time_it(lambda: torch.matmul(a2, bt), a_arg.warmup,
+           a_arg.reps), f"rel_err {rel_err(c, ref.double()):.1e}")
+
+
 def scaled_mm(a, b, out_dtype):
     """`a @ b.T` through cuBLAS for FP8 (`torch._scaled_mm`, scales 1) or Float16 (`torch.matmul`)."""
     if a.dtype in (torch.float16, torch.bfloat16):
@@ -489,6 +572,8 @@ def main():
             grouped(gen, variant, mnk, a, a.torch_only)
         elif family == "fmha":
             fmha(gen, variant, mnk, a, a.torch_only)
+        elif family in ("bwtut", "bwdense", "bwext"):
+            blackwell(gen, family, variant, mnk, a, a.torch_only)
         else:
             sys.exit(f"no family {family}")
 

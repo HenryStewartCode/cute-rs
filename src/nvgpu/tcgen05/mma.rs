@@ -397,7 +397,15 @@ fn tmem_rest_layout(rest: &[usize], first: usize) -> Layout {
 /// `UMMA::tmem_frg_1sm<T>` with the interleaved allocation): `((M, N),
 /// MMA_M, MMA_N, ...) ->` TMEM element offset (lane at a stride of `2^16`
 /// 32-bit columns).
-pub(crate) fn tmem_frg_1sm_layout(m: usize, n: usize, rest: &[usize], bits: usize) -> Layout {
+///
+/// For M = 64 the second tile goes into lanes 16 to 31 of each sub-partition
+/// when `interleave`, else after the first tile's columns. An MMA with A in
+/// tensor memory needs the latter: a B200 (2026-11-30) runs an M = 64 MMA
+/// only with A and D at the same lane (0 or 16), and faults
+/// (`CUDA_ERROR_MISALIGNED_ADDRESS`) with A at lane 0 and D at lane 16,
+/// while every A tile ([`tmem_frg_a_layout`]) starts at lane 0. CuTe DSL
+/// places it after the columns there too.
+pub(crate) fn tmem_frg_1sm_layout(m: usize, n: usize, rest: &[usize], bits: usize, interleave: bool) -> Layout {
     // "Virtual" addresses: data path (lane) stride 1, column stride 128.
     let atom = if m == 64 {
         Layout::new(((16, 4), n), ((1, 32), 128))
@@ -405,7 +413,7 @@ pub(crate) fn tmem_frg_1sm_layout(m: usize, n: usize, rest: &[usize], bits: usiz
         assert_eq!(m, 128, "tcgen05 MMAs with cta_group::1 have M of 64 or 128");
         Layout::new((128, n), (1, 128))
     };
-    let rest_layout = tmem_rest_layout(rest, 1);
+    let rest_layout = tmem_rest_layout(rest, if m == 64 && !interleave { 2 } else { 1 });
     let logical = crate::layout::tiled_product(&atom, &rest_layout);
     let restride = Layout::new((128, 16384), ((1usize << 21) / bits, 32 / bits));
     restride.compose(&logical)
@@ -438,7 +446,8 @@ pub(crate) fn tmem_frg_2sm_layout(m: usize, n: usize, rest: &[usize], bits: usiz
 /// `((M, K), MMA_M, MMA_K, ...) ->` TMEM element offset. For M = 64 the
 /// tiles are not interleaved into the other half of each sub-partition
 /// (CuTe C++ tiles with a stride of 2), so every A tile starts at lane 0,
-/// as the D it multiplies into does.
+/// as the D it multiplies into must (the accumulator of an MMA with A in
+/// tensor memory is not interleaved either: see [`tmem_frg_1sm_layout`]).
 pub(crate) fn tmem_frg_a_layout(m: usize, k: usize, rest: &[usize], bits: usize) -> Layout {
     let atom = if m == 64 {
         Layout::new(((16, 4), k), ((1, 32), 128))
@@ -511,20 +520,27 @@ mod tests {
     fn tmem_accumulator_layouts() {
         let lane = 1 << 16;
         // M = 128: row i in lane i, column j in column j.
-        let l = tmem_frg_1sm_layout(128, 64, &[1, 1], 32);
+        let l = tmem_frg_1sm_layout(128, 64, &[1, 1], 32, true);
         for (row, col) in [(0, 0), (5, 7), (127, 63)] {
             assert_eq!(l.call(row + 128 * col), row * lane + col);
         }
         // Two N tiles: the second after the first's columns.
-        let l = tmem_frg_1sm_layout(128, 64, &[1, 2], 32);
+        let l = tmem_frg_1sm_layout(128, 64, &[1, 2], 32, true);
         assert_eq!(l.call(128 * 64), 64);
         // M = 64: rows 16 q to 16 q + 15 in lanes 32 q onwards.
-        let l = tmem_frg_1sm_layout(64, 32, &[1, 1], 32);
+        let l = tmem_frg_1sm_layout(64, 32, &[1, 1], 32, true);
         for (row, col) in [(0, 0), (17, 3), (63, 31)] {
             assert_eq!(l.call(row + 64 * col), (32 * (row / 16) + row % 16) * lane + col);
         }
+        // M = 64, two M tiles: the second in lanes 16 to 31 (interleaved), or after the
+        // first's 32 columns (A in tensor memory).
+        let l = tmem_frg_1sm_layout(64, 32, &[2, 1], 32, true);
+        assert_eq!(l.call(64 * 32), 16 * lane);
+        let l = tmem_frg_1sm_layout(64, 32, &[2, 1], 32, false);
+        assert_eq!(l.call(64 * 32), 32);
+        assert_eq!(l.call(64 * 32 + 17 + 64 * 3), (32 + 1) * lane + 32 + 3);
         // A 16-bit accumulator: one element per 32-bit column (every other half).
-        let l = tmem_frg_1sm_layout(128, 16, &[1, 1], 16);
+        let l = tmem_frg_1sm_layout(128, 16, &[1, 1], 16, true);
         assert_eq!(l.call(3 + 128 * 5), 3 * 2 * lane + 2 * 5);
     }
 }

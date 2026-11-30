@@ -23,7 +23,9 @@
 //!   element takes one 32-bit column; a 16-bit accumulator takes its low
 //!   half (the simulator writes zero to the high half, which code should not
 //!   rely on). D's columns must be in a live allocation, and its lane field
-//!   0.
+//!   0, or 16 for M = 64 (rows then in lanes `32 q + 16` onwards, as a B200
+//!   does; with A in TMEM, A at lane 16 too, its rows read from the same
+//!   lanes).
 //! * **Arithmetic.** As the WGMMA model: each element starts from D (when
 //!   `enable-input-d`) or 0 and adds the K products in order of K in
 //!   Float32 (products of 16-bit floats are exact), then rounds once to the
@@ -189,6 +191,35 @@ pub(super) fn d_place(kind: UmmaKind, row: usize, col: usize) -> (usize, usize, 
         let nh = kind.n as usize / 2;
         (cta, r + 64 * (col / nh), col % nh)
     }
+}
+
+/// The scale-factor rows of B one data path reads: N, or N / 2 for a CTA
+/// pair's M = 128 MMA (Layout B, the 2x2 data path), whose sub-partitions 0
+/// and 1 compute columns `0..N/2` and 2 and 3 columns `N/2..N`.
+pub(super) fn sf_b_rows(kind: UmmaKind) -> usize {
+    if kind.two_cta && kind.m == 128 && !kind.prims.ws { kind.n as usize / 2 } else { kind.n as usize }
+}
+
+/// Which scale factors each 32-lane sub-partition's data path reads, for SFA
+/// (`[q * M/CTAs + row]`) and SFB (`[q * sf_b_rows + column]`): the factors
+/// of the elements of D whose lanes are in sub-partition `q`, row `row` of
+/// A counted in the CTA and column `c` of B counted in its half of N for
+/// Layout B (`c mod N/2`). Found on a B200 (2026-11-30) by writing every
+/// factor byte of both CTAs and all lanes separately: this reproduces all
+/// 851,968 factor reads of one-CTA M = 128 and of pair M = 256 and 128 MMAs
+/// with N from 64 to 256 (`tests/gpu_tcgen05_probe.rs`).
+pub(super) fn sf_used(kind: UmmaKind) -> (Vec<bool>, Vec<bool>) {
+    let v = if kind.two_cta { 2 } else { 1 };
+    let (m, n, ma, nb) = (kind.m as usize, kind.n as usize, kind.m as usize / v, sf_b_rows(kind));
+    let (mut a, mut b) = (vec![false; 4 * ma], vec![false; 4 * nb]);
+    for row in 0..m {
+        for j in 0..n {
+            let q = d_place(kind, row, j).1 / 32;
+            a[q * ma + row % ma] = true;
+            b[q * nb + j % nb] = true;
+        }
+    }
+    (a, b)
 }
 
 /// Where the 4-bit metadata field of K group `g` (four
@@ -357,9 +388,32 @@ impl<'a> Machine<'a> {
                 Some(base),
             ));
         }
-        if lane0 != 0 {
-            return Err(self
-                .err(format!("{name}: D's TMEM address {addr:#x} has lane {lane0}; D starts at lane 0"), Some(base)));
+        // An M = 64 one-CTA D may start at lane 16 (the second half of each sub-partition), where
+        // a B200 writes rows 16 q to 16 q + 15 to lanes 32 q + 16 onwards (CuTe C++ interleaves a
+        // second M = 64 tile there). With A in tensor memory, A must start at the same lane: a
+        // B200 faults (misaligned address) with A at lane 0 and D at 16 or the other way round.
+        let half = kind.m == 64 && !kind.two_cta && !kind.prims.ws;
+        if kind.a_tmem && half {
+            let a_lane = (self.get(*desc_a, base) as u32 >> 16) as usize;
+            if a_lane != lane0 {
+                return Err(self.err(
+                    format!(
+                        "{name}: A's TMEM address has lane {a_lane} and D's lane {lane0}: an M = 64 MMA with A in \
+                         tensor memory needs both at lane 0 or both at lane 16 (a B200 reports a misaligned address \
+                         otherwise)"
+                    ),
+                    Some(base),
+                ));
+            }
+        }
+        if lane0 != 0 && !(lane0 == 16 && half) {
+            return Err(self.err(
+                format!(
+                    "{name}: D's TMEM address {addr:#x} has lane {lane0}; D starts at lane 0{}",
+                    if half { " or (M = 64) lane 16" } else { "" }
+                ),
+                Some(base),
+            ));
         }
         // A pair's MMA writes D into both CTAs' TMEM, at the same address.
         let pair: Vec<usize> = if kind.two_cta { vec![block, block + 1] } else { vec![block] };
@@ -506,27 +560,17 @@ impl<'a> Machine<'a> {
         // for all N columns of B (each CTA of a pair reads its own TMEM).
         let mut scales: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
         if let (Some(sc), Some((sfa_v, sfb_v))) = (kind.scale, sf) {
-            // A pair's M = 128 MMA runs on the 2x2 data path (the PTX ISA's Layout B), whose
-            // scale factors for B are placed differently: with every CTA and lane partition
-            // holding all of SFB, as below, a B200 gave the columns of the second half of B
-            // the factors of the first. Where they belong is not known yet, so it is not run.
-            if v == 2 && m == 128 {
-                return Err(self.err(
-                    format!(
-                        "{name}: the scale factors of a CTA pair's M = 128 MMA (the 2x2 data path) are not modelled: \
-                         a B200 does not read B's factors there as it does for M = 256 or for one CTA, and where it \
-                         wants them is not known yet. Use M = 256 for the pair, or one CTA"
-                    ),
-                    Some(base),
-                ));
-            }
             let nsf = kind.scale_factors();
             let a_id = (desc_bits >> UmmaKind::A_SF_ID_BIT & 3) as usize;
             let b_id = (desc_bits >> UmmaKind::B_SF_ID_BIT & 3) as usize;
             let (sfa_addr, sfb_addr) = (self.get(*sfa_v, base) as u32, self.get(*sfb_v, base) as u32);
+            let (used_a, used_b) = sf_used(kind);
+            let nb = sf_b_rows(kind);
             for &blk in &pair {
-                let (sa, ca) = self.umma_tmem_sf(&name, "SFA", sfa_addr, a_id, m / v, nsf, sc.sf, k, blk, base)?;
-                let (sb, cb) = self.umma_tmem_sf(&name, "SFB", sfb_addr, b_id, n, nsf, sc.sf, k, blk, base)?;
+                let (sa, ca) =
+                    self.umma_tmem_sf(&name, "SFA", sfa_addr, a_id, m / v, nsf, sc.sf, &used_a, k, blk, base)?;
+                let (sb, cb) =
+                    self.umma_tmem_sf(&name, "SFB", sfb_addr, b_id, nb, nsf, sc.sf, &used_b, k, blk, base)?;
                 if blk == block {
                     a_cells.extend([ca, cb]);
                 }
@@ -607,6 +651,7 @@ impl<'a> Machine<'a> {
         for row in 0..m {
             for j in 0..n {
                 let (cta, lane, dc) = d_place(kind, row, j);
+                let lane = lane + lane0;
                 if masked(cta, lane) {
                     continue;
                 }
@@ -669,19 +714,32 @@ impl<'a> Machine<'a> {
                 }
                 if let Some(sc) = kind.scale {
                     // Each K-block's products times its two scale factors.
+                    // Each from the copy in the sub-partition of D's lane.
                     let (sa, sb) = &scales[cta];
-                    let (nsf, r) = (kind.scale_factors(), row % (m / v));
+                    let (nsf, nb, sub) = (kind.scale_factors(), sf_b_rows(kind), lane / 32);
+                    let (ia, ib) = (sub * (m / v) + row % (m / v), sub * nb + j % nb);
                     let vec = sc.vec as usize;
                     acc = super::blockscale::block_scaled_dot(
                         acc,
                         kk,
                         vec,
                         |c| ar[c],
-                        |q| sa[r * nsf + q],
+                        |q| sa[ia * nsf + q],
                         |c| bc[c],
-                        |q| sb[j * nsf + q],
+                        |q| sb[ib * nsf + q],
                     );
                     out.push((blk, lane, col, from_f32(kind.acc, acc) as u32));
+                    continue;
+                }
+                // A GPU's tensor-core rule (SimOptions::mma_model), or the order of K.
+                if let Some(rule) = super::float::umma_rule(self.opts.mma_model, kk) {
+                    use super::float::operand_bits;
+                    let ab = (operand_bits(kind.a, 0.0).0, operand_bits(kind.b, 0.0).0);
+                    let x: Vec<u64> = ar.iter().map(|&x| operand_bits(kind.a, x).1).collect();
+                    let y: Vec<u64> = bc.iter().map(|&y| operand_bits(kind.b, y).1).collect();
+                    let c = from_f32(kind.acc, acc);
+                    let bits = super::float::tensor_core_dot(rule, ab, kind.acc, c, &x, &y);
+                    out.push((blk, lane, col, bits as u32));
                     continue;
                 }
                 for (x, y) in ar.iter().zip(bc) {
@@ -722,8 +780,13 @@ impl<'a> Machine<'a> {
         });
         self.any_async_reads = true;
         for (cta, &blk) in pair.iter().enumerate() {
-            let lanes: Vec<Range<usize>> =
-                d_lanes(kind).into_iter().flatten().filter(|&l| !masked(cta, l)).map(|l| l..l + 1).collect();
+            let lanes: Vec<Range<usize>> = d_lanes(kind)
+                .into_iter()
+                .flatten()
+                .map(|l| l + lane0)
+                .filter(|&l| !masked(cta, l))
+                .map(|l| l..l + 1)
+                .collect();
             let a_cells = if cta == 0 { a_cells.clone() } else { Vec::new() };
             self.tmem.mmas.push(UmmaFlight {
                 id,
@@ -753,7 +816,9 @@ impl<'a> Machine<'a> {
         let (m, kk) = (kind.m as usize, kind.k());
         let bits = kind.a.bits();
         let (lane0, col0) = ((addr >> 16) as usize, (addr & 0xffff) as usize);
-        if lane0 != 0 {
+        // M = 64 may start at lane 16 (with D there too, checked by the caller).
+        let half = kind.m == 64 && !kind.two_cta && !kind.prims.ws;
+        if lane0 != 0 && !(lane0 == 16 && half) {
             return Err(
                 self.err(format!("{name}: A's TMEM address {addr:#x} has lane {lane0}; A starts at lane 0"), Some(t))
             );
@@ -777,7 +842,7 @@ impl<'a> Machine<'a> {
         let w = self.warps_per_block;
         let mut values = vec![0f64; m * kk];
         for row in 0..m {
-            let lane = d_lane(kind.m, row);
+            let lane = d_lane(kind.m, row) + lane0;
             for col in cols.clone() {
                 let cell = self.tmem.blocks.entry(block).or_default().cell_mut(lane, col).to_owned();
                 if let Some(o) = cell.storing {
@@ -824,7 +889,7 @@ impl<'a> Machine<'a> {
                 }
             }
         }
-        Ok((values, (d_lanes(kind), cols)))
+        Ok((values, (d_lanes(kind).into_iter().map(|r| r.start + lane0..r.end + lane0).collect(), cols)))
     }
 
     /// Read the sparsity metadata of one CTA's 128 rows
@@ -1002,13 +1067,16 @@ impl<'a> Machine<'a> {
     /// `rows` rows, `nsf` each, from tensor memory at `addr` for the MMA warp
     /// `k` (thread `t`) issues, in `block`'s TMEM: by
     /// [`sf_place`](crate::nvgpu::tcgen05::mma_blockscaled::sf_place) from
-    /// byte `sf_id` (the descriptor's scale-factor ID), each factor in the
-    /// same lane of all four 32-lane sub-partitions (which must agree). Each
+    /// byte `sf_id` (the descriptor's scale-factor ID), in each 32-lane
+    /// sub-partition `q` for which `used[q * rows + row]` (the data path of
+    /// the lanes of D in sub-partition `q` reads its own copy; see
+    /// [`sf_used`]). Each
     /// cell must be in a live allocation and written by a store that has
     /// completed and is ordered before the MMA, by a `tcgen05.cp` the same
     /// warp issued (the tensor-core pipe is in order), or by one another
     /// warp issued whose completion this warp has observed. Returns the
-    /// values (`[row * nsf + j]`) and the cells read.
+    /// values (`[(q * rows + row) * nsf + j]`, 0 where not used) and the
+    /// cells read.
     fn umma_tmem_sf(
         &mut self,
         name: &str,
@@ -1018,6 +1086,7 @@ impl<'a> Machine<'a> {
         rows: usize,
         nsf: usize,
         sf: DType,
+        used: &[bool],
         k: usize,
         block: usize,
         t: usize,
@@ -1049,13 +1118,12 @@ impl<'a> Machine<'a> {
         }
         let w = self.warps_per_block;
         let agent = self.agent_slot(block);
-        let mut values = vec![0f64; rows * nsf];
+        let mut values = vec![0f64; 4 * rows * nsf];
         for row in 0..rows {
             for j in 0..nsf {
                 let (l, c, byte) = sf_place(rows, row, sf_id, j);
                 let col = col0 + c;
-                let mut seen: Option<(usize, u32)> = None;
-                for q in 0..4 {
+                for q in (0..4).filter(|q| used[q * rows + row]) {
                     let lane = l + 32 * q;
                     let cell = self.tmem.blocks.entry(block).or_default().cell_mut(lane, col).to_owned();
                     if let Some(o) = cell.storing {
@@ -1091,8 +1159,8 @@ impl<'a> Machine<'a> {
                             return Err(self.err(
                                 format!(
                                     "{name} reads {what} from TMEM lane {lane}, column {col}, which nothing wrote (the \
-                                     scale factors are replicated in all four 32-lane sub-partitions: stage them with \
-                                     a 4x32x128b broadcast tcgen05.cp)"
+                                     data path of each 32-lane sub-partition reads its own copy of the scale \
+                                     factors: stage them with a 4x32x128b broadcast tcgen05.cp)"
                                 ),
                                 Some(t),
                             ));
@@ -1135,22 +1203,8 @@ impl<'a> Machine<'a> {
                         _ => {}
                     }
                     let b = (cell.bits >> (8 * byte)) & 0xff;
-                    match seen {
-                        None => seen = Some((lane, b)),
-                        Some((l0, b0)) if b0 != b => {
-                            return Err(self.err(
-                                format!(
-                                    "{name}: {what} factor {j} of row {row} is {b0:#04x} in TMEM lane {l0} but {b:#04x} \
-                                     in lane {lane} (column {col}, byte {byte}): the scale factors are replicated in \
-                                     all four 32-lane sub-partitions, which must hold the same values"
-                                ),
-                                Some(t),
-                            ));
-                        }
-                        _ => {}
-                    }
+                    values[(q * rows + row) * nsf + j] = super::blockscale::decode_scale(sf, b);
                 }
-                values[row * nsf + j] = super::blockscale::decode_scale(sf, seen.expect("four replicas").1);
             }
         }
         Ok((values, (std::iter::once(0..128).collect(), cols)))

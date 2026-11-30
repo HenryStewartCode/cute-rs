@@ -47,6 +47,31 @@ hardware runs the `-O0` code right. (That the JIT and `ptxas` share it is an inf
 their identical results, not something either documents.) Patterns 1 to 4 were seen on the
 Ada with the JIT; on the H100 they are now stand-alone too.
 
+## On a B200, 2026-11-30
+
+The same runner on a B200 (sm_100, driver 595.112.07, CUDA 13.2; `ptxas` 12.8), its log in
+`gpu-results/b200-20261130/sim/new/quirks.log`. The PTX files are unchanged (7 and 9 target
+sm_90), so the driver and `ptxas` compile them for sm_100 here:
+
+| # | Pattern | Driver JIT | `ptxas -O3` | `ptxas -O0` |
+| --- | --- | --- | --- | --- |
+| 1 | `abs.s16` of -32768, then `cvt.s32.s16` | shown | shown | not shown |
+| 2 | `add.s32` that wraps, then `sub.sat.s32` | shown | shown | not shown |
+| 3 | `lop3.b32` with a repeated operand, then `or` | shown | shown | not shown |
+| 4 | `sin.approx` of inf or NaN, compared | shown | shown | not shown |
+| 5 | `fma.rn.bf16x2` of constant signed zeros | not run (no PTX) | | |
+| 6 | LLVM: integer to Float16 to Float32 | in the PTX | in the PTX | in the PTX |
+| 7 | `cvt.rzi.s16` result in a signed use | shown (14 of 14) | shown (14 of 14) | not shown |
+| 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | shown | shown | not shown |
+| 9 | `bfe.u32` of a constant | shown (30 of 30) | shown (30 of 30) | not shown |
+
+As on the H100, every runnable pattern shows with the JIT and at `-O3` and none at `-O0`.
+Patterns 7 and 9, found with sm_90 code, also show when the same PTX is compiled for sm_100,
+so they are not particular to the sm_90 code path. The random kernels for sm_100a found one
+more case that is not in the runner yet: a `cvt.rzi.s32.f32` of a clamped value inside a
+branch gave -76 for 43.4375 through the driver's JIT (generated kernel `rk_4_909`, in
+`gpu-results/b200-20261130/sim/rk/rk-909/`); whether `ptxas -O0` shows it was not tried.
+
 ## Where and with what
 
 | | RTX 2000 Ada | H100 PCIe |

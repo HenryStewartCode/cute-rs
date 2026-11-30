@@ -26,6 +26,8 @@ pub struct Case {
     pub probe: Option<&'static str>,
     /// For a warpgroup MMA kernel, what it computes.
     pub tile: Option<super::wgmma::Tile>,
+    /// For a tcgen05 MMA kernel, what it computes.
+    pub umma: Option<super::tcgen05::Tile>,
 }
 
 impl Case {
@@ -41,13 +43,15 @@ impl Case {
 /// transaction counts), with `elect`, `activemask` and named barriers, which are older but
 /// were not in the sm_89 runs; an sm_89 run is unchanged. For sm_90a, 55 kernels in 100 are
 /// warpgroup MMAs ([`super::wgmma`]) and 20 FP8 `mma.sync`s on sparse operands; the others are
-/// the sm_90 run's kernels of the same seed and index.
+/// the sm_90 run's kernels of the same seed and index. For sm_100a, 60 kernels in 100 are
+/// tcgen05 MMAs ([`super::tcgen05`]); the others are the sm_90 run's kernels.
 pub fn target() -> Arch {
     match std::env::var("CUTE_RS_RANDOM_ARCH").as_deref() {
         Ok("sm_90" | "90") => Arch::Sm90,
         Ok("sm_90a" | "90a") => Arch::Sm90a,
+        Ok("sm_100a" | "100a") => Arch::Sm100a,
         Ok("" | "sm_89" | "89") | Err(_) => Arch::Sm89,
-        Ok(other) => panic!("CUTE_RS_RANDOM_ARCH={other}: the generator knows sm_89, sm_90 and sm_90a"),
+        Ok(other) => panic!("CUTE_RS_RANDOM_ARCH={other}: the generator knows sm_89, sm_90, sm_90a and sm_100a"),
     }
 }
 
@@ -66,6 +70,12 @@ pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
             0..55 => return wgmma_case(&name, &mut rng),
             55..75 => return fp8_mma_case(seed, index, &name, &mut rng),
             _ => {}
+        }
+    }
+    if arch == Arch::Sm100a {
+        let mut rng = Rng::for_kernel(seed ^ 0x1001_1001_1001_1001, index);
+        if rng.below(100) < 60 {
+            return tcgen05_case(&name, &mut rng);
         }
     }
     let mut rng = Rng::for_kernel(seed, index);
@@ -148,6 +158,7 @@ pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
         lines,
         probe,
         tile: None,
+        umma: None,
     }
 }
 
@@ -172,6 +183,32 @@ fn wgmma_case(name: &str, rng: &mut Rng) -> Case {
         lines,
         probe: None,
         tile: Some(tile),
+        umma: None,
+    }
+}
+
+/// A tcgen05 MMA kernel (sm_100a): its result buffer is compared as a whole.
+fn tcgen05_case(name: &str, rng: &mut Rng) -> Case {
+    let (kernel, cfg, args, tile) = super::tcgen05::generate(name, rng);
+    let lines = vec![format!("{tile:?}")];
+    Case {
+        family: "tcgen05",
+        kernel,
+        cfg,
+        args,
+        outs: Vec::new(),
+        extras: vec![super::prog::Extra {
+            arg: super::tcgen05::ARG_D,
+            ty: DType::U32,
+            label: format!("D of tcgen05.mma {}{}{} (tensor core)", tile.a.name(), tile.b.name(), tile.acc.name()),
+        }],
+        places: HashMap::new(),
+        constants: HashMap::new(),
+        threads: 128,
+        lines,
+        probe: None,
+        tile: None,
+        umma: Some(tile),
     }
 }
 
@@ -202,6 +239,7 @@ fn fp8_mma_case(seed: u64, index: u64, name: &str, rng: &mut Rng) -> Case {
         lines,
         probe: None,
         tile: None,
+        umma: None,
     }
 }
 

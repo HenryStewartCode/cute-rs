@@ -509,7 +509,13 @@ impl RawPipeline {
             Side::Consumer => (self.consumer_arrival, &self.consumer, self.empty_owner),
         };
         match arrival {
-            Arrival::Tma | Arrival::Clc => if_(elect_one(), || plain_arrive(&bar, owner)),
+            // The arriving thread wrote nothing the other side reads (the TMA's or the CLC
+            // response's bytes complete the phase), so a peer arrival is relaxed, as CuTe DSL's
+            // are. A release at cluster scope puts a `MEMBAR.ALL.GPU` before it, which on a CTA
+            // pair's TMA warp waits for the k-tile's loads to land before the next can be issued:
+            // measured on a B200, the 2SM GEMM ran one k-tile at a time whatever the stage count
+            // (6.2 ms at 8192^3 for 2.3 ms relaxed).
+            Arrival::Tma | Arrival::Clc => if_(elect_one(), || plain_arrive(&bar, owner, true)),
             Arrival::Umma => {
                 let group = RawPipeline::cta_group(ops);
                 let mask = self.arrival_mask;
@@ -531,9 +537,9 @@ impl RawPipeline {
                 }
                 if elect_one_sync {
                     sync_warp();
-                    if_(elect_one(), || plain_arrive(&bar, owner));
+                    if_(elect_one(), || plain_arrive(&bar, owner, false));
                 } else {
-                    plain_arrive(&bar, owner);
+                    plain_arrive(&bar, owner, false);
                 }
             }
         }
@@ -591,19 +597,16 @@ fn on_leader(leader_only: bool, f: impl FnOnce()) {
 }
 
 /// An ordinary arrival on `bar`, at the owner's CTA (a cluster-scope
-/// release through `mapa` when that is not this CTA).
+/// release through `mapa` when that is not this CTA, or with `relaxed` a
+/// relaxed cluster-scope arrival).
 #[track_caller]
-fn plain_arrive(bar: &Ptr<u64>, owner: MbarrierOwner) {
+fn plain_arrive(bar: &Ptr<u64>, owner: MbarrierOwner, relaxed: bool) {
     match owner.target() {
         None => mbarrier_arrive(bar),
         Some(rank) => mbarrier_arrive_with(
             bar,
             1,
-            MbarrierOptions {
-                peer_cta_rank_in_cluster: Some(rank),
-                scope: Some(MemScopeKind::Cluster),
-                ..Default::default()
-            },
+            MbarrierOptions { peer_cta_rank_in_cluster: Some(rank), scope: Some(MemScopeKind::Cluster), relaxed },
         ),
     }
 }

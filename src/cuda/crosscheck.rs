@@ -45,11 +45,12 @@
 //!   ([`SimOptions::mma_model`](crate::sim::SimOptions::mma_model), or `CUTE_RS_SIM_MMA`) is
 //!   not of: how products and partial sums are cut and rounded, and where an intermediate sum
 //!   overflows (an infinity on one side can be a NaN or a finite value on the other). The
-//!   default model reproduces an RTX 2000 Ada's results exactly, and `CUTE_RS_SIM_MMA=hopper`
-//!   an H100's (FP8 included, which `ptxas` expands for sm_90 into Float16 MMAs);
+//!   default model reproduces an RTX 2000 Ada's results exactly, `CUTE_RS_SIM_MMA=hopper`
+//!   an H100's (FP8 included, which `ptxas` expands for sm_90 into Float16 MMAs), and
+//!   `CUTE_RS_SIM_MMA=blackwell` a B200's (whose `mma.sync` gives the H100's results);
 //! * the same for `wgmma`, which the Hopper model sums as an H100 does and the other models in
-//!   the order of K in Float32, and for `tcgen05.mma`, which every model sums in the order of
-//!   K, as no device model is fitted for it;
+//!   the order of K in Float32, and for `tcgen05.mma`, which the Blackwell model sums as a B200
+//!   does (the block-scaled kinds excepted) and the other models in the order of K;
 //! * which of two NaN operands a Float64 instruction returns, which follows the order the
 //!   compiled code gives them;
 //! * the payload of a NaN that LLVM computes when it compiles the kernel rather than the

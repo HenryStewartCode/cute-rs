@@ -365,6 +365,10 @@ fn run<TA: Numeric, TB: Numeric, S: Numeric>(name: &str, op: impl Into<MmaAtom>,
     let report = kernel.simulate(cfg, &mut args).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(report.tcgen05_mma_instructions, (k / kb) as u64, "{name}");
     let got = args[4].to_vec::<f32>();
+    // A pair's M = 128 MMA (Layout B) reads the factors of B's columns `n/2..n` from the
+    // sub-partitions 2 and 3 at the places of columns `0..n/2`; staged by the broadcast copy,
+    // those hold the first half's, so the second half of N takes them (as a B200 does).
+    let sb_col = |col: usize| if pair && m == 128 { col % (n / 2) } else { col };
     for r in 0..m {
         for col in 0..n {
             let want: f32 = (0..k)
@@ -372,7 +376,7 @@ fn run<TA: Numeric, TB: Numeric, S: Numeric>(name: &str, op: impl Into<MmaAtom>,
                     av[r * k + kk]
                         * sa[r * s_per_row + kk / vec].0
                         * bv[col * k + kk]
-                        * sb[col * s_per_row + kk / vec].0
+                        * sb[sb_col(col) * s_per_row + kk / vec].0
                 })
                 .sum();
             assert_eq!(got[r * n + col], want, "{name}: C({r}, {col})");
@@ -439,19 +443,16 @@ fn pair_tiles_match_the_rust_reference() {
     run::<F8E4M3FN, u8, F8E8M0FNU>("bs_pair_mxf8f6f4", op, c);
 }
 
-/// A pair's M = 128 MMA uses the 2x2 data path (Layout B), which reads B's scale factors from
-/// somewhere else: staged as for M = 256, a B200 gave the columns of the second half of B the
-/// factors of the first. Until that layout is known the simulator does not run it.
+/// A pair's M = 128 MMA uses the 2x2 data path (Layout B): each 32-lane sub-partition reads
+/// the factors of the columns it computes from its own lanes, columns `n/2..n` (lanes 64 to
+/// 127) at the places of `0..n/2`. With the factors staged by the broadcast copy as for
+/// M = 256, the second half of N gets the first half's factors: what a B200 gave on
+/// 2026-11-25 for this kernel, and what the simulator now gives (`run`'s reference).
 #[test]
-fn a_pairs_m128_scale_factors_are_not_modelled() {
+fn a_pairs_m128_mma_reads_b_factors_per_half_of_n() {
     let (two, s) = (CtaGroup::TWO, OperandSource::SMEM);
     let c = Case { pair: true, sf_e4m3: true, ..case(128, 128, 256, (Fmt::E2M1, Fmt::E2M1), true, 16) };
-    let refused = std::panic::catch_unwind(|| {
-        run::<F4E2M1FN, F4E2M1FN, F8E4M3FN>("bs_pair_nvf4", MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 128), two, s), c)
-    })
-    .unwrap_err();
-    let message = refused.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(message.contains("the 2x2 data path") && message.contains("not modelled"), "{message}");
+    run::<F4E2M1FN, F4E2M1FN, F8E4M3FN>("bs_pair_nvf4", MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 128), two, s), c);
 }
 
 /// The K = 96 forms: three or six factors per MMA (the IDs and the second group of four

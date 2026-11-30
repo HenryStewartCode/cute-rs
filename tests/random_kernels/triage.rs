@@ -775,6 +775,63 @@ pub fn wgmma_samples(dir: &Path) -> String {
     out
 }
 
+/// Every tcgen05 MMA kernel ([`super::tcgen05`]) of the saved runs, one line each, as
+/// [`wgmma_samples`]: the types, the kernel, M, N, K, the instruction's K, whether the first MMA
+/// adds C, how the values were drawn, then A `(M, K)`, B `(N, K)`, C and D `(M, N)` from the
+/// device and from the simulator, row-major hexadecimal bits (C and D of the accumulator type).
+pub fn tcgen05_samples(dir: &Path) -> String {
+    let mut out = String::new();
+    for (stem, seed, index) in saved_kernels(dir) {
+        let case = generate(seed, index);
+        let Some(tile) = case.umma else { continue };
+        let read = |i: usize, what: &str| std::fs::read(dir.join(format!("{stem}.arg{i}.{what}.bin"))).ok();
+        use super::tcgen05::{ARG_A, ARG_B, ARG_C, ARG_D, mem_type};
+        let (Some(a), Some(b), Some(c), Some(gpu)) =
+            (read(ARG_A, "in"), read(ARG_B, "in"), read(ARG_C, "in"), read(ARG_D, "gpu"))
+        else {
+            continue;
+        };
+        let mut args = case.args.clone();
+        let regenerated = [ARG_A, ARG_B, ARG_C].iter().zip([&a, &b, &c]).all(|(&i, saved)| match &args[i] {
+            cute::sim::KernelArg::Bytes { data, .. } => data == saved,
+            _ => false,
+        });
+        if !regenerated {
+            continue;
+        }
+        let sim = match case.kernel.simulate(case.cfg, &mut args) {
+            Ok(_) => match &args[ARG_D] {
+                cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
+                _ => Vec::new(),
+            },
+            Err(_) => read(ARG_D, "sim").unwrap_or_default(),
+        };
+        let hex = |bytes: &[u8], ty: DType| -> String {
+            let n = bytes.len() / ty.bytes();
+            (0..n).map(|i| format!("{:x}", element(bytes, ty, i).unwrap_or(0))).collect::<Vec<_>>().join(",")
+        };
+        out.push_str(&format!(
+            "TCGEN05 {} {} {} rk_{seed}_{index} m={} n={} k={} kinst={} accumulate={} values={} A={} B={} C={} GPU={} \
+             SIM={}\n",
+            tile.a.name(),
+            tile.b.name(),
+            tile.acc.name(),
+            tile.m,
+            tile.n,
+            tile.k,
+            tile.k_inst,
+            tile.accumulate as u8,
+            tile.values.replace(' ', "_"),
+            hex(&a, mem_type(tile.a)),
+            hex(&b, mem_type(tile.b)),
+            hex(&c, DType::U32),
+            hex(&gpu, DType::U32),
+            hex(&sim, DType::U32),
+        ));
+    }
+    out
+}
+
 pub fn triage(dir: &Path) -> String {
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     let mut notes: Vec<String> = Vec::new();

@@ -25,8 +25,11 @@ Blackwell instruction) and, on an sm_90 GPU, those that need Hopper: the Hopper
 GEMMs (dense, persistent, FP8 with two accumulators, FP8 with a GELU epilogue,
 grouped) and attention, the TMA tutorials, the task-scheduling TMA copies, the
 mbarrier primitives (whose waits need sm_90), RMSNorm split across clusters, and
-BFloat16 sums (`red` of BFloat16 needs sm_90). On an older GPU the sm_90 cases
-are skipped. redux_sync.py's kernels 2 to 4 are sm_100 only, and
+BFloat16 sums (`red` of BFloat16 needs sm_90). On an sm_100 GPU, the Blackwell
+GEMMs: the tutorial GEMMs fp16_gemm_0 to fp16_gemm_4 and nvfp4_gemm_0,
+dense_gemm.py and cute_ext's dense_gemm_persistent.py. A GPU older than a case
+needs skips it, and one other than sm_90 skips the Hopper GEMMs and attention
+(WGMMA is sm_90 only). redux_sync.py's kernels 2 to 4 are sm_100 only, and
 fp4_x2_tensor.py and cooperative_launch.py write no tensor. A case that fails is
 reported and the others still run.
 """
@@ -837,8 +840,120 @@ def programmatic_dependent_launch(gen, m, n):
     return c
 
 
-# Cases skipped on a GPU older than sm_90 (filled in below).
+# ---------------------------------------------------------------------------
+# Blackwell (sm_100)
+# ---------------------------------------------------------------------------
+
+
+def blackwell_fp16_gemm(gen, which, m, n, k):
+    """The Blackwell tutorial GEMM `which` (fp16_gemm_0 to fp16_gemm_4): C = A B^T with A (M, K)
+    and B (N, K) K-major Float16 and Float16 C (M, N) row-major, called as each tutorial's
+    `run_dense_gemm` calls its `host_function` (the tensors marked the same way; the persistent
+    ones given the device's cluster counts), on normal values instead of its integers."""
+    mod = load(f"cute/blackwell/tutorial/tutorial_gemm/{which}.py")
+    c = Case("blackwell_fp16_gemm", which=which, m=m, n=n, k=k)
+    a = c.input("a", "f16", normal(gen, (m, k), "f16")).cuda()
+    b = c.input("b", "f16", normal(gen, (n, k), "f16")).cuda()
+    out = sentinel((m, n), "f16")
+    if which in ("fp16_gemm_0", "fp16_gemm_1"):
+        ts = [from_dlpack(t, assumed_align=32).mark_layout_dynamic(leading_dim=1)
+              .mark_compact_shape_dynamic(mode=1, divisibility=d) for t, d in ((a, k), (b, k), (out, n))]
+    else:
+        ts = [from_dlpack(t).mark_layout_dynamic() for t in (a, b, out)]
+    extra = []
+    if which in ("fp16_gemm_3", "fp16_gemm_3_1"):
+        extra = [max_active_clusters(2)]
+    elif which == "fp16_gemm_4":
+        extra = [max_active_clusters(8), max_active_clusters(2)]
+    if extra:
+        c.params["clusters"] = extra[0]
+    mod.host_function(*ts, *extra, no_cache=True)
+    torch.cuda.synchronize()
+    c.output("c", "f16", out)
+    return c
+
+
+def blackwell_dense_gemm(gen, m, n, k, c_ty, c_major, use_2cta, tile, cluster):
+    """blackwell/kernel/dense_gemm/dense_gemm.py's DenseGemmKernel with the TMA-store epilogue:
+    K-major Float16 A (M, K) and B (N, K), Float32 accumulator, C of `c_ty` N- or M-major (saved
+    (M, N) or (N, M)), L = 1, the tensors laid out as its `create_tensors` lays them out."""
+    mod = load("cute/blackwell/kernel/dense_gemm/dense_gemm.py")
+    c = Case("blackwell_dense_gemm", m=m, n=n, k=k, c=c_ty, c_major=c_major, two_cta=str(use_2cta).lower(),
+             tile=f"{tile[0]}x{tile[1]}", cluster=f"{cluster[0]}x{cluster[1]}")
+    _, m_a = gemm_operand(c, gen, "a", "f16", 1, m, k, False)
+    _, m_b = gemm_operand(c, gen, "b", "f16", 1, n, k, False)
+    c_dev, m_c = gemm_operand(c, gen, "c", c_ty, 1, m, n, c_major == "m", values=False)
+    gemm = mod.DenseGemmKernel(cutlass.Float32, use_2cta, tile, cluster, True)
+    s = stream()
+    cute.compile(gemm, m_a, m_b, m_c, s)(m_a, m_b, m_c, s)
+    torch.cuda.synchronize()
+    c.output("c", c_ty, c_dev)
+    return c
+
+
+def cute_ext_dense_gemm_persistent(gen, m, n, k, tile, use_2cta, cluster, fallback, swizzle, raster_m):
+    """cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py's PersistentDenseGemmKernel: K-major
+    Float16 A (M, K) and B (N, K), Float32 D (M, N) row-major, L = 1, the device's cluster
+    counts, compiled with `cute_ext.compile` as its `run` does."""
+    sys.path.insert(0, EXAMPLES)  # the example imports `helpers.cli_helper`
+    mod = load("cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py")
+    clusters = max_active_clusters(cluster[0] * cluster[1])
+    fallback_clusters = max_active_clusters(fallback[0] * fallback[1]) if fallback else None
+    c = Case("cute_ext_dense_gemm_persistent", m=m, n=n, k=k, tile=f"{tile[0]}x{tile[1]}",
+             two_cta=str(use_2cta).lower(), cluster=f"{cluster[0]}x{cluster[1]}",
+             fallback=f"{fallback[0]}x{fallback[1]}" if fallback else "none", swizzle=swizzle,
+             raster_m=str(raster_m).lower(), clusters=clusters)
+    _, m_a = gemm_operand(c, gen, "a", "f16", 1, m, k, False)
+    _, m_b = gemm_operand(c, gen, "b", "f16", 1, n, k, False)
+    d_dev, m_d = gemm_operand(c, gen, "d", "f32", 1, m, n, False, values=False)
+    gemm = mod.PersistentDenseGemmKernel(
+        mn_tiler=tile, mma_dtype=(cutlass.Float16, cutlass.Float32), tmem_output_dtype=cutlass.Float32,
+        max_active_clusters=clusters, use_2cta_instrs=use_2cta, cluster_shape_mn=cluster,
+        fallback_cluster_shape_mn=fallback, max_active_fallback_clusters=fallback_clusters,
+        swizzle_size=swizzle, raster_along_m=raster_m)
+    compiled = mod.cute_ext.compile(gemm, m_a, m_b, m_d)
+    compiled.engine.initialize()
+    compiled(m_a, m_b, m_d)
+    torch.cuda.synchronize()
+    c.output("d", "f32", d_dev)
+    return c
+
+
+def blackwell_nvfp4_gemm(gen, m, n, k):
+    """nvfp4_gemm_0.py's Sm100BlockScaledDenseGemmKernel, called on pointers as the tutorial's
+    `utils.run` calls it (L = 1): A (M, K) and B (N, K) Float4E2M1FN, K-major, two per byte with
+    the even element in the low nibble (saved as bytes, (M, K / 2)); one Float8E4M3FN scale
+    factor per 16 K elements in CUTLASS's blocked layout, saved in memory order (row-tiles of
+    128, K-tiles of 4 factors, then 32 x 4 x 4 bytes); Float16 C (M, N) row-major. A and B take
+    every E2M1 code; the scale factors are E4M3 codes of 0.25 to 3.25."""
+    from cutlass.cute.runtime import make_ptr
+
+    sys.path.insert(0, EXAMPLES)  # the tutorial imports `cute.blackwell.tutorial.tutorial_gemm.utils`
+    mod = load("cute/blackwell/tutorial/tutorial_gemm/nvfp4_gemm_0.py")
+    c = Case("blackwell_nvfp4_gemm", m=m, n=n, k=k)
+    a = c.input("a", "u8", integers(gen, (m, k // 2), 0, 256, "u8")).cuda()
+    b = c.input("b", "u8", integers(gen, (n, k // 2), 0, 256, "u8")).cuda()
+    sf_k = k // 16
+
+    def sf(name, rows):
+        codes = integers(gen, (rows // 128, sf_k // 4, 32, 4, 4), 0x28, 0x46, "u8")  # E4M3 0.25 .. 3.25
+        return c.input(name, "u8", codes).cuda()
+
+    sfa, sfb = sf("sfa", m), sf("sfb", n)
+    out = sentinel((m, n), "f16")
+    ptr = lambda ty, t, align: make_ptr(ty, t.data_ptr(), cute.AddressSpace.gmem, assumed_align=align)
+    args = (ptr(cutlass.Float4E2M1FN, a, 16), ptr(cutlass.Float4E2M1FN, b, 16), ptr(cutlass.Float8E4M3FN, sfa, 32),
+            ptr(cutlass.Float8E4M3FN, sfb, 32), ptr(cutlass.Float16, out, 32), (m, n, k, 1), stream())
+    cute.compile(mod.Sm100BlockScaledDenseGemmKernel(), *args)(*args)
+    torch.cuda.synchronize()
+    c.output("c", "f16", out)
+    return c
+
+
+# Cases skipped on a GPU older than sm_90, and on one older than sm_100 (filled in below). The
+# Hopper GEMMs and attention (WGMMA) run on sm_90 only.
 NEEDS_SM90 = set()
+NEEDS_SM100 = set()
 
 CASES = {}
 for m, n in [(1024, 1024), (300, 512), (17, 130)]:
@@ -1042,6 +1157,65 @@ for ab, acc, c_ty, majors, tile, cluster, mode, sets in GROUPED:
                                      majors=majors, tile=tile, cluster=cluster, mode=mode))
 
 
+def sm100(name, fn):
+    CASES[name] = fn
+    NEEDS_SM100.add(name)
+
+
+# Blackwell tutorial GEMMs: which, problems. fp16_gemm_0 and fp16_gemm_1 store C without
+# predicates, so their problems are whole tiles; the warp-specialized ones store it with TMA.
+BW_TUTORIALS = [
+    ("fp16_gemm_0", [(128, 256, 64), (512, 512, 256), (1024, 1024, 1024)]),
+    ("fp16_gemm_1", [(256, 256, 64), (512, 512, 448), (1024, 1024, 1024)]),
+    ("fp16_gemm_2", [(256, 256, 128), (1000, 1528, 520), (2048, 2048, 1024)]),
+    ("fp16_gemm_3", [(256, 256, 128), (1000, 1528, 520), (2048, 2048, 1024)]),
+    ("fp16_gemm_3_1", [(256, 256, 128), (1000, 1528, 520), (2048, 2048, 1024)]),
+    ("fp16_gemm_4", [(512, 1024, 128), (1000, 1528, 520), (2048, 2048, 1024)]),
+]
+for which, problems in BW_TUTORIALS:
+    for mnk in problems:
+        sm100("blackwell_fp16_gemm.{}.{}x{}x{}".format(which, *mnk),
+              functools.partial(blackwell_fp16_gemm, which=which, m=mnk[0], n=mnk[1], k=mnk[2]))
+# Blackwell dense GEMM: C type, C major, CTA pair, tile, cluster, problems (N and K multiples of 8).
+BW_DENSE = [
+    ("f16", "n", False, (128, 128), (1, 1), [(128, 128, 64), (200, 136, 200), (1000, 776, 520), (2048, 2048, 1024)]),
+    ("f32", "n", False, (128, 128), (1, 1), [(128, 128, 64), (1000, 776, 520)]),
+    ("f16", "m", False, (128, 128), (1, 1), [(136, 72, 72), (1024, 512, 256)]),
+    ("f16", "n", True, (256, 128), (2, 1), [(256, 128, 64), (264, 264, 136), (1000, 776, 520), (2048, 2048, 1024)]),
+    ("f32", "n", True, (256, 128), (2, 1), [(256, 128, 64), (1000, 776, 520)]),
+    ("f16", "m", True, (256, 128), (2, 1), [(256, 128, 64), (1024, 512, 256)]),
+    ("f16", "n", True, (256, 128), (2, 2), [(256, 256, 64), (1000, 776, 520), (2048, 2048, 1024)]),
+    ("f32", "n", True, (256, 128), (2, 2), [(256, 256, 64), (1000, 1528, 520)]),
+]
+for c_ty, c_major, two, tile, cluster, problems in BW_DENSE:
+    for mnk in problems:
+        name = "blackwell_dense_gemm.{}.{}.{}.{}x{}.{}x{}.{}x{}x{}".format(
+            c_ty, c_major, "2cta" if two else "1cta", *tile, *cluster, *mnk)
+        sm100(name, functools.partial(blackwell_dense_gemm, m=mnk[0], n=mnk[1], k=mnk[2], c_ty=c_ty,
+                                      c_major=c_major, use_2cta=two, tile=tile, cluster=cluster))
+# cute_ext persistent GEMM: tile, CTA pair, cluster, fallback cluster, swizzle, raster along M,
+# problems (the port's configurations ONE_SM, TWO_SM, TWO_SM_MULTICAST, ONE_SM_FALLBACK).
+CUTE_EXT_PERSISTENT = [
+    ((128, 64), False, (1, 1), None, 1, True, [(256, 128, 128), (1000, 776, 520), (2048, 2048, 1024)]),
+    ((256, 64), True, (2, 1), None, 1, True, [(256, 128, 128), (1000, 776, 520)]),
+    ((256, 64), True, (2, 2), None, 1, True, [(256, 128, 128), (1000, 776, 520)]),
+    ((128, 64), False, (1, 2), (1, 1), 2, False, [(200, 104, 72), (1000, 776, 520)]),
+]
+for tile, two, cluster, fallback, swizzle, raster_m, problems in CUTE_EXT_PERSISTENT:
+    for mnk in problems:
+        name = "cute_ext_dense_gemm_persistent.{}x{}.{}.{}x{}.{}.s{}.{}.{}x{}x{}".format(
+            *tile, "2cta" if two else "1cta", *cluster, "f{}x{}".format(*fallback) if fallback else "nf", swizzle,
+            "m" if raster_m else "n", *mnk)
+        sm100(name, functools.partial(cute_ext_dense_gemm_persistent, m=mnk[0], n=mnk[1], k=mnk[2], tile=tile,
+                                      use_2cta=two, cluster=cluster, fallback=fallback, swizzle=swizzle,
+                                      raster_m=raster_m))
+
+# NVFP4 tutorial GEMM (nvfp4_gemm_0.py): whole (128, 256, 256) tiles, as the tutorial requires.
+for mnk in [(128, 256, 256), (256, 512, 512), (1024, 1024, 2048)]:
+    sm100("blackwell_nvfp4_gemm.e4m3.{}x{}x{}".format(*mnk),
+          functools.partial(blackwell_nvfp4_gemm, m=mnk[0], n=mnk[1], k=mnk[2]))
+
+
 def main():
     global EXAMPLES
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -1059,11 +1233,15 @@ def main():
     if a.list:
         print("\n".join(names))
         return
-    if torch.cuda.get_device_capability()[0] < 9:
-        skipped = [n for n in names if n in NEEDS_SM90]
+    major = torch.cuda.get_device_capability()[0]
+    skip = {
+        "sm_90": [n for n in names if n in NEEDS_SM90 and (major < 9 or major > 9 and n.startswith("hopper_"))],
+        "sm_100": [n for n in names if n in NEEDS_SM100 and major < 10],
+    }
+    for arch, skipped in skip.items():
         if skipped:
-            print(f"skipping {len(skipped)} cases that need sm_90")
-        names = [n for n in names if n not in NEEDS_SM90]
+            print(f"skipping {len(skipped)} cases that need {arch}")
+        names = [n for n in names if n not in skipped]
     failed = 0
     for i, name in enumerate(names):
         # Each case's inputs depend only on the seed and the case's name.

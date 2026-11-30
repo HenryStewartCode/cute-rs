@@ -1099,7 +1099,7 @@ impl TiledMma {
         let layout = if kind.two_cta {
             crate::nvgpu::tcgen05::mma::tmem_frg_2sm_layout(m, n, &rest, bits)
         } else {
-            crate::nvgpu::tcgen05::mma::tmem_frg_1sm_layout(m, n, &rest, bits)
+            crate::nvgpu::tcgen05::mma::tmem_frg_1sm_layout(m, n, &rest, bits, !kind.a_tmem)
         };
         let layout = regroup_rest(layout, shape);
         let ptr = crate::make_ptr::<T>(crate::value::Int32::from(0), crate::tensor::AddressSpace::Tmem, Some(16));

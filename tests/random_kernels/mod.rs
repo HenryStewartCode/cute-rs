@@ -8,6 +8,7 @@ pub mod prog;
 pub mod recorded;
 pub mod rng;
 pub mod scalar;
+pub mod tcgen05;
 pub mod triage;
 pub mod values;
 pub mod warp;

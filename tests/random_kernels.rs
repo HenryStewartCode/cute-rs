@@ -18,12 +18,14 @@
 //!   its operands and both results, one line per warp, for fitting a tensor-core model;
 //!   `CUTE_RS_RANDOM_WGMMA_SAMPLES=<directory>` the same for the warpgroup MMA kernels, one
 //!   line per kernel (`CUTE_RS_CROSSCHECK_DUMP_ALL=1` saves the kernels that agree as well);
-//! * `CUTE_RS_RANDOM_ARCH`: `sm_89` (the default), `sm_90` or `sm_90a`, whose kernels are
-//!   more than half warpgroup MMAs and FP8 `mma.sync`s on sparse operands.
+//!   `CUTE_RS_RANDOM_TCGEN05_SAMPLES=<directory>` for the tcgen05 MMA kernels;
+//! * `CUTE_RS_RANDOM_ARCH`: `sm_89` (the default), `sm_90`, `sm_90a`, whose kernels are
+//!   more than half warpgroup MMAs and FP8 `mma.sync`s on sparse operands, or `sm_100a`, whose
+//!   kernels are 60 in 100 tcgen05 MMAs.
 //!
 //! The simulator's tensor cores are an RTX 2000 Ada's unless `CUTE_RS_SIM_MMA` names another
-//! model (`hopper` for an H100's results, `sequential`), which the triage of a run on that GPU
-//! needs.
+//! model (`hopper` for an H100's results, `blackwell` for a B200's, `sequential`), which the
+//! triage of a run on that GPU needs.
 //!
 //! A kernel is named `rk_<seed>_<index>`, so a `DIFF` line of the cross-check log names
 //! what to regenerate:
@@ -156,6 +158,58 @@ fn wgmma_samples_of_saved_run() {
     print!("{}", triage::wgmma_samples(std::path::Path::new(&dir)));
 }
 
+/// With `CUTE_RS_RANDOM_TCGEN05_SAMPLES=<dump directory>`, print every tcgen05 MMA kernel of
+/// the saved runs with its operands and both results (see [`triage::tcgen05_samples`]).
+#[test]
+fn tcgen05_samples_of_saved_run() {
+    let Ok(dir) = std::env::var("CUTE_RS_RANDOM_TCGEN05_SAMPLES") else { return };
+    if dir.is_empty() {
+        return;
+    }
+    print!("{}", triage::tcgen05_samples(std::path::Path::new(&dir)));
+}
+
+/// The tcgen05 MMA kernels compute `D = C + A B^T` of their row-major buffers: on small
+/// integers, where every sum is exact, the simulator's D is the exact one.
+#[test]
+fn tcgen05_kernels_compute_their_tiles() {
+    use cute::prelude::DType;
+    let mut checked = 0;
+    for index in 0..300 {
+        let mut case = rk::families::generate_for(1, index, cute::prelude::Arch::Sm100a);
+        let Some(tile) = case.umma else { continue };
+        case.kernel.simulate(case.cfg, &mut case.args).unwrap_or_else(|e| panic!("{}: {e}", case.kernel.name()));
+        if tile.values != "small integers" {
+            continue;
+        }
+        let raw = |arg: usize, ty: DType, i: usize| -> u64 {
+            let cute::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
+            let w = ty.bytes();
+            let mut b = [0u8; 8];
+            b[..w].copy_from_slice(&data[i * w..(i + 1) * w]);
+            u64::from_le_bytes(b)
+        };
+        let value = |arg: usize, ty: DType, i: usize| cute::host::decode_f64(ty, raw(arg, ty, i));
+        let acc = |arg: usize, i: usize| {
+            let bits = raw(arg, DType::U32, i);
+            let bits = if tile.acc.bits() == 16 { bits & 0xffff } else { bits };
+            cute::host::decode_f64(tile.acc, bits)
+        };
+        use rk::tcgen05::{ARG_A, ARG_B, ARG_C, ARG_D, mem_type};
+        let (ta, tb) = (mem_type(tile.a), mem_type(tile.b));
+        for r in 0..tile.m {
+            for col in 0..tile.n {
+                let c = if tile.accumulate { acc(ARG_C, r * tile.n + col) } else { 0.0 };
+                let dot: f64 =
+                    (0..tile.k).map(|k| value(ARG_A, ta, r * tile.k + k) * value(ARG_B, tb, col * tile.k + k)).sum();
+                assert_eq!(acc(ARG_D, r * tile.n + col), c + dot, "{} D({r}, {col}) {tile:?}", case.kernel.name());
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked >= 15, "only {checked} kernels of small integers");
+}
+
 /// The warpgroup MMA kernels compute `D = C + A B^T` of their row-major buffers: on small
 /// integers, where every sum is exact, the simulator's D is the exact one.
 #[test]
@@ -208,11 +262,12 @@ fn generation_is_deterministic() {
 }
 
 /// Instructions the random kernels found the simulator wrong on, with the values an RTX 2000
-/// Ada (SM89) gave written down.
+/// Ada (SM89), an H100 and a B200 gave written down.
 #[test]
 fn recorded_gpu_values() {
     rk::recorded::check_mma();
     rk::recorded::check_mma_models();
     rk::recorded::check_wgmma_model();
+    rk::recorded::check_tcgen05_model();
     rk::recorded::check_if_128();
 }
