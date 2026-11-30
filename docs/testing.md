@@ -1266,6 +1266,10 @@ show; the FP8 forms, which need sm_100; repeated all-reduce calls that reuse the
 and CuTe DSL's original run beside the port, which needs NVSHMEM (its instructions were
 compared, [above](#comparing-the-examples-instructions-with-cute-dsls)).
 
+A validation pass of the commit with these tests (999ff24, `scripts/gpu-validate.sh` on that
+pair) passed: the 5 multicast tests, the 11 Hopper device tests and all 2,082 tests of the
+workspace.
+
 ## Testing the tests
 
 On the layout code, the tests fail on, or hang on, 93 of 116 sampled changes that compile, and
