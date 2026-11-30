@@ -491,30 +491,33 @@ as static integers agree throughout.
 
 ### Checking atoms and partitioning against CuTe DSL
 
-Of 9,604 cases of which thread holds which element, 8,769 are the same and 549 refused by
+Of 9,604 cases of which thread holds which element, 8,773 are the same and 549 refused by
 both. No difference moves an element to another thread.
 
 | | Cases |
 | --- | ---: |
-| same | 8,769 |
+| same | 8,773 |
 | both refuse | 549 |
 | same map | 4 |
 | DSL refuses | 63 |
-| ill-posed | 170 |
+| ill-posed | 169 |
 | we refuse | 5 |
-| differ | 44 |
+| differ | 41 |
 
 What remains:
 
 * **differ (41) and same map (4):** the sparse A operand of tcgen05, which CuTe DSL counts in
   logical elements of a sparse type, `(128,32)` for K = 32, and cute-rs takes as a plain tensor
   of the stored type, `(M, K/2)`. This API difference is left on purpose.
-* **differ (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor memory over
-  more than one MMA tile. cute-rs puts the second tile in lanes 16 to 31 (C++ CuTe's interleaved
-  `tmem_frg_1sm`), CuTe DSL in the columns after the first. Only a Blackwell GPU can settle it.
+* **Settled on a B200 (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor
+  memory, over more than one MMA tile. cute-rs put the second tile in lanes 16 to 31 (C++
+  CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the columns after the first. The device
+  wants A and the accumulator at the same lane and faults otherwise, and every A tile starts
+  at lane 0, so CuTe DSL's placement is the one that runs. cute-rs now takes it when A is in
+  tensor memory, and the three cases are the same.
 * **we refuse (5):** `tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216. cute-rs
   wants N to be a multiple of 16; CuTe DSL and C++ CuTe take a multiple of 8.
-* **ill-posed (170):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
+* **ill-posed (169):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 
 The cases (`cutedsl-check/reference/gen_atoms.py`, `cutedsl-check atoms`) are the thread-value
@@ -762,13 +765,17 @@ random inputs. All 51 runs are identical to CuTe DSL's bit for bit:
 Not compared: the mixed-input GEMM, NVFP4 with UE8M0 factors, `nvfp4_gemm_1`, `fp16_gemm_5`
 and `_6`, the custom-epilogue examples and the rest of `blackwell/kernel`.
 
+The simulator ran the smallest case of each of the 19 groups. Under its Blackwell tensor-core
+model it gives the B200's bits in all 19; under the default model, in the NVFP4 GEMM only (the
+Float32 outputs differ in 53 to 84% of their elements and the Float16 ones in about 0.1%).
+
 
 ## The simulator against real GPUs
 
 ### Checking the simulator against a GPU
 
 Every kernel the test suite simulates can also be run on a GPU and the buffers compared. On a
-B200, 15,140 of 15,522 kernel runs gave exactly the simulator's buffers; on an H100, 19,281 of
+B200, 19,883 of 20,591 kernel runs gave exactly the simulator's buffers; on an H100, 19,281 of
 20,173 (the core package, under the Hopper tensor-core model). [Results on a B200](#results-on-a-b200) and [Results on an H100](#results-on-an-h100)
 say what the rest are and which of them were faults in the simulator.
 
@@ -896,14 +903,25 @@ inexact values). Seed 21, 3,000 kernels, ran on an H100 with none refused or fai
 model reproduces all 6,777,344 `wgmma` values of the 1,690 kernels that have one, in each of
 the 15 kinds.
 
+`tcgen05` on a B200 follows the same rule, with one block for the whole instruction: 16
+products of Float16 or BFloat16, 8 of TF32 or 32 of FP8, each cut 25 bits below the largest; a
+Float32 sum is cut toward zero and a Float16 sum rounded to nearest even. The data came from
+a generator of tcgen05 kernels (`CUTE_RS_RANDOM_ARCH=sm_100a`: Float16 and BFloat16 with
+either accumulator, TF32, FP8 and 8-bit integers, M = 64 and 128). Of 3,000 kernels of seed 4,
+2,976 ran, 1,819 of them with tcgen05 MMAs, and the model (`Blackwell`) reproduces all
+14,667,264 of their values and all 80,192 `mma.sync` values of the run. A B200's `mma.sync`
+follows the H100's rule, not the Ada's: over the sm_89 and sm_90 generators' kernels no value
+differs under the Hopper model, and 172 and 118 do under the Ada's. Not generated: the
+block-scaled kinds, FP6 and FP4, A in tensor memory and CTA pairs.
+
 `SimOptions::mma_model` (or `CUTE_RS_SIM_MMA`) chooses the model: `Ada` (the default, since
-the tests that name a device name that one), `Hopper`, or `Sequential`, what the simulator
-did before. Either model on the other GPU's run leaves several hundred values different. As a
+the tests that name a device name that one), `Hopper`, `Blackwell`, or `Sequential`, what the
+simulator did before. Either model on the other GPU's run leaves several hundred values different. As a
 check on data the fit never saw, the H100's saved run of `runtime_gemm`, tens of thousands of
 outputs from long chains of `mma.sync`, is reproduced bit for bit by the Hopper model, where
 the sequential one left 13,349 and 29,458 values different. `wgmma` takes the fitted rule
 under the Hopper model only; under the others it sums in order of K in Float32, as before.
-`tcgen05` is not modelled this way: no B200 run has saved operands to fit.
+`tcgen05` takes its rule under the Blackwell model only.
 
 ### Where the tools do not do what the PTX says
 
@@ -945,7 +963,10 @@ inference from the device's values; no disassembly was saved for it. In brief:
   makes it; what in its machine code is wrong has not been found.
 
 The first six were first seen on the Ada, the last three on the H100; the first four show on
-the H100 too.
+the H100 too. On a B200 all seven that can be run show in the same way, with optimisation
+and not without, the two sm_90 ones also when compiled for sm_100. Its random run turned up
+one more candidate, not yet reduced: a `cvt.rzi.s32.f32` of a clamped 43.4375 inside a branch
+gave -76.
 
 ## Checking the JAX and TVM-FFI bindings under the real libraries
 
@@ -1161,6 +1182,12 @@ stage count, tile, cluster and grid (the same as the original's), the fence insi
 and a peer arrive like the one above. The two sides' PTX main loops are alike, but the
 machine code is 1,288 instructions against 664.
 
+A validation pass of the commit with these changes (e189dca, `scripts/gpu-validate.sh` on that
+B200) passed: the 9 Blackwell device tests and all 2,087 tests of the workspace. Its timings,
+taken with the GPU to itself, are lower than the table's for the same kernels: 0.62, 0.63 and
+0.61 ms for `fp16_gemm_3`, `3_1` and `4`, 1.48 ms for the dense GEMM's CTA pair, and 0.70 ms
+for cuBLAS.
+
 ## The hardware runs
 
 ### Results on a B200
@@ -1190,7 +1217,8 @@ without being written, TMA descriptor bytes). The ones that were errors are in
 [limitations.md](limitations.md): `ldmatrix`'s 4-bit unpacking, `fma` with `oob` on NaN
 operands, `aggr_smem_size` and a negative coordinate in the scatter4 store are corrected (the
 first three checked against the device's saved outputs with `CUTE_RS_CROSSCHECK_REPLAY`), and
-a CTA pair's block-scaled MMA with M = 128 is refused until its scale-factor layout is known.
+a CTA pair's block-scaled MMA with M = 128 was refused until its scale-factor layout was
+known, which the second run found (below).
 One more became a rule: an MN-major tcgen05 operand must pair `MN_SW128_32B` with 32-bit
 elements and the other MN-major layouts with narrower ones (the device read the other
 pairings as zeros), and the descriptor now refuses the rest.
@@ -1217,6 +1245,38 @@ like for like. Raising LLVM's loop-unrolling limit (which unrolls the TMA load l
 changed none of the cute-rs times. A second run on 2026-11-30
 ([Speed of the Blackwell kernels](#speed-of-the-blackwell-kernels-on-a-b200)) timed both
 sides alike: the tutorial GEMMs are level, and the dense GEMM's gap is real and still open.
+
+**Again on 2026-11-30**, on another B200, with all 128 test binaries of the core package and
+the simulator as corrected since: 19,883 runs identical, 707 different, 1 failed to launch (a
+kernel oversized on purpose) and 1,368 skipped. No difference is of a new kind. Against the
+first run, test for test: the scatter4 kernels now run and agree (32 of 32); 17 kernels went
+from identical to different, all `tensorop_gemm` (tensor-core rounding under the default
+model; under the Blackwell model all 32 of its launches are identical) and `cta_norm`, which
+takes the approximate `rsqrt` since; and the rest of the new differences are tests that are new
+or that ran for the first time (the random kernels, the compiler-pattern reproducers, kernels
+holding device addresses, and kernels that are racy on purpose).
+
+Three things the first run left open were settled on this one, each by a probe kept in
+`tests/gpu_tcgen05_probe.rs`:
+
+* **Where a block-scaled MMA reads its scale factors.** Every factor byte of both CTAs was
+  written separately and the device's results decoded, for one CTA and for pairs of four
+  shapes. Each factor is read from the 32-lane sub-partition that holds the accumulator's
+  element: index `i` at lane `i % 32`, column `i / 32`. For A's factors `i` is the row within
+  the CTA. For B's it is the column, and for a pair's M = 128 it is counted within its half of
+  N. One rule reproduces all 851,968 reads, and explains the first run's result. The simulator
+  read four copies and required them to agree; it now reads each sub-partition's own, and a
+  pair's M = 128 MMA runs in it.
+* **Where an M = 64 accumulator may sit.** With A in shared memory the device takes the
+  accumulator at lane 16. With A in tensor memory, A and the accumulator must be at the same
+  lane (both 0 or both 16); otherwise the launch fails with a misaligned-address error. The
+  simulator accepts and reports the same, and the atoms follow
+  ([above](#checking-atoms-and-partitioning-against-cute-dsl)).
+* **The scatter4 store**, corrected after the first run, agrees.
+
+Not probed: which N steps the hardware takes where CuTe DSL and C++ CuTe disagree (the
+descriptor is a register operand, so it needs hand-written PTX for each form), and the scale
+factors of the `.ws` layouts.
 
 ### Results on an H100
 

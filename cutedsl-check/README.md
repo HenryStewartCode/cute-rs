@@ -191,13 +191,13 @@ With CuTe DSL 4.8.1 (seed 20261127, 9,604 cases). This check does not pass clean
 
 | | Cases |
 | --- | ---: |
-| same | 8,769 |
+| same | 8,773 |
 | both refuse | 549 |
 | same map | 4 |
 | DSL refuses | 63 |
-| ill-posed | 170 |
+| ill-posed | 169 |
 | we refuse | 5 |
-| differ | 44 |
+| differ | 41 |
 
 What remains:
 
@@ -206,16 +206,15 @@ What remains:
   elements to a stored one); cute-rs partitions compressed A as a plain tensor of the stored
   type, `(M, K/2)` (`src/sparse_elem.rs`). Taking CuTe DSL's form would need sparse tensors
   through the partitions and the shared-memory descriptors, so it is left.
-* **differ (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor memory,
-  tiled over more than one MMA. These are other TMEM addresses, not another form: cute-rs puts
-  the second MMA tile in lanes 16 to 31 (C++ CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the
-  columns after the first tile. The comparator compares every element of two layouts (it once
-  stopped at 4,096 and counted these as the same map, a replay still takes about a second), so
-  these three are a real difference in tensor-memory placement that only a Blackwell GPU can
-  settle.
+* **Settled on a B200 (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor
+  memory, over more than one MMA tile. cute-rs put the second tile in lanes 16 to 31 (C++
+  CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the columns after the first. The device
+  wants A and the accumulator at the same lane and faults otherwise, and every A tile starts
+  at lane 0, so CuTe DSL's placement is the one that runs. cute-rs now takes it when A is in
+  tensor memory, and the three cases are the same.
 * **we refuse (5):** `tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216. cute-rs
   wants N to be a multiple of 16; CuTe DSL and C++ CuTe take a multiple of 8.
-* **ill-posed (170):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
+* **ill-posed (169):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 
 Faults of form found in cute-rs and fixed: a tiled MMA's thread mode was nested
@@ -712,12 +711,14 @@ device's `max_active_clusters`.
 | cute_ext_dense_gemm_persistent (`cute_ext/blackwell/dense_gemm/dense_gemm_persistent.py`) | Float32 D. The port's four configurations: 1SM 128x64 in 1x1; 2SM 256x64 in 2x1 and 2x2; 1SM in 1x2 preferred and 1x1 fallback clusters with swizzle 2 rastering along N. Problems 256x128x128, 200x104x72, 1000x776x520, 2048x2048x1024 | identical (9 of 9) |
 | blackwell_nvfp4_gemm (`nvfp4_gemm_0.py`, called on pointers as its `utils.run` calls it) | Float4E2M1FN A and B, UE4M3 scale factors in CUTLASS's blocked layout, Float16 C; 128x256x256, 256x512x512, 1024x1024x2048 | identical (3 of 3) |
 
-The simulator ran the smallest case of each of the 19 groups. It equals the B200 on the NVFP4
+The simulator ran the smallest case of each of the 19 groups. With its Blackwell tensor-core
+model (`CUTE_RS_SIM_MMA=blackwell`, fitted on the same day from random kernels) it equals the
+B200 on all 19. With the default model it equals the B200 on the NVFP4
 GEMM. On the Float16 outputs it differs in 0.02% to 0.12% of elements (12 to 648 a case), each
 side's largest error against float64 being the same to three digits. On the Float32 outputs
 (dense GEMM Float32 C, cute_ext D) it differs in 53% to 84% of elements, its largest error 1.2
 to 1.7 times the device's: the tensor cores do not sum in Float32 one product at a time, and
-the simulator does, as with WGMMA on the H100.
+the default model does, as with WGMMA on the H100.
 
 Not compared on Blackwell: the mixed-input GEMM (the port is reduced: build-time sizes and its
 own Int4 and scale layouts); the UE8M0 NVFP4 variant (`nvfp4_gemm_0.py` fixes UE4M3);

@@ -8,12 +8,11 @@
   a team of at least two devices.
 * What a B200 (sm_100a) showed that the simulator did not, found by running the simulator's
   tests with `CUTE_RS_CROSSCHECK_GPU` ([testing.md](testing.md#results-on-a-b200)):
-  * Still open: a CTA pair's block-scaled MMA with M = 128 (the PTX ISA's Layout B, the 2x2
-    data path, as `MmaMXF4NVF4Op::new(.., (128, 128), CtaGroup::TWO, ..)` uses). With B's
-    scale factors staged as for M = 256, the device gave the columns of the second half of
-    B the factors of the first. Where that layout wants them is not known, so the simulator
-    refuses such an MMA, and `make_tmem_layout_sfb` refuses a pair. One CTA, and a pair with
-    M = 256, agree with the device.
+  * Open after the first run and settled by the second: a CTA pair's block-scaled MMA with
+    M = 128 (the PTX ISA's Layout B, as `MmaMXF4NVF4Op::new(.., (128, 128), CtaGroup::TWO, ..)`
+    uses) reads B's scale factors by the column within its half of N, from the sub-partition
+    that holds the accumulator's element. The simulator reads them so. `make_tmem_layout_sfb`
+    still refuses a pair: that layout is not built yet.
   * Corrected in the simulator, and checked against the device's saved outputs:
     `ldmatrix`'s 4-bit unpacking zero-extends (it had the value two bits higher);
     `fma` with `oob` gives zero only for the out-of-bounds NaN `0x7fff` that TMA's NaN fill

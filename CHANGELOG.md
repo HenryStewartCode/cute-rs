@@ -6,6 +6,11 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- From a second B200 run: the simulator reads a block-scaled MMA's scale factors from each
+  32-lane sub-partition, as the device does, so a CTA pair's M = 128 MMA runs in it; it takes an
+  M = 64 accumulator at lane 16, and with A in tensor memory wants A and the accumulator at the
+  same lane, as the device does. With A in tensor memory the atoms put a second accumulator
+  tile in the next columns (CuTe DSL's placement); the interleaved one faults on the device.
 - `cute_ext` pipelines: a peer CTA's TMA and CLC producers arrive `.relaxed.cluster`, as CuTe
   DSL's do. With `release`, the compiler's memory barrier before the arrive made a CTA pair run
   one k-tile at a time: the 2SM persistent GEMM took 6.2 ms on a B200 and now takes 2.2 ms
@@ -104,6 +109,11 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `MmaModel::Blackwell` (`CUTE_RS_SIM_MMA=blackwell`): `tcgen05` sums as a B200 computes them,
+  fitted to a random run that `tests/random_kernels.rs` now generates with
+  `CUTE_RS_RANDOM_ARCH=sm_100a`; it reproduces every value of that run. The default is unchanged.
+- `tests/gpu_tcgen05_probe.rs`: the probes of scale-factor and tensor-memory placement, with
+  simulator tests of what a B200 answered.
 - `cutedsl-check outputs` on a B200: four Blackwell examples, 51 runs, all identical to CuTe
   DSL's; `gemm_speed` and `time_gemms.py` time the tutorial, dense and `cute_ext` Blackwell
   GEMMs (`docs/testing.md`).
