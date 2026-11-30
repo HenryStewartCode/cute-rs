@@ -268,6 +268,17 @@ impl<'c> MulticastGroup<'c> {
                 contexts[0].name()
             )));
         }
+        // cuMulticastAddDevice of a device already added gives CUDA_ERROR_UNKNOWN (two H100s,
+        // driver 595).
+        for (i, ctx) in contexts.iter().enumerate() {
+            if contexts[..i].iter().any(|c| c.device == ctx.device) {
+                return Err(err(format!(
+                    "MulticastGroup::new: device {} ({}) is named twice: a group takes one context per device",
+                    ctx.ordinal(),
+                    ctx.name()
+                )));
+            }
+        }
         let api = load_vmm()?;
         let ctx0 = contexts[0];
         ctx0.make_current()?;

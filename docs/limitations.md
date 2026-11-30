@@ -275,8 +275,10 @@
 * Kernels have no recursion or unstructured control flow, and call only
   external device functions (`ExternFn`, `DeviceFunction`; see
   [External device functions](runtime.md#external-device-functions-and-multicast-memory)):
-  no callbacks into the kernel. Multi-GPU execution of the multimem
-  instructions is untested (one GPU cannot make multicast memory).
+  no callbacks into the kernel. The multimem instructions have run on one
+  pair of NVLink-connected H100s
+  ([testing.md](testing.md#multicast-memory-on-two-h100s)); groups of more
+  than two GPUs and the FP8 forms (sm_100) have not.
   `InlinePtx`, `InlineAsm` and `inline_ptx` reach any instruction the
   DSL doesn't have, and `MlirOp` any MLIR operation that is one line
   without regions, takes scalar values and pointers and gives scalar

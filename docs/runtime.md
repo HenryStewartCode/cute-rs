@@ -98,7 +98,10 @@ The simulator gives a multicast parameter one replica per simulated GPU
 (`MulticastReplicas`, `Kernel::simulate_multicast`), adding replicas in rank
 order (the hardware's order is unspecified); `cuda::MulticastGroup` makes
 multicast memory on GPUs that support it. `examples/all_reduce_two_shot_multimem.rs`
-ports CuTe DSL's two-shot all-reduce and runs one rank's grid in the simulator.
+ports CuTe DSL's two-shot all-reduce and runs one rank's grid in the simulator; with
+`--features cuda` on two or more NVLink-connected GPUs it runs every rank on its own GPU. On
+a pair of H100s the instructions gave the simulator's bits
+([testing.md](testing.md#multicast-memory-on-two-h100s)).
 Kernels calling functions linked at load time, and device functions, cannot be
 exported with `export_c` (their PTX alone does not load); one symbol must not be
 called both inlined and not inlined in a kernel.

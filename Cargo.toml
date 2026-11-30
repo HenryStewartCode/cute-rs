@@ -141,6 +141,10 @@ crate-type = ["cdylib"]
 name = "gpu_extern"
 required-features = ["cuda"]
 
+[[test]]
+name = "gpu_multicast"
+required-features = ["cuda"]
+
 # Host tensor helpers, the device dtype conversion and stream interop on a GPU.
 [[test]]
 name = "gpu_host_tensor"

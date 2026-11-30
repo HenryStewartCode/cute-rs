@@ -2,7 +2,7 @@
 //! reduction on multicast buffers in the simulator, their MLIR and PTX (sm_90a, and FP8 on
 //! sm_100a; assembled with `ptxas` where it is installed), the flag spin locks (a handshake
 //! of co-resident blocks, and a wait that can never succeed), the all-reduce example, and the
-//! diagnostics. Multi-GPU execution is untested: one GPU cannot make multicast memory.
+//! diagnostics. `tests/gpu_multicast.rs` runs these instructions on two GPUs.
 
 // The examples are included as modules: their `main`s, and the helpers this file does not call, are unused here.
 #![allow(dead_code)]
@@ -95,6 +95,28 @@ fn ld_reduce_types_accumulate_and_round() {
     let e4 = |b: u32| b | b << 8 | b << 16 | b << 24;
     let nan = ld_reduce_word(MultimemType::E4m3x4, &[e4(0x7e), e4(0x7e)]);
     assert_eq!(nan & 0x7f, 0x7f, "{nan:#x}");
+}
+
+#[test]
+fn ld_reduce_nan_is_canonical() {
+    use cute::sim::multimem_ld_reduce_word as ld_reduce_word;
+    // Two H100s (driver 595) return the positive all-ones NaN, whatever the payloads and
+    // signs, for NaN inputs and for +inf plus -inf; the simulator used to keep the payload.
+    let f = |x: u32| ld_reduce_word(MultimemType::F32, &[x, 0xff80_0000]);
+    assert_eq!(ld_reduce_word(MultimemType::F32, &[0x7fc0_0001, 0x3f80_0000]), 0x7fff_ffff);
+    assert_eq!(ld_reduce_word(MultimemType::F32, &[0x3f80_0000, 0xffc0_0015]), 0x7fff_ffff);
+    assert_eq!(f(0x7f80_0000), 0x7fff_ffff);
+    assert_eq!(f(0xff80_0000), 0xff80_0000);
+    let w = |lo: u32, hi: u32| lo | hi << 16;
+    for ty in [MultimemType::F16x2, MultimemType::Bf16x2] {
+        let (qnan, inf) = if ty == MultimemType::F16x2 { (0x7e00, 0x7c00) } else { (0x7fc0, 0x7f80) };
+        assert_eq!(
+            ld_reduce_word(ty, &[w(qnan | 1, inf), w(0x8000 | qnan | 0x15, 0x8000 | inf)]),
+            w(0x7fff, 0x7fff),
+            "{ty:?}"
+        );
+        assert_eq!(ld_reduce_word(ty, &[w(inf, inf), w(inf, 0)]), w(inf, inf), "{ty:?}");
+    }
 }
 
 #[test]

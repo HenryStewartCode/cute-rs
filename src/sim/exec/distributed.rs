@@ -27,12 +27,16 @@ pub(in crate::sim) struct McGroup {
 /// One 32-bit word of `multimem.ld_reduce .add` of type `ty` over `words` (one per replica,
 /// in replica order): each element is accumulated at the `.acc` precision (Float32 for the
 /// halves, Float16 for FP8, Float32 for Float32), rounding to nearest even after every
-/// addition, then rounded to the element type (nearest even; FP8 without saturation).
+/// addition, then rounded to the element type (nearest even; FP8 without saturation). A NaN
+/// sum of Float32, Float16 or BFloat16 is the canonical NaN (0x7fffffff, 0x7fff), as on two
+/// H100s; FP8 NaNs are unchecked on hardware.
 pub fn ld_reduce_word(ty: MultimemType, words: &[u32]) -> u32 {
     match ty {
         MultimemType::F32 => {
             let sum = words.iter().skip(1).fold(f32::from_bits(words[0]), |a, &w| a + f32::from_bits(w));
-            sum.to_bits()
+            // A NaN sum is the canonical 0x7fffffff, whatever the inputs' payloads and signs
+            // (two H100s, driver 595).
+            if sum.is_nan() { 0x7fff_ffff } else { sum.to_bits() }
         }
         MultimemType::F16x2 | MultimemType::Bf16x2 => {
             let f16 = ty == MultimemType::F16x2;
@@ -41,7 +45,9 @@ pub fn ld_reduce_word(ty: MultimemType, words: &[u32]) -> u32 {
             let half = |shift: u32| {
                 let part = |w: u32| dec((w >> shift) as u16);
                 let sum = words.iter().skip(1).fold(part(words[0]), |a, &w| a + part(w));
-                (enc(sum) as u32) << shift
+                // A NaN sum is the canonical 0x7fff, as for Float32 (two H100s, driver 595).
+                let bits = if sum.is_nan() { 0x7fff } else { enc(sum) };
+                (bits as u32) << shift
             };
             half(0) | half(16)
         }

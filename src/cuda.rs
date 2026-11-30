@@ -957,6 +957,14 @@ impl CudaContext {
         let mut uploaded = Vec::with_capacity(args.len());
         for (i, (param, arg)) in kernel.ir().args.iter().zip(args.iter()).enumerate() {
             uploaded.push(match (param, device_of(i)) {
+                // An upload is ordinary device memory, which the multimem instructions cannot use.
+                (Param::Buffer(id), None) if kernel.ir().is_multicast(*id) => {
+                    return Err(err(format!(
+                        "argument `{}` is a multicast parameter, so it takes a multimem address \
+                         (MulticastGroup::multicast_ptr, passed as DeviceArg::Ptr to launch_builder), not a host buffer",
+                        names[i]
+                    )));
+                }
                 (Param::Buffer(_), None) => Some(self.upload(arg)?),
                 (Param::Buffer(_), Some((_, _, id))) if id != self.ordinal as i32 => {
                     return Err(err(format!(

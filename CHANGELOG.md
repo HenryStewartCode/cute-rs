@@ -6,6 +6,11 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- The simulator's `multimem.ld_reduce` returns the NaN a pair of H100s returns for a NaN sum
+  (`0x7fffffff`, or `0x7fff` for Float16 and BFloat16); it kept the first NaN's sign and payload.
+- `MulticastGroup::new` refuses one device named twice, which the driver answered with an
+  unknown error, and a launch refuses host buffers for a multicast parameter, which it used to
+  upload into ordinary memory.
 - `examples/ts_copy_persistent_skip_tile.rs` copies Float16, as the tutorial does (it copied
   Float32); its output is now compared with CuTe DSL's and is identical.
 - tcgen05's `tile_to_mma_shape` gives the stage count one mode (`2:S`), as CuTe does; it left two,
@@ -95,6 +100,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `tests/gpu_multicast.rs`: multicast memory on two NVLink-connected GPUs, run on a pair of
+  H100s (`multimem.ld_reduce`, `st` and `red` against the simulator, the all-reduce example with
+  both ranks at once, misuse). `examples/all_reduce_two_shot_multimem.rs` runs on the GPUs with
+  `--features cuda`. `docs/testing.md`.
 - `tests/random_kernels.rs` generates `wgmma` kernels with `CUTE_RS_RANDOM_ARCH=sm_90a`;
   `CUTE_RS_CROSSCHECK_DUMP_ALL` saves the runs that agree as well as those that differ.
 - `tests/gpu_toolchain_quirks.rs` loads each reproducer through the driver and as `ptxas` output

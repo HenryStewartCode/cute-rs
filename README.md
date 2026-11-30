@@ -174,7 +174,7 @@ says how. [docs/testing.md](docs/testing.md) has the methods and the full result
 | --- | --- | --- |
 | SM80 / SM89 (Ampere, Ada) | an SM89 GPU | The full GPU suite passes |
 | SM120 (consumer Blackwell) | RTX 5090 | The full GPU suite passes, including TMA, the SM120 MMAs and the block-scaled warp MMAs |
-| SM90 (Hopper) | H100 | The Hopper device tests pass: the WGMMA GEMMs with clusters, every major mode, Float16, BFloat16, FP8 and 8-bit integers, the persistent GEMM and the FMHA forward ([details](docs/testing.md#results-on-an-h100)) |
+| SM90 (Hopper) | H100 | The Hopper device tests pass: the WGMMA GEMMs with clusters, every major mode, Float16, BFloat16, FP8 and 8-bit integers, the persistent GEMM and the FMHA forward ([details](docs/testing.md#results-on-an-h100)); multicast memory on a pair of H100s |
 | SM100 (datacenter Blackwell) | B200 | The Blackwell device tests pass (tcgen05 GEMMs with and without CTA pairs, mixed-input, NVFP4, custom epilogues, task scheduling), as does a 200-launch stress test of each ([details](docs/testing.md#results-on-a-b200)) |
 | SM103 / SM107 (Blackwell Ultra, Rubin) | none | Never run. Checked by the simulator and `ptxas` only (SM107 by the simulator only) |
 
@@ -203,8 +203,10 @@ in the FlashInfer ports had passed them. In particular:
   than CuTe DSL's build of the original. The cause is the library's `math::erf`, a precise
   erf that costs several times what CUDA's `erff` does. With the polynomial GELU the two are
   level.
-* Multicast memory (`MulticastGroup`) has never run: it needs two or more NVLink-connected
-  GPUs, and the machines used so far had one.
+* Multicast memory (`MulticastGroup`) has run on one pair of NVLink-connected H100s
+  ([details](docs/testing.md#multicast-memory-on-two-h100s)). Groups of more than two GPUs
+  and the FP8 forms have not run, and CuTe DSL's original all-reduce was not run beside the
+  port.
 * The JAX (`xla_ffi`) and TVM-FFI bindings have been called through the real libraries with
   one version of each (jax 0.12.1, apache-tvm-ffi 0.1.16) on one GPU
   ([scripts/bindings-check](scripts/bindings-check)), where XLA was also seen to record the

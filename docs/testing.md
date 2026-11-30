@@ -605,8 +605,12 @@ variables that keep the PTX and take options instead. There CuTe DSL does three 
 ports do not: it prefetches its tensor maps (`prefetch.tensormap`), its pipelines wait and
 arrive `.relaxed`, and it initialises barriers from several lanes.
 
-Not compared: the multimem all-reduce, which needs several GPUs, and the examples that port
-no DSL kernel.
+The multimem all-reduce was compared later, on a machine with two GPUs: its special
+instructions agree in kind and count (32 `multimem.ld_reduce`, 32 `multimem.st`, one
+`multimem.red`, one `bar.sync` and one compare-and-swap, whose `.relaxed` cute-rs writes out
+and CuTe DSL leaves to the default).
+
+Not compared: the examples that port no DSL kernel.
 
 #### The pipeline classes
 
@@ -1227,6 +1231,40 @@ tests that are new: the grouped GEMM's tensor-map workspace, which holds device 
 its outputs agree), the compiler-pattern reproducers (7), device vectors checked under the
 other models on purpose (26), and more kernels whose result depends on the order threads run
 in. `hopper_fmha` keeps the 47 differences of one ulp it had.
+
+### Multicast memory on two H100s
+
+A pair of H100s joined by NVLink (sm_90, driver 595.112), on 2026-11-30: the first time
+multicast memory was made and the `multimem` instructions ran on GPUs.
+`tests/gpu_multicast.rs` holds the tests; it skips, with a note, on a machine without two
+such GPUs.
+
+* `multimem.ld_reduce` (add) of Float32, Float16 and BFloat16 at 128, 64 and 32 bits, each
+  followed by a `multimem.st` of the same width, from each GPU in turn. Every word on both
+  replicas is the simulator's, bit for bit, on random values, subnormals, signed zeros and
+  sums that overflow.
+* All four forms of `multimem.red` (release or relaxed, system or GPU scope). From one GPU at
+  a time, both replicas are the simulator's; with both GPUs making 100 launches each at once,
+  every slot on both replicas ends at exactly 800 more.
+* The all-reduce example with both ranks running at once and its inputs and outputs in
+  multicast groups: every rank's output is the sum, for 32 x 256 and for 1024 x 1024.
+* Misuse. A group of no bytes, of one device, or of one device named twice is refused, and so
+  is a launch whose multicast range is shorter than its parameter or that passes host buffers
+  for a multicast parameter. A group's size is rounded up to the driver's granularity, 2 MiB
+  on this pair.
+
+One fault in the simulator was found and fixed: the NaN of a sum. For every case tried (a NaN
+on either replica or both, whatever its sign and payload, a NaN and an infinity, and +inf with
+-inf) the device returns one NaN, `0x7fffffff` for Float32 and `0x7fff` for Float16 and
+BFloat16, where the simulator kept the first NaN's sign and payload. Two faults in the
+library's checks, both in the list above: one device named twice reached the driver, which
+answered with an unknown error, and host buffers passed for a multicast parameter were
+uploaded into ordinary memory and the kernel run on them, which PTX leaves undefined.
+
+Not covered: groups of more than two GPUs; the order of the additions, which two ranks cannot
+show; the FP8 forms, which need sm_100; repeated all-reduce calls that reuse the same flags;
+and CuTe DSL's original run beside the port, which needs NVSHMEM (its instructions were
+compared, [above](#comparing-the-examples-instructions-with-cute-dsls)).
 
 ## Testing the tests
 

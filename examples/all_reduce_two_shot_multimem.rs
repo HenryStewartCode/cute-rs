@@ -26,13 +26,16 @@
 //! rows_per_thread` rows by 128 columns (the original uses 32 rows per
 //! thread: 128 x 128 tiles).
 //!
-//! Multicast memory needs NVLink-connected sm_90 GPUs, so this runs one
-//! rank's grid in the simulator: the multicast parameters get every rank's
-//! replica ([`MulticastReplicas`]), and the rank's flags start at
-//! `world_size - 1`, standing in for the other ranks' increments. Multi-GPU
-//! execution is untested.
+//! In the simulator this runs one rank's grid: the multicast parameters get
+//! every rank's replica ([`MulticastReplicas`]), and the rank's flags start at
+//! `world_size - 1`, standing in for the other ranks' increments. With the
+//! `cuda` feature and two GPUs with multicast support it also runs both ranks
+//! for real ([`run_on_gpus`]); on two NVLink-connected H100s (driver 595) every
+//! rank's output equalled the sum for 32 x 256 and 1024 x 1024, with the flags
+//! reset.
 //!
-//! Run with `cargo run --release --example all_reduce_two_shot_multimem`.
+//! Run with `cargo run --release --example all_reduce_two_shot_multimem`
+//! (add `--features cuda` for the GPUs).
 
 use cute::prelude::*;
 use cute::utils::distributed::{
@@ -146,20 +149,126 @@ pub fn simulate_rank(p: Problem, local_rank: usize) -> (Vec<Vec<f32>>, Vec<i32>)
 pub fn expected_output(p: Problem, local_rank: usize) -> Vec<f32> {
     let tiles_m = p.m / p.tile_m();
     let chunk = p.blocks_per_rank();
+    let inputs: Vec<Vec<f32>> = (0..p.world_size).map(|k| rank_input(p, k)).collect();
     let mut out = vec![0.0f32; p.m * p.n];
     for blk in local_rank * chunk..(local_rank + 1) * chunk {
         let (tr, tc) = (blk % tiles_m, blk / tiles_m);
         for r in tr * p.tile_m()..(tr + 1) * p.tile_m() {
             for c in tc * 128..(tc + 1) * 128 {
                 let i = r * p.n + c;
-                out[i] = (0..p.world_size).map(|k| rank_input(p, k)[i]).sum();
+                out[i] = inputs.iter().map(|v| v[i]).sum();
             }
         }
     }
     out
 }
 
+/// Run the all-reduce on the first `p.world_size` GPUs, one rank per GPU, with `in_mc`,
+/// `out_mc` and the flags in three [`MulticastGroup`](cute::cuda::MulticastGroup)s; each
+/// rank's grid is launched on its own stream and every device is synchronised after all are
+/// queued, so that the ranks' grids run at the same time. Returns every rank's output and
+/// flags, or `None` (saying why) when there are not enough GPUs with multicast support or no
+/// `mlir-opt`.
+#[cfg(feature = "cuda")]
+pub fn run_on_gpus(p: Problem) -> Option<(Vec<Vec<f32>>, Vec<Vec<i32>>)> {
+    use cute::cuda::{CudaContext, DeviceArg, DevicePtr, MulticastGroup};
+    use cute::ir::DType;
+    let count = CudaContext::device_count().unwrap_or(0);
+    if count < p.world_size {
+        eprintln!("not run on GPUs: {count} GPUs, and the all-reduce takes {}", p.world_size);
+        return None;
+    }
+    let Some(toolchain) = Toolchain::discover() else {
+        eprintln!("not run on GPUs: no mlir-opt found (set CUTE_MLIR_OPT)");
+        return None;
+    };
+    let ctxs: Vec<CudaContext> =
+        (0..p.world_size).map(|d| CudaContext::new(d).unwrap_or_else(|e| panic!("{e}"))).collect();
+    let refs: Vec<&CudaContext> = ctxs.iter().collect();
+    if let Some(c) = refs.iter().find(|c| !c.multicast_supported().unwrap_or(false)) {
+        eprintln!("not run on GPUs: {} (device {}) has no multicast support", c.name(), c.ordinal());
+        return None;
+    }
+    let chunk = p.blocks_per_rank();
+    let elems = p.m * p.n;
+    let group = |bytes: usize| MulticastGroup::new(&refs, bytes).unwrap_or_else(|e| panic!("{e}"));
+    let (g_in, g_out, g_flag) = (group(4 * elems), group(4 * elems), group(4 * chunk));
+    // SAFETY: each address is a mapping of its group, `size()` bytes, alive until the end.
+    let ptr = |dtype, address, bytes| unsafe { DevicePtr::from_raw(dtype, address, Some(16), Some(bytes)) }.unwrap();
+    for (r, ctx) in ctxs.iter().enumerate() {
+        // SAFETY: rank `r`'s unicast mappings on its own device, idle.
+        unsafe {
+            ctx.write_raw(&ptr(DType::F32, g_in.unicast_ptr(r), g_in.size()), 0, &rank_input(p, r)).unwrap();
+            ctx.write_raw(&ptr(DType::F32, g_out.unicast_ptr(r), g_out.size()), 0, &vec![0.0f32; elems]).unwrap();
+            ctx.write_raw(&ptr(DType::I32, g_flag.unicast_ptr(r), g_flag.size()), 0, &vec![0i32; chunk]).unwrap();
+        }
+    }
+    let kernels: Vec<Kernel> = (0..p.world_size).map(|r| all_reduce_kernel(p, r)).collect();
+    let functions: Vec<_> = ctxs
+        .iter()
+        .zip(&kernels)
+        .map(|(ctx, k)| {
+            let arch = ctx.best_target(&toolchain).expect("a target");
+            let c = k.compile_with(&toolchain, &CompileOptions::new().gpu_arch(arch)).unwrap_or_else(|e| panic!("{e}"));
+            ctx.load(&c).unwrap_or_else(|e| panic!("{e}"))
+        })
+        .collect();
+    let streams: Vec<_> = ctxs.iter().map(|c| c.stream().unwrap()).collect();
+    let args: Vec<Vec<DeviceArg>> = (0..p.world_size)
+        .map(|r| {
+            vec![
+                DeviceArg::Ptr(ptr(DType::F32, g_in.multicast_ptr(r), g_in.size())),
+                DeviceArg::Ptr(ptr(DType::F32, g_out.multicast_ptr(r), g_out.size())),
+                DeviceArg::Ptr(ptr(DType::I32, g_flag.unicast_ptr(r), g_flag.size())),
+                DeviceArg::Ptr(ptr(DType::I32, g_flag.multicast_ptr(r), g_flag.size())),
+            ]
+        })
+        .collect();
+    let cfg = LaunchConfig::new([chunk as u32, 1, 1], [THREADS, 1, 1]).with_cooperative(true);
+    for r in 0..p.world_size {
+        ctxs[r]
+            .launch_builder(&kernels[r], &functions[r], cfg)
+            .stream(&streams[r])
+            .args(&args[r])
+            .submit()
+            .unwrap_or_else(|e| panic!("rank {r}: {e}"));
+    }
+    for s in &streams {
+        s.synchronize().unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut outs = Vec::new();
+    let mut flags = Vec::new();
+    for (r, ctx) in ctxs.iter().enumerate() {
+        // SAFETY: as above; every grid has finished.
+        unsafe {
+            outs.push(ctx.read_raw::<f32>(&ptr(DType::F32, g_out.unicast_ptr(r), g_out.size()), 0, elems).unwrap());
+            flags.push(ctx.read_raw::<i32>(&ptr(DType::I32, g_flag.unicast_ptr(r), g_flag.size()), 0, chunk).unwrap());
+        }
+    }
+    Some((outs, flags))
+}
+
+/// Every rank's output after all ranks' grids: the sum of every rank's input, everywhere.
+pub fn expected_all_reduce(p: Problem) -> Vec<f32> {
+    let inputs: Vec<Vec<f32>> = (0..p.world_size).map(|r| rank_input(p, r)).collect();
+    (0..p.m * p.n).map(|i| inputs.iter().map(|v| v[i]).sum()).collect()
+}
+
 fn main() {
+    #[cfg(feature = "cuda")]
+    for p in [
+        Problem { m: 32, n: 256, rows_per_thread: 2, world_size: 2 },
+        Problem { m: 1024, n: 1024, rows_per_thread: 32, world_size: 2 },
+    ] {
+        if let Some((outs, flags)) = run_on_gpus(p) {
+            let want = expected_all_reduce(p);
+            for (r, out) in outs.iter().enumerate() {
+                assert_eq!(*out, want, "{p:?}: rank {r}'s output on its GPU");
+                assert!(flags[r].iter().all(|&f| f == 0), "{p:?}: rank {r}'s flags are reset");
+            }
+            println!("{} GPUs: {} x {} all-reduced, every rank's output checked", p.world_size, p.m, p.n);
+        }
+    }
     let p = Problem { m: 32, n: 256, rows_per_thread: 2, world_size: 2 };
     for rank in 0..p.world_size {
         let (outs, flags) = simulate_rank(p, rank);
