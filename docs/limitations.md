@@ -488,6 +488,11 @@
   iterations and the kernel uses the skipped registers (reporting it would
   reject the usual pattern of computing on every register and storing
   under the same predicate).
+* The simulator computes each multiplication and addition as the PTX writes it. The device's
+  compiler fuses a multiplication and the addition after it into one FMA where it can, so a
+  result may differ from the simulator's in its last bit, and by more where a clip or a
+  comparison follows: a polynomial that is -6.0e-8 as written and +3.0e-8 fused is clipped to
+  0 by one and not by the other ([testing.md](testing.md#on-an-h100)).
 * The hardware approximations (`Value::exp2`, `log2`, `sin`, `cos`, `rsqrt`
   and `rcp`, and `cute::math`'s fast mode and `approx=`) are not bit for
   bit: the simulator computes the function they approximate, and

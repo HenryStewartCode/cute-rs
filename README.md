@@ -199,8 +199,6 @@ in the FlashInfer ports had passed them. In particular:
 * Whether a feature behaves as CuTe DSL's does has been judged from CuTe DSL's documentation
   and examples, not by running the two side by side, everywhere except the comparisons in the
   table above.
-* Under its Hopper tensor-core model the simulator gives an H100's bits for every GEMM compared
-  but two FP8 GELU cases with E5M2 operands, which differ for a reason not yet found.
 * `hopper_fp8_gelu_persistent_gemm` with the erf GELU is about five times slower on an H100
   than CuTe DSL's build of the original. The cause is the library's `math::erf`, a precise
   erf that costs several times what CUDA's `erff` does. With the polynomial GELU the two are

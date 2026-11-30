@@ -735,8 +735,12 @@ The simulator was run on the same cases. Under the Hopper tensor-core model it g
 H100's bits in 42 of the 46 runs of the Ada's cases, in 33 of the 44 groups of sm_90 cases
 and in 16 of the 18 groups of the new ports' cases; under the default model, in 36, 16 and 1.
 What still differs is FMA contraction and the approximate `rsqrt`, `exp2`, `lg2` and `rcp`
-(the norms and the FMHA), which the simulator does not imitate, and two FP8 GELU GEMM cases
-with E5M2 operands, where a third to a half of the outputs differ for a reason not yet found.
+(the norms and the FMHA), which the simulator does not imitate. The same contraction is why
+the two polynomial-GELU cases differ in a third to a half of their outputs: every x at or
+below -3.5 takes the polynomial's value at -3.5, which is -6.0e-8 as written (clipped to 0)
+and +3.0e-8 with the device compiler's fused multiply-adds, so the device returns a small
+multiple of x where the simulator returns -0. The saved inputs and outputs confirm it
+(`cutedsl-check/README.md`).
 
 Blackwell examples have not been compared this way.
 

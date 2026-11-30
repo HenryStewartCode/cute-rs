@@ -682,8 +682,13 @@ of the three newer ports (the Int8 grouped GEMM). With `CUTE_RS_SIM_MMA=hopper`,
 rules cover `wgmma` and the H100's FP8 `mma.sync`, it equals the H100 on 42 of 46, 33 of 44 and
 16 of 18. What still differs under that model: FMA contraction and `rsqrt.approx` (`cta_norm`,
 `rmsnorm_cluster`, the clustered RMSNorms), the approximate `exp2`, `lg2` and `rcp` of FMHA
-(the simulator rounds them correctly), and two FP8 GELU GEMMs with E5M2 operands and the
-polynomial GELU (21,407 and 29,992 of 65,536 outputs; not investigated).
+(the simulator rounds them correctly), and the two polynomial-GELU cases simulated (21,407 and
+29,992 of 65,536 outputs). Those two are FMA contraction as well, made visible by the clip:
+every x at or below -3.5 takes the polynomial's value at -3.5, which is -6.0e-8 evaluated as
+written (clipped to 0, so the simulator returns -0) and +3.0e-8 with each Horner step fused,
+as the device's compiler fuses them (so the device returns 3.0e-8 x). Recomputed from the
+saved inputs, 21,336 and 29,890 elements have x at or below -3.5; none of the device's outputs
+there is zero, and in the BFloat16 case 21,335 of them are x times the fused constant.
 
 Not compared: `redux_sync` kernels 2 to 4 (sm_100 only in the example), `fp4_x2_tensor` and
 `cooperative_launch` (the DSL kernels print and write no tensor), `async_pipeline` (a notebook),
