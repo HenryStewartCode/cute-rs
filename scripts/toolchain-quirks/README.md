@@ -32,8 +32,17 @@ values are bit patterns in hexadecimal.
 | 7 | `rk_4_2911.ptx` | sm_90 | the generator's, seed 4, kernel 2911 (sm_89 instructions) | argument 5 (Bool), 14 elements (listed in the runner) | all 14 the other way (H100) |
 | 8 | `abs_f32_to_f64.ptx` | sm_90 | f32 `7fa00001` / `ffa00001` / `7fc00001` / `ffc01234` / `7fffffff` | some NaN (unspecified by the ISA); the simulator gives `7fffffffe0000000` | `7ffc000020000000` / `fffc000020000000` / `7ff8000020000000` / `fff8024680000000` / `7fffffffe0000000` (H100) |
 | 9 | `rk_11_1741.ptx` | sm_90 | the generator's, seed 11, kernel 1741 (sm_90 instructions) | argument 10 (u32), 30 elements `3t` (the `bfe.u32` results) | all 30 the other way (H100, built for sm_90a) |
+| 9 | `bfe_uniform.ptx` | sm_90 | `rk_11_1741` reduced (no register read before it is written): the generator's buffers, with word `4t` of argument 1 set to thread `t`'s start as the H100 computed it in the recorded run (listed in the runner) | argument 10 (u32), the same 30 elements `3t` | the same 30 the other way (H100, 2026-12-01: driver JIT and `ptxas -O3`; `-O0` right) |
 | 10 | `rk_4_909.ptx` | sm_100a | the generator's, seed 4, kernel 909 (`CUTE_RS_RANDOM_ARCH=sm_100a`) | argument 7 (i32), the first 20 of 221 differing elements `14t + 12`, `14t + 13` (listed in the runner) | those 20 as listed (B200, driver JIT); a candidate, seen once, not reduced |
 
 For 7, 9 and 10 the runner rebuilds the inputs with the generator in `tests/random_kernels/`,
 and a test without a GPU checks that they hash to the recorded run's inputs and that the
 simulator gives the defined values.
+
+`bfe_uniform.ptx` is pattern 9 cut down from 325 to 93 body lines by deleting lines while
+`ptxas -O3` for sm_90 still moved the per-thread result of the shift through `R2UR` into a
+uniform register (one value per warp); the kernel reads its start from argument 1 instead
+of computing it. It keeps `rk_11_1741`'s parameters and runs on that kernel's buffers, so
+`rk_11_1741.ptx` stays as the kernel that ran. The simulator cannot run PTX; a test without
+a GPU builds the same `bfe.u32` of 1 on the 128 starts in cute-rs IR and checks the
+simulator gives the ISA's value for every thread, including the 30 listed.

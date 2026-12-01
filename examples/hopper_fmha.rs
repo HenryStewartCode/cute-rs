@@ -1169,13 +1169,15 @@ impl HopperFusedMultiHeadAttentionForward {
             let scale_max = scale_softmax_log2 * local_max;
             for j in 0..cols {
                 let x = acc_qk.load(mn(i, j));
-                acc_qk.store(mn(i, j), (scale_softmax_log2 * x - scale_max).exp2());
+                // `exp2(.., fastmath=True)`: `ex2.approx.ftz.f32`, without
+                // the subnormal handling the plain `ex2.approx.f32` costs.
+                acc_qk.store(mn(i, j), cute::math::exp2(scale_softmax_log2 * x - scale_max, true));
             }
 
             let mut prev_sum = zero;
             if !is_first_iter {
                 let s_max_cur = local_max;
-                let scale_pv = ((s_max_prev[i] - s_max_cur) * scale_softmax_log2).exp2();
+                let scale_pv = cute::math::exp2((s_max_prev[i] - s_max_cur) * scale_softmax_log2, true);
                 sum_t.store(i, sum_t.load(i) * scale_pv);
                 let pv = pv_t.as_ref().expect("acc_pv");
                 let pv_cols = pv.size() / rows;

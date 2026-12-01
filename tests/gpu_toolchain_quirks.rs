@@ -296,38 +296,7 @@ const GENERATED: &[Generated] = &[
         inputs_fnv: 0x4c1c_6979_ee72_e399,
         arg: 10,
         ty: DType::U32,
-        positions: &[
-            (15, 0, 1),
-            (36, 0, 1),
-            (51, 0, 1),
-            (78, 0, 1),
-            (90, 0, 1),
-            (99, 1, 0),
-            (120, 1, 0),
-            (123, 1, 0),
-            (126, 1, 0),
-            (141, 1, 0),
-            (159, 1, 0),
-            (165, 1, 0),
-            (180, 1, 0),
-            (189, 1, 0),
-            (198, 1, 0),
-            (201, 1, 0),
-            (204, 1, 0),
-            (210, 1, 0),
-            (222, 1, 0),
-            (231, 1, 0),
-            (240, 1, 0),
-            (258, 1, 0),
-            (276, 1, 0),
-            (294, 1, 0),
-            (303, 1, 0),
-            (315, 1, 0),
-            (351, 1, 0),
-            (357, 1, 0),
-            (360, 1, 0),
-            (366, 1, 0),
-        ],
+        positions: BFE_POSITIONS,
     },
     Generated {
         pattern: "10. cvt.rzi.s32.f32 of a clamped value in a branch (sm_100a; seen once, not reduced)",
@@ -367,6 +336,128 @@ const GENERATED: &[Generated] = &[
     },
 ];
 
+/// Pattern 9's elements: element `3t` of argument 10 is thread `t`'s `bfe.u32` result. The
+/// generated kernel and its reduction differ from the defined value at the same 30.
+const BFE_POSITIONS: &[(usize, u128, u128)] = &[
+    (15, 0, 1),
+    (36, 0, 1),
+    (51, 0, 1),
+    (78, 0, 1),
+    (90, 0, 1),
+    (99, 1, 0),
+    (120, 1, 0),
+    (123, 1, 0),
+    (126, 1, 0),
+    (141, 1, 0),
+    (159, 1, 0),
+    (165, 1, 0),
+    (180, 1, 0),
+    (189, 1, 0),
+    (198, 1, 0),
+    (201, 1, 0),
+    (204, 1, 0),
+    (210, 1, 0),
+    (222, 1, 0),
+    (231, 1, 0),
+    (240, 1, 0),
+    (258, 1, 0),
+    (276, 1, 0),
+    (294, 1, 0),
+    (303, 1, 0),
+    (315, 1, 0),
+    (351, 1, 0),
+    (357, 1, 0),
+    (360, 1, 0),
+    (366, 1, 0),
+];
+
+/// The start of thread `t`'s `bfe.u32` in `rk_11_1741`, as the H100 computed it in the
+/// recorded run (`cvt.rzi.s32.bf16` of a clamped value); the length is its bit reverse.
+const BFE_STARTS: [u32; 128] = [
+    0x0, 0x0, 0x44, 0x10000, 0x80000000, 0xffffffff, 0xff00, 0x7f800000, 0x80, 0x0, 0x80000000, 0x1, 0xffffffd0,
+    0x80000000, 0x0, 0x45, 0x7f800000, 0xfffffffe, 0x2, 0x7f800000, 0x0, 0xf0, 0x80000000, 0x7f800000, 0x1, 0x68,
+    0xfffffff3, 0x80000000, 0x0, 0x0, 0xffffffb3, 0x0, 0x29, 0x7f800000, 0xffffffff, 0x0, 0x0, 0xfffffffa, 0x1c0, 0x0,
+    0x80000000, 0x7f800000, 0x7f800000, 0x0, 0x4a8, 0xfffffffe, 0x1c0, 0x80000000, 0x152, 0xf0, 0x1, 0x0, 0x0,
+    0x80000000, 0x0, 0x9100000, 0x1, 0x69, 0x10000, 0x0, 0x80000000, 0x0, 0x0, 0x80000000, 0x2, 0xfffffffe, 0x7f800000,
+    0x7f800000, 0x80000000, 0x0, 0x7f800000, 0x2, 0x0, 0xffffff97, 0x80000000, 0x0, 0x3d, 0x7f800000, 0x0, 0x1,
+    0x7f800000, 0xffffffb5, 0xffffffe5, 0xfffffffd, 0x0, 0x0, 0x80000000, 0x0, 0x33, 0xfffffffe, 0xffffffc6, 0x2,
+    0x7f800000, 0xffffffad, 0xff00, 0xf0, 0xffffff88, 0xfffffff7, 0x80000000, 0x42, 0x100, 0x80000000, 0x0, 0x1f, 0x0,
+    0x7f800000, 0x80, 0x24, 0xffffffff, 0x2, 0x23, 0x0, 0xffffffff, 0x0, 0xffffff7f, 0x0, 0x0, 0x80000000, 0x100,
+    0x80000000, 0x80000000, 0x0, 0x80000000, 0xfffffffe, 0x10000, 0x0, 0x80, 0xffffffa5,
+];
+
+/// A generated kernel reduced by deleting lines, with no register read before it is written.
+/// It keeps the generated kernel's parameters and runs on that kernel's buffers, except that
+/// word `stride * t` of argument `patch_arg` is `patch[t]`: the per-thread operand that the
+/// reduction reads from memory instead of computing. Element `out_stride * t` of argument
+/// `arg` is thread `t`'s result, and `build` computes it from `patch[t]` for the simulator.
+struct Reduced {
+    pattern: &'static str,
+    file: &'static str,
+    ptx: &'static str,
+    seed: u64,
+    index: u64,
+    arch: Arch,
+    inputs_fnv: u64,
+    patch_arg: usize,
+    stride: usize,
+    patch: &'static [u32],
+    build: Build,
+    arg: usize,
+    out_stride: usize,
+    ty: DType,
+    positions: &'static [(usize, u128, u128)],
+}
+
+/// `bfe.u32` of the constant 1 with the operand as start and its bit reverse as length.
+fn bfe_of_one(p: &mut Prog, o: &[ValueId]) -> ValueId {
+    let length = unary(p, UnaryOp::Brev, o[0]);
+    let one = p.konst(Literal::U32(1));
+    let r = p.value(DType::U32);
+    p.push(Op::IntInst { result: r, func: IntFn::Bfe, args: vec![one, o[0], length] });
+    r
+}
+
+const REDUCED: &[Reduced] = &[Reduced {
+    pattern: "9. bfe.u32 of a constant (sm_90), reduced",
+    file: "bfe_uniform.ptx",
+    ptx: include_str!("../scripts/toolchain-quirks/bfe_uniform.ptx"),
+    seed: 11,
+    index: 1741,
+    arch: Arch::Sm90,
+    inputs_fnv: 0x4c1c_6979_ee72_e399,
+    patch_arg: 1,
+    stride: 4,
+    patch: &BFE_STARTS,
+    build: bfe_of_one,
+    arg: 10,
+    out_stride: 3,
+    ty: DType::U32,
+    positions: BFE_POSITIONS,
+}];
+
+/// The generated kernel of `case` (for its signature and launch) with its buffers patched.
+fn reduced_case(case: &Reduced) -> rk::families::Case {
+    let mut c = rk::families::generate_with(case.seed, case.index, case.arch, false);
+    assert_eq!(fnv(&c.args), case.inputs_fnv, "{}: the generator's inputs changed", case.file);
+    let KernelArg::Bytes { data, .. } = &mut c.args[case.patch_arg] else { panic!("not a buffer") };
+    assert!(data.len() >= case.patch.len() * case.stride * 4, "{}", case.file);
+    for (t, v) in case.patch.iter().enumerate() {
+        data[t * case.stride * 4..][..4].copy_from_slice(&v.to_le_bytes());
+    }
+    c
+}
+
+/// The PTX ISA's `bfe.u32`: the low 8 bits of start and length, zero past bit 31.
+fn isa_bfe_u32(a: u32, start: u32, length: u32) -> u32 {
+    let (s, l) = (start & 255, length & 255);
+    if l == 0 || s > 31 {
+        return 0;
+    }
+    let l = l.min(32 - s);
+    ((a as u64 >> s) & ((1u64 << l) - 1)) as u32
+}
+
 /// The target of a PTX file: its SM and whether it is architecture-specific (`sm_100a`).
 fn ptx_target(ptx: &str) -> (u32, bool) {
     let target = ptx.lines().find_map(|l| l.strip_prefix(".target sm_")).expect("a .target line");
@@ -395,7 +486,12 @@ fn fnv(args: &[KernelArg]) -> u64 {
 #[test]
 fn every_ptx_file_is_a_reproducer() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR);
-    let mut known: Vec<&str> = STANDALONE.iter().map(|c| c.file).chain(GENERATED.iter().map(|c| c.file)).collect();
+    let mut known: Vec<&str> = STANDALONE
+        .iter()
+        .map(|c| c.file)
+        .chain(GENERATED.iter().map(|c| c.file))
+        .chain(REDUCED.iter().map(|c| c.file))
+        .collect();
     known.sort_unstable();
     let mut found: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -404,7 +500,7 @@ fn every_ptx_file_is_a_reproducer() {
         .collect();
     found.sort_unstable();
     assert_eq!(found, known);
-    for (file, ptx) in STANDALONE.iter().map(|c| (c.file, c.ptx)).chain(GENERATED.iter().map(|c| (c.file, c.ptx))) {
+    for (file, ptx) in saved_ptx() {
         let entry = format!(".visible .entry {}(", file.trim_end_matches(".ptx"));
         assert!(ptx.starts_with("// ") && ptx.contains(&entry), "{file}");
     }
@@ -415,7 +511,63 @@ fn every_ptx_file_is_a_reproducer() {
     for case in GENERATED {
         assert!(ptx_target(case.ptx).0 >= 90 && !case.positions.is_empty(), "{}", case.pattern);
     }
+    for case in REDUCED {
+        assert!(ptx_target(case.ptx).0 >= 90 && !case.positions.is_empty(), "{}", case.pattern);
+        assert!(
+            case.positions.iter().all(|&(i, ..)| i % case.out_stride == 0 && i / case.out_stride < case.patch.len())
+        );
+        // No register of the reduction is read before it is written: each `%r` read is the
+        // destination of some instruction.
+        let body = &case.ptx[case.ptx.find('{').unwrap()..];
+        let mut written = std::collections::HashSet::new();
+        let mut read = std::collections::HashSet::new();
+        // Virtual registers (`%r12`, `%rd3`, `%p1`, ...), not special ones (`%tid.x`).
+        let regs = |s: &str| -> Vec<String> {
+            s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '%'))
+                .filter(|w| w.starts_with('%') && w.ends_with(|c: char| c.is_ascii_digit()))
+                .map(str::to_string)
+                .collect()
+        };
+        for line in body.lines().map(|l| l.split("//").next().unwrap().trim()) {
+            // A guard `@%p3` or `@!%p3` is read.
+            let line = match line.strip_prefix('@') {
+                Some(guarded) => {
+                    let (guard, inst) = guarded.split_once(char::is_whitespace).unwrap();
+                    read.extend(regs(guard));
+                    inst.trim()
+                }
+                None => line,
+            };
+            let Some((op, rest)) = line.split_once(char::is_whitespace) else { continue };
+            let rest = rest.trim();
+            if op.starts_with('.') || op.ends_with(':') {
+                continue;
+            }
+            if op.starts_with("st.") || op.starts_with("bra") || op == "ret" {
+                read.extend(regs(rest));
+            } else if let Some(dests) = rest.strip_prefix('{') {
+                let (d, r) = dests.split_once('}').unwrap();
+                written.extend(regs(d));
+                read.extend(regs(r));
+            } else {
+                let (d, r) = rest.split_once(',').unwrap_or((rest, ""));
+                written.extend(regs(d));
+                read.extend(regs(r));
+            }
+        }
+        let unset: Vec<&String> = read.difference(&written).collect();
+        assert!(unset.is_empty(), "{}: read before written: {unset:?}", case.file);
+    }
     assert!(!WITHOUT_PTX.contains(".ptx"));
+}
+
+/// Every saved PTX file, with its name.
+fn saved_ptx() -> impl Iterator<Item = (&'static str, &'static str)> {
+    STANDALONE
+        .iter()
+        .map(|c| (c.file, c.ptx))
+        .chain(GENERATED.iter().map(|c| (c.file, c.ptx)))
+        .chain(REDUCED.iter().map(|c| (c.file, c.ptx)))
 }
 
 /// The simulator, which follows the PTX ISA, gives the defined values; and for pattern 6 the
@@ -448,6 +600,50 @@ fn generated_kernels_are_the_recorded_ones() {
             assert_eq!(element(&c.args[case.arg], case.ty, i), defined, "{} element {i}", case.file);
         }
     }
+}
+
+/// A reduced kernel's inputs are the generated kernel's with the patch, and the simulator,
+/// running `build` on the patched operand per thread, gives the defined values (for the `bfe`
+/// one, the ISA's value for every thread).
+#[test]
+fn reduced_kernels_defined_values_are_the_simulators() {
+    for case in REDUCED {
+        let c = reduced_case(case);
+        let KernelArg::Bytes { data, .. } = &c.args[case.patch_arg] else { panic!("not a buffer") };
+        for (t, &v) in case.patch.iter().enumerate() {
+            assert_eq!(data[t * case.stride * 4..][..4], v.to_le_bytes(), "{}", case.file);
+        }
+        let KernelArg::Bytes { elem, data } = &c.args[case.arg] else { panic!("not a buffer") };
+        let last = case.positions.iter().map(|&(i, ..)| i).max().unwrap();
+        assert!(*elem == case.ty && data.len() > last * case.ty.bytes(), "{}: argument {}", case.file, case.arg);
+        let sim = simulate_reduced(case);
+        for &(i, defined, _) in case.positions {
+            assert_eq!(sim[i / case.out_stride], defined, "{} element {i}", case.file);
+        }
+    }
+    let case = REDUCED.iter().find(|c| c.file == "bfe_uniform.ptx").unwrap();
+    for (t, (&s, v)) in BFE_STARTS.iter().zip(simulate_reduced(case)).enumerate() {
+        assert_eq!(v, isa_bfe_u32(1, s, s.reverse_bits()) as u128, "thread {t}, start {s:#x}");
+    }
+}
+
+/// Per thread, `case.build` of `patch[t]` on the simulator.
+fn simulate_reduced(case: &Reduced) -> Vec<u128> {
+    let n = case.patch.len() as u32;
+    let mut p = Prog::new("reduced_sim", n / 32, 32);
+    let data = case.patch.iter().flat_map(|v| v.to_le_bytes()).collect();
+    // `bfe`'s start and length are i32 in the IR, as in PTX.
+    let (b, base, arg) = p.input(DType::I32, 1, data);
+    let x = p.load(b, base, 0, 1, arg, 1)[0];
+    let r = (case.build)(&mut p, &[x]);
+    store(&mut p, r);
+    let ty = p.ty(r);
+    let cfg = p.cfg();
+    let (ir, f) = p.finish();
+    let kernel = Kernel::from_ir(ir).unwrap_or_else(|e| panic!("{}: {e}", case.file));
+    let mut args = f.args.clone();
+    kernel.simulate(cfg, &mut args).unwrap_or_else(|e| panic!("{}: {e}", case.file));
+    (0..case.patch.len()).map(|t| element(&args[f.outs[0].arg], ty, t)).collect()
 }
 
 /// Pattern 6 with the local toolchain: whether LLVM still folds the Int32 to Float16 to
@@ -484,8 +680,7 @@ fn every_saved_ptx_assembles() {
     if !have {
         return eprintln!("no ptxas on PATH: the saved PTX files were not assembled");
     }
-    let files = STANDALONE.iter().map(|c| (c.file, c.ptx)).chain(GENERATED.iter().map(|c| (c.file, c.ptx)));
-    for (file, ptx) in files {
+    for (file, ptx) in saved_ptx() {
         let (sm, _) = ptx_target(ptx);
         for level in [3, 0] {
             let answer = ptxas(ptx, sm, level);
@@ -641,6 +836,44 @@ fn toolchain_quirks_on_this_device() {
                 case.arg,
                 differ.len(),
                 case.positions.len()
+            );
+            if let Some(&(i, d, g)) = differ.first() {
+                println!("    first: element {i}, defined {d:#x}, device {g:#x}");
+            }
+            verdicts.push(if differ.is_empty() { "not shown" } else { "shown" }.to_string());
+        }
+        summary.push((case.pattern, verdicts));
+    }
+    for case in REDUCED {
+        println!("\n{} ({DIR}/{}, reduced from rk_{}_{})", case.pattern, case.file, case.seed, case.index);
+        let (target, specific) = ptx_target(case.ptx);
+        if sm < target || (specific && sm != target) {
+            println!("  not run: the PTX is for sm_{target}{}", if specific { "a" } else { "" });
+            summary.push((case.pattern, vec!["not run".into(); WAYS.len()]));
+            continue;
+        }
+        let mut verdicts = Vec::new();
+        for (way, how) in WAYS.iter().enumerate() {
+            let c = reduced_case(case);
+            let mut args = c.args.clone();
+            let name = case.file.trim_end_matches(".ptx");
+            let result = load_way(&ctx, case.ptx, name, sm, way)
+                .and_then(|f| ctx.launch(&c.kernel, &f, c.cfg, &mut args).map(|_| ()).map_err(|e| e.to_string()));
+            if let Err(e) = result {
+                println!("  {how}: failed to run: {e}");
+                verdicts.push("failed to run".to_string());
+                continue;
+            }
+            let device = |i: usize| element(&args[case.arg], case.ty, i);
+            let differ: Vec<(usize, u128, u128)> =
+                case.positions.iter().map(|&(i, d, _)| (i, d, device(i))).filter(|&(_, d, g)| d != g).collect();
+            let as_recorded = case.positions.iter().all(|&(i, _, r)| device(i) == r);
+            println!(
+                "  {how}: argument {}: {} of the {} recorded elements differ from the defined value{}",
+                case.arg,
+                differ.len(),
+                case.positions.len(),
+                if as_recorded { " (all as recorded)" } else { "" }
             );
             if let Some(&(i, d, g)) = differ.first() {
                 println!("    first: element {i}, defined {d:#x}, device {g:#x}");

@@ -184,9 +184,8 @@ the architecture's suite, then the full suite, then the timings, and packs the r
 `scripts/pod-run.sh` drives it on a rented machine over SSH.
 
 Speed: on an RTX 2000 Ada the Ampere tensor-core GEMM, and on an H100 the Hopper GEMMs and the
-FMHA, run level with CuTe DSL's builds of the originals, and the H100 GEMM at its larger tile
-level with cuBLAS ([details](docs/testing.md#speed)). One exception, when measured, was the
-FP8 GELU GEMM with the erf activation (see Known gaps). On a B200 the tutorial
+FMHA, run level with CuTe DSL's builds of the originals or faster, and the H100 GEMM at its
+larger tile level with cuBLAS ([details](docs/testing.md#speed)). On a B200 the tutorial
 tcgen05 GEMMs are level too and the `cute_ext` persistent GEMM is within about 10%; the dense
 GEMM example is slower (see Known gaps).
 
@@ -200,10 +199,6 @@ in the FlashInfer ports had passed them. In particular:
 * Whether a feature behaves as CuTe DSL's does has been judged from CuTe DSL's documentation
   and examples, not by running the two side by side, everywhere except the comparisons in the
   table above.
-* `hopper_fp8_gelu_persistent_gemm` with the erf GELU was about five times slower on an H100
-  than CuTe DSL's build of the original, because of the library's `math::erf`. That function
-  has been rewritten at about a quarter of the cost, but the kernel has not been timed on an
-  H100 since. With the polynomial GELU the two builds are level.
 * Multicast memory (`MulticastGroup`) has run on one pair of NVLink-connected H100s
   ([details](docs/testing.md#multicast-memory-on-two-h100s)). Groups of more than two GPUs
   and the FP8 forms have not run, and CuTe DSL's original all-reduce was not run beside the
@@ -218,8 +213,8 @@ in the FlashInfer ports had passed them. In particular:
 * On a B200 the port of the dense tcgen05 GEMM example is 23 to 45% slower than CuTe DSL's
   build of it (8192 x 8192 x 8192, Float16). The gap is in one CTA's main loop and grows as
   the tile shrinks. A cause was found in the machine code afterwards (how the one issuing
-  thread is chosen) and changed, but it has not been timed on a B200 since, and the Hopper
-  and Blackwell device tests have not been rerun with the change
+  thread is chosen) and changed, but it has not been timed on a B200 since, and the Blackwell
+  device tests have not been rerun with the change (the Hopper ones have, on an H100)
   ([docs/testing.md](docs/testing.md#speed-of-the-blackwell-kernels-on-a-b200)).
 * The Hopper GEMM ports hand a stage back to a peer CTA with a CTA-scope `mbarrier` arrive, as
   CuTe DSL's examples do. By the PTX memory model that is too weak, and the simulator's race

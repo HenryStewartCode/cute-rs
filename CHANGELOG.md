@@ -6,6 +6,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- `gen_outputs.py` recorded none of the `hopper_gemm` cases after the previous change to it (an
+  undefined name), and asked the device for its cluster count before a CUDA context existed.
 - The simulator read the sparsity metadata of the sm_120 sparse block-scaled warp MMA where
   the 16-bit sparse MMA has it; it now reads it where an RTX PRO 4000 Blackwell does
   (`tests/gpu_sm120_mma.rs`, `docs/testing.md`).
@@ -118,6 +120,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `docs/toolchain-quirks.md`: pattern 9 (`bfe.u32` on an H100) is a fault of `ptxas`, which puts a
+  per-thread value in a uniform register; `scripts/toolchain-quirks/bfe_uniform.ptx` is a
+  93-line reproducer of it.
 - `cutedsl-check tma` compares every field of the tensor map, im2col, gather4 and scatter4, and
   reduction stores with CuTe DSL (276 cases, no fault in cute-rs), and checks the tensor-map
   decoding against the driver on an sm_120 card. The recorders turn CuTe DSL's file cache off.
@@ -246,12 +251,16 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- `examples/hopper_fmha.rs`: the softmax's 2^x is the fast-math `exp2` (`ex2.approx.ftz.f32`), as in
+  the original. Without `.ftz` ptxas guarded every exponential against subnormals; on an H100
+  the FMHA forward takes 0.59 ms where it took 0.79 (not causal) and 0.37 where it took 0.51
+  (causal). Outputs against CuTe DSL's are as before.
 - `elect_one` is emitted as `elect.sync` over the active lanes for sm_90 and newer (PTX ISA 8.0
   on); it was a test for the lowest active lane everywhere. `ptxas` wrapped each instruction
   behind that test in a loop over lanes: the dense tcgen05 GEMM's k-tile loop goes from 195
   machine instructions to 96. On an sm_120 card `elect.sync` picks the same lane. PTX for
-  older targets and from `to_mlir` is unchanged (`MlirOptions::elect_sync`). Not yet timed on
-  a B200, and the Hopper and Blackwell device tests have not been rerun with it.
+  older targets and from `to_mlir` is unchanged (`MlirOptions::elect_sync`). On an H100 the
+  Hopper device tests pass with it and no time moves; not yet run or timed on a B200.
 - The tcgen05 sparse atoms partition A in logical K (`(128,32)` for K = 32), as CuTe DSL does;
   the sparse kernels' PTX is unchanged. `make_fragment_a` refuses a tile that counts logical K
   on a plain tensor.

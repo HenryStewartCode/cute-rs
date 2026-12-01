@@ -511,7 +511,7 @@ def hopper_gemm(gen, m, n, k, l, ab, acc, c_ty, majors, tile, cluster, persisten
     if persistent:
         swizzle, raster_m, clusters = persistent
         if clusters == 0:
-            clusters = cutlass.utils.HardwareInfo().get_max_active_clusters(cluster[0] * cluster[1])
+            clusters = max_active_clusters(cluster[0] * cluster[1])
         params.update(swizzle=swizzle, raster_m=str(raster_m).lower(), clusters=clusters)
         mod = load("cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py")
         c = Case("hopper_persistent_gemm", **params)
@@ -530,7 +530,7 @@ def hopper_gemm(gen, m, n, k, l, ab, acc, c_ty, majors, tile, cluster, persisten
         else:
             dev = c.input(name, ty, normal(gen, shape, ty)).cuda()
         storage = dev.view(torch.uint8) if ty in ("e4m3", "e5m2") else dev
-        t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=align)
+        t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=16)
         t.element_type = CUTLASS_TYPES[ty]
         return dev, t.mark_layout_dynamic(leading_dim=0 if mode0_major else 1)
 

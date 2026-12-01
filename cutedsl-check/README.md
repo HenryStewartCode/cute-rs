@@ -697,6 +697,10 @@ CuTe DSL's. It now takes `cute::math::log(sum, false)`. What is left is cute-rs'
 rows (3 of 256 to 480 of 16,384) by one or two ulp, the port's largest error at most 1.18 times
 CuTe DSL's and equal in half the cases.
 
+On 2026-12-01 every case of this section was recorded again on another H100 SXM, with the
+file cache off, and compared with the ports as they are now (`elect.sync`, the new `erf`):
+217 runs with the Ada's cases, the same verdicts as before, none in fault.
+
 The three Hopper ports that had only run in the simulator were recorded on an H100 SXM
 (sm_90, 132 SMs) on 2026-11-30: 35 cases, all with the device's `max_active_clusters` or 3
 clusters, so that clusters walk several tiles. 30 are bit-identical and 5 differ in the last

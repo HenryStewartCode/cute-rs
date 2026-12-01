@@ -362,7 +362,7 @@ filled with the sign bit, 0 for `.u32`. In thread 5 start and length are 0xfffff
 defined 0, device 1; in 25 other threads the device gave 0 where the defined value is 1.
 30 outputs of argument 10 differ, all of them this instruction's (listed in the runner).
 The ISA leaves one result, so the run's values are a fault, of the compiler or of the
-hardware: the evidence does not say which.
+hardware. It is the compiler's, as the end of this section shows.
 
 `ptxas` 12.8's SASS for sm_90 expands the `bfe` and passes the shifted value through a
 uniform register, while the `lop3` of the same constant rewrites the uniform register that
@@ -381,7 +381,8 @@ held it:
 /*0c30*/ SGXT.U32 R17, R38, R17 ;
 ```
 
-On paper this gives the defined value. The sm_89 build keeps the constant in a general
+This was first read as giving the defined value; it does not (see the end of this section).
+The sm_89 build keeps the constant in a general
 register. On the Ada, an sm_89 version of the kernel and four small kernels (the constant
 with and without the `lop3`, with the length the bit reverse of the start) over 65,536
 start and length pairs gave the defined value, from `ptxas` 12.8.93 and from the driver's
@@ -402,17 +403,27 @@ on brought the kernel from 325 lines to 54 body lines (still with unrelated code
 registers read before they are set); its SASS has the same shape as before: the constant in
 `UR8` (`UMOV UR8, 0x1`, `MOV R13, UR8`), the `lop3` rewriting `UR8` in the next instruction
 (`ULOP3.LUT UR8, UR8, 0x1, UR8, 0x9b`), `SHF.R.U32.HI R6, RZ, R6, R13`, `R2UR UR6, R6`,
-`IMAD.U32 R4, RZ, RZ, UR6`, `SGXT.U32 R21, R4, R21`. Read with the usual meaning of these
-instructions it gives the defined value, so the SASS does not show the fault on paper the way
-pattern 7's does.
+`IMAD.U32 R4, RZ, RZ, UR6`, `SGXT.U32 R21, R4, R21`. Read with
+every register per thread it gives the defined value, which is how it was read then.
 
-So it is made by optimised code from the compiler that `ptxas` and the JIT share (the same
-hardware runs the `-O0` code right), but whether that code is wrong (a missing wait or a
-hazard the control bits do not cover, which would be the compiler's) or right and run wrong
-by the hardware is still **not established**: settling it needs the SASS semantics or
-control-bit rules NVIDIA does not publish, or the same cubin on another sm_90 GPU. The files
-are in `gpu-results/h100-20261130/sim/bfe/bfe.tgz`. **Generated only (reduced, not
-stand-alone); H100 only; compiler-made, cause not known.**
+**Settled on 2026-12-01, on another H100: the machine code is wrong.** `R2UR` copies the
+shifted value, which differs from thread to thread, into a uniform register, and a uniform
+register holds one value for the whole warp. Read that way, the code gives every thread of a
+warp lane 0's shifted value, cut to the thread's own length, and that reproduces all 128
+device outputs of every faulty build: the JIT, `-O1`, `-O2` and `-O3` of the kernel, both
+reductions, and the sm_80 and sm_89 PTX built for sm_90. The per-thread reading taken above
+fits 98 of the 128. (All 32 lanes were active, so lane 0 cannot be told from the lowest active
+lane.) The `R2UR` of the shift's result is in every build that is wrong and in none that is
+right: `-O0` has none, and neither has code built for sm_80, sm_86 or sm_89. So `ptxas` takes
+a per-thread value for one that is the same across the warp, and the H100 runs what it is
+given. In the smallest kernel, a `bfe` source that is not a constant, or taking away the
+`lop3` of the same constant or a `sqrt.rz.f64`, removes the `R2UR`. Which rule of `ptxas`
+misjudges the value is not known, nor whether a newer `ptxas` has it.
+
+[`bfe_uniform.ptx`](../scripts/toolchain-quirks/bfe_uniform.ptx) is the smallest reproducer:
+93 body lines, no register read before it is written, run on `rk_11_1741`'s buffers. On the
+H100 it is wrong through the JIT and at `ptxas -O3`, in the same 30 values, and right at
+`-O0`. **Reduced; H100 only; a fault of the compiler.**
 
 ## 10. Candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch
 
@@ -467,7 +478,7 @@ reduced; B200 only; through the driver's JIT only.**
 | 6 | LLVM: integer to Float16 to Float32 folded | in the PTX (stand-alone) | not judged: LLVM's semantics, not the ISA's |
 | 7 | sm_90: `cvt.rzi.s16` result in a signed use | generated only (reduced); H100 only; the SASS compares 32 bits | yes, of the compiler |
 | 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | stand-alone; H100 only; the `abs` folded into `F2F` as `\|x\|` | no: the ISA leaves the NaN unspecified |
-| 9 | sm_90: `bfe.u32` of a constant | generated only (reduced); H100 only; only optimised code | yes, but compiler or hardware is not known |
+| 9 | sm_90: `bfe.u32` of a constant | reduced to 93 lines; H100 only; only optimised code, which puts a per-thread value in a uniform register | yes, of the compiler |
 | 10 | candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch | generated only, seen once, not reduced; B200 only; driver JIT only | not judged yet |
 
 On the H100 every pattern the runner runs shows with the driver's JIT and with `ptxas -O3`,

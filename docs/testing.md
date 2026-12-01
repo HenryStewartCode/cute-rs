@@ -1169,8 +1169,46 @@ algorithm with every branch evaluated and selected, five divisions and an `exp` 
 128 lines of PTX where CUDA's `erff` is about 20. The Float32 `math::erf` has been rewritten
 since (an odd polynomial below 1 and `1 - 2^L(x)` above, no division): 35 lines, or 25 in
 its fast mode, and at most 1.143 ulp from the true value over all 2^32 inputs (the sweep is
-the ignored test in `tests/erf_f32.rs`). The table's two erf rows were measured before that;
-the kernel has not been timed on an H100 since.
+the ignored test in `tests/erf_f32.rs`). The table's two erf rows were measured before that.
+
+**Timed again on 2026-12-01**, on another H100 SXM, with the new `erf` and with `elect.sync`
+for the issuing thread ([below](#speed-of-the-blackwell-kernels-on-a-b200)). Four alternating
+rounds; minimum and median, in milliseconds:
+
+| Kernel | cute-rs | CuTe DSL's build |
+|---|---|---|
+| Dense GEMM, tile 128 x 256, cluster 2 x 1 | 1.42 / 1.48 | 1.42 / 1.54 |
+| Dense GEMM, tile 128 x 128, cluster 2 x 1 | 1.66 / 1.86 | 1.67 / 1.84 |
+| Dense GEMM, tile 128 x 256, cluster 1 x 2 | 1.44 / 1.52 | 1.44 / 1.56 |
+| Persistent GEMM, swizzle 4 | 1.41 / 1.54 | 1.43 / 1.47 |
+| Persistent GEMM, swizzle 1 | 1.43 / 1.50 | 1.43 / 1.51 |
+| FP8 2xAcc GEMM, tile 128 x 128 | 1.87 / 1.92 | 2.45 / 2.52 |
+| FP8 2xAcc GEMM, tile 128 x 256, cluster 2 x 1 | 2.65 / 2.68 | 2.75 / 2.82 |
+| FP8 GELU GEMM, polynomial GELU, tile 128 x 128 | 0.93 / 1.05 | 1.03 / 1.08 |
+| FP8 GELU GEMM, polynomial GELU, tile 128 x 256 | 0.75 / 0.82 | 0.75 / 0.82 |
+| FP8 GELU GEMM, erf GELU, tile 128 x 128 | 1.00 / 1.10 | 1.07 / 1.11 |
+| FP8 GELU GEMM, erf GELU, tile 128 x 256 | 0.80 / 0.83 | 0.78 / 0.84 |
+| Grouped GEMM, tile 128 x 128 | 1.81 / 2.10 | 2.07 / 2.25 |
+| Grouped GEMM, tile 128 x 256 | 1.46 / 1.60 | 1.46 / 1.53 |
+| FMHA, causal | 0.37 / 0.37 | 0.50 / 0.51 |
+| FMHA, not causal | 0.59 / 0.60 | 0.72 / 0.74 |
+
+The GPU was shared with a test run during the GEMM rounds, and single medians moved by up to
+15%; the FMHA rows are from rounds on an idle GPU.
+
+The erf GELU GEMM is now level with CuTe DSL's build: 1.10 ms where it took 6.57. `elect.sync`
+moves no time on Hopper that can be measured (with it and without: the FMHA 0.79 and 0.78 ms,
+the dense GEMM 1.67 and 1.69, the grouped GEMM 1.82 and 1.89).
+
+The FMHA rows are after one more change. On this card the port as it was stood level in the
+causal case (0.51 ms) and 9% behind in the other (0.78 against 0.72 ms). Its softmax computed
+2^x with `ex2.approx.f32`, where the original asks for the fast-math form and CuTe DSL's PTX
+has `ex2.approx.ftz.f32`. Without `.ftz`, ptxas guards every exponential against subnormals:
+154 `FSETP` and 368 `FMUL` in the kernel's machine code, against 24 and 108 with it. With the
+original's instruction the port takes 0.59 and 0.37 ms. CuTe DSL's build is then the slower
+one, and its machine code has a cost of its own: its `max` propagates NaNs, a compare and a
+select each, where the port's is one instruction. The 14 output cases are as before the
+change, the attention output identical to CuTe DSL's in all of them.
 
 The first H100 run (2026-11-26), before these changes and with CuTe DSL not timed, measured
 at 8192 x 8192 x 8192, Float16 operands and result, Float32 accumulator, timed as on the B200;
@@ -1242,8 +1280,9 @@ loops are gone: the k-tile loop is 96 instructions where it was 195 (CuTe DSL's 
 and the kernel 960 where the current code gave 1,264. cute-rs now emits `elect.sync` over the active lanes
 for sm_90 and newer. On an sm_120 card it elects the lowest active lane in each of 15 cases
 (whole and partial warps, blocks of fewer than 32 threads; `tests/gpu_elect.rs`), which is the
-lane the earlier test picked. Whether the gap closes has to be timed on a B200, and the Hopper
-and Blackwell device suites have not been rerun with the new form.
+lane the earlier test picked. Whether the gap closes has to be timed on a B200, where the
+device suite has not been rerun with the new form either. On an H100 it has: the Hopper device
+tests pass and no time moves ([above](#speed-of-the-hopper-kernels-on-an-h100)).
 
 The rest of the difference is the epilogue. The port stores each converted element to shared
 memory by itself, and LLVM merges 8 of every 32 into one 128-bit store, where CuTe DSL's build
@@ -1429,6 +1468,14 @@ tests that are new: the grouped GEMM's tensor-map workspace, which holds device 
 its outputs agree), the compiler-pattern reproducers (7), device vectors checked under the
 other models on purpose (26), and more kernels whose result depends on the order threads run
 in. `hopper_fmha` keeps the 47 differences of one ulp it had.
+
+**Again on 2026-12-01**, on another H100 SXM, with `elect.sync` in every Hopper kernel (commit
+8efb0a1): `scripts/gpu-validate.sh` passed, the 11 Hopper device tests and all 2,137 tests of
+the workspace. Its timings: the dense GEMM 1.32 ms, the persistent GEMM 1.24 ms, cuBLAS 1.42 ms.
+The outputs were compared with CuTe DSL's builds again, recorded afresh: 217 runs and none in
+fault. Every run of the dense, persistent, FP8 2xAcc and grouped GEMMs is identical (64 runs);
+the five erf GELU cases differ by rounding, as before; the FMHA's attention output is
+identical in all 14 and its log-sum-exp differs by rounding, as before.
 
 ### Multicast memory on two H100s
 
