@@ -819,8 +819,8 @@ Float32 outputs differ in 53 to 84% of their elements and the Float16 ones in ab
 ### Checking the simulator against a GPU
 
 Every kernel the test suite simulates can also be run on a GPU and the buffers compared. On a
-B200, 19,883 of 20,591 kernel runs gave exactly the simulator's buffers; on an H100, 19,281 of
-20,173 (the core package, under the Hopper tensor-core model). [Results on a B200](#results-on-a-b200) and [Results on an H100](#results-on-an-h100)
+B200, 19,883 of 20,591 kernel runs gave exactly the simulator's buffers; on an H100, 19,312 of
+20,206 (the core package, under the Hopper tensor-core model). [Results on a B200](#results-on-a-b200) and [Results on an H100](#results-on-an-h100)
 say what the rest are and which of them were faults in the simulator.
 
 With the `cuda` feature, set `CUTE_RS_CROSSCHECK_GPU` to a log file:
@@ -1476,6 +1476,16 @@ The outputs were compared with CuTe DSL's builds again, recorded afresh: 217 run
 fault. Every run of the dense, persistent, FP8 2xAcc and grouped GEMMs is identical (64 runs);
 the five erf GELU cases differ by rounding, as before; the FMHA's attention output is
 identical in all 14 and its log-sum-exp differs by rounding, as before.
+
+The core package's suite was compared with the card again, under the Hopper tensor-core model
+as on 2026-11-30: 19,312 of 20,206 kernel runs gave the simulator's buffers exactly (19,281 of
+20,173 then), 753 differed and 141 failed to launch, for the reasons given above. Kernel for
+kernel, the only differences that are new are in tests written since: the fast mode of the
+Float32 `erf`, which takes `ex2.approx` (one step, in under 1% of the values; the precise mode
+is the simulator's bit for bit), and the two tests of the simulator's FMA mode, which differ
+by design with the mode off. A validation pass of the commit with the FMHA change (ecef1b1)
+passed as well: the 11 Hopper device tests and all 2,138 tests of the workspace. In its
+timings the FMHA took 0.42 ms and PyTorch's attention 0.54 ms.
 
 ### Multicast memory on two H100s
 
