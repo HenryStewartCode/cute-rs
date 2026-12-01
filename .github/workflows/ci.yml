@@ -44,5 +44,8 @@ jobs:
           sudo apt-get install -y mlir-${LLVM_VERSION}-tools llvm-${LLVM_VERSION}
           echo "CUTE_MLIR_OPT=/usr/lib/llvm-${LLVM_VERSION}/bin/mlir-opt" >> "$GITHUB_ENV"
       - run: cargo test --workspace --no-fail-fast
+      # The runner's disk does not hold both builds, so the first is removed before the second.
       - name: Build the GPU tests
-        run: cargo test --workspace --features cuda --no-run
+        run: |
+          cargo clean
+          cargo test --workspace --features cuda --no-run
