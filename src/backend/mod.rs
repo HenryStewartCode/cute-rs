@@ -145,9 +145,19 @@ impl Kernel {
         let assertions = options.effective_enable_assertions();
         let fp_contract = options.effective_fp_contract();
         let link_libraries = link_libraries(&[self.ir()], options)?;
+        // `elect.sync` from sm_90 and PTX ISA 8.0 (MlirOptions::elect_sync).
+        let elect_sync = arch.sm() >= 90 && ptx_version >= 80;
         let mlir = emit_mlir(
             self.ir(),
-            &MlirOptions { locations: line_info, line_info, mma_inline_ptx, assertions, llvm_major, fp_contract },
+            &MlirOptions {
+                locations: line_info,
+                line_info,
+                mma_inline_ptx,
+                assertions,
+                llvm_major,
+                fp_contract,
+                elect_sync,
+            },
         );
         crate::cute_log!(
             Level::Info,
@@ -238,6 +248,7 @@ impl Kernel {
                             assertions,
                             llvm_major,
                             fp_contract,
+                            elect_sync,
                         },
                     );
                     return Err(match lower(&located) {
@@ -321,7 +332,15 @@ impl Kernel {
             // Kept MLIR carries locations whether or not line information is on.
             compiled.mlir = emit_mlir(
                 self.ir(),
-                &MlirOptions { locations: true, line_info, mma_inline_ptx, assertions, llvm_major, fp_contract },
+                &MlirOptions {
+                    locations: true,
+                    line_info,
+                    mma_inline_ptx,
+                    assertions,
+                    llvm_major,
+                    fp_contract,
+                    elect_sync,
+                },
             );
         }
         compiled.refresh_artifacts(toolchain);

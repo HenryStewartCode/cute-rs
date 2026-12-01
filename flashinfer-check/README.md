@@ -123,10 +123,19 @@ turned up while those were being fixed. All three are fixed, and their cases now
 * **`top_k`** and the top-k transforms return unordered sets, so both sides are sorted before
   the comparison, and the inputs have no ties.
 * **MoE routing** rows are sorted by expert index on both sides.
+* **`prefill_sm100`'s `lse`** is held to 1e-3 for Float16 and 8e-3 for BFloat16. FlashInfer's
+  kernel sums the probabilities after rounding them to the element type, which puts its `lse`
+  up to 2.4e-4 (Float16) or 2.4e-3 (BFloat16) from the exact value of its inputs; the port sums
+  in Float32. A second output, `lse_f64`, is not FlashInfer's: it is the `lse` computed in
+  Float64 from the same inputs, and the port is held to 1e-4 of it.
 
 ### Not compared
 
-* `prefill_sm100`: it needs a Blackwell GPU.
+* `prefill_sm100` (the Blackwell prefill) has not run on a device: it needs a B200. Its 43
+  cases are written (`cases_prefill_sm100.py`): FlashInfer's references were made on an sm_120
+  card, since its own kernel does not depend on the GPU, and `fi-check --simulate` runs the
+  port in cute-rs's simulator, where it agrees on the 29 cases small enough to simulate (87
+  outputs). On another GPU `fi-check` reports these cases as not run.
 * Calls FlashInfer refuses, though the port has them: Float16 inputs or state in `recurrent_kda`,
   a Float16 state in `gated_delta_rule_decode_pretranspose`, and the GDN multi-token cache with
   exactly T steps (9 cases; `compare.py` lists them).

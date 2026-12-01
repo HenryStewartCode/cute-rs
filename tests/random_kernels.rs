@@ -10,6 +10,7 @@
 //! * `CUTE_RS_RANDOM_SEED` (default 1), `CUTE_RS_RANDOM_START` (default 0) and
 //!   `CUTE_RS_RANDOM_COUNT` (default 300): which kernels to run;
 //! * `CUTE_RS_RANDOM_SHOW=<index>`: print kernel `index`'s listing (and run only it);
+//! * `CUTE_RS_RANDOM_PTX_DIR=<folder>`: write each kernel's PTX there (to assemble elsewhere);
 //! * `CUTE_RS_RANDOM_REPORT=<file>`: append the run's summary to a file;
 //! * `CUTE_RS_RANDOM_TRIAGE=<directory>`: instead of running, read the buffers that
 //!   `CUTE_RS_CROSSCHECK_DUMP` saved for the kernels that differed, regenerate each kernel,
@@ -81,6 +82,9 @@ fn random_kernels() {
             println!("{}", case.listing());
         }
         *families.entry(case.family).or_default() += 1;
+        if let Ok(dir) = std::env::var("CUTE_RS_RANDOM_PTX_DIR") {
+            write_ptx(&dir, seed, index, &case);
+        }
         for o in &case.outs {
             for s in &o.slots {
                 *classes.entry(s.class.clone()).or_default() += 1;
@@ -141,6 +145,35 @@ fn random_kernels() {
         }
     }
     assert!(failures.is_empty(), "{} kernels the simulator refused:\n{}", failures.len(), failures.join("\n\n"));
+}
+
+/// `CUTE_RS_RANDOM_PTX_DIR=<folder>`: write each kernel's PTX (for the run's architecture, no
+/// `ptxas`) to `<folder>/<seed>_<index>_<form>.ptx`, to assemble it where there is a `ptxas`.
+fn write_ptx(dir: &str, seed: u64, index: u64, case: &Case) {
+    let tc = cute::prelude::Toolchain::discover().expect("CUTE_RS_RANDOM_PTX_DIR needs mlir-opt (CUTE_MLIR_OPT)");
+    let ptx = case
+        .kernel
+        .compile_with(
+            &tc,
+            &cute::prelude::CompileOptions::new()
+                .gpu_arch(rk::families::target())
+                .fp_contract(false)
+                .use_ptxas(false)
+                .mma_inline_ptx(true),
+        )
+        .unwrap_or_else(|e| panic!("kernel {index}: {e}"))
+        .ptx()
+        .to_string();
+    let form = match case.umma.and_then(|t| t.ext) {
+        Some(e) if e.pair => "pair",
+        Some(e) if e.a_tmem => "atmem",
+        Some(e) if e.scale.is_some() => "blockscaled",
+        Some(_) => "fp6fp4",
+        None if case.umma.is_some() => "dense",
+        None => "other",
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(format!("{dir}/{seed}_{index}_{form}.ptx"), ptx).unwrap();
 }
 
 /// The start of an error message, without the operands that vary from kernel to kernel.

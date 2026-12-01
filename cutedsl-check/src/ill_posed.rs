@@ -130,10 +130,15 @@ pub enum Class {
     /// units of 16 bytes, and drops the remainder (a 136-byte stride is encoded as 128), so
     /// its tensor map addresses other rows than the tensor's.
     TmaStrideNot16,
+    /// A TMA reduction store (`cp.reduce.async.bulk.tensor`) of a reduction on an element type
+    /// that the PTX ISA's table for the instruction does not list for it (`.inc` on `.f16`, say:
+    /// `.inc` and `.dec` take `.u32` only). CuTe DSL emits the instruction; cute-rs refuses the
+    /// copy.
+    TmaReductionType,
 }
 
 impl Class {
-    pub const ALL: [Class; 15] = [
+    pub const ALL: [Class; 16] = [
         Class::NonInjective,
         Class::InexactComposition,
         Class::RecastIndivisible,
@@ -149,6 +154,7 @@ impl Class {
         Class::UndefinedAtValues,
         Class::RuntimeIndivisible,
         Class::TmaStrideNot16,
+        Class::TmaReductionType,
     ];
 
     pub fn name(self) -> &'static str {
@@ -168,6 +174,7 @@ impl Class {
             Class::UndefinedAtValues => "runtime values the static call is refused for",
             Class::RuntimeIndivisible => "runtime values the runtime modes do not divide",
             Class::TmaStrideNot16 => "TMA tensor with a byte stride not a multiple of 16",
+            Class::TmaReductionType => "TMA reduction PTX does not define on the element type",
         }
     }
 }

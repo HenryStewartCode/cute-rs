@@ -27,11 +27,18 @@ grouped) and attention, the TMA tutorials, the task-scheduling TMA copies, the
 mbarrier primitives (whose waits need sm_90), RMSNorm split across clusters, and
 BFloat16 sums (`red` of BFloat16 needs sm_90). On an sm_100 GPU, the Blackwell
 GEMMs: the tutorial GEMMs fp16_gemm_0 to fp16_gemm_4 and nvfp4_gemm_0,
-dense_gemm.py and cute_ext's dense_gemm_persistent.py. A GPU older than a case
+dense_gemm.py and cute_ext's dense_gemm_persistent.py, nvfp4_gemm_0.py with UE8M0 scale factors, the
+mixed-input GEMM and the three EFC GEMMs (custom, activation and synthetic epilogues). A GPU older than a case
 needs skips it, and one other than sm_90 skips the Hopper GEMMs and attention
 (WGMMA is sm_90 only). redux_sync.py's kernels 2 to 4 are sm_100 only, and
 fp4_x2_tensor.py and cooperative_launch.py write no tensor. A case that fails is
 reported and the others still run.
+
+`--compile-only ARCH` (for the sm_100 cases written in the style of `compile_` and `launch_`
+below: the mixed-input GEMM, NVFP4 and the EFC GEMMs) runs each case as far as the compile,
+for ARCH (`sm_100a`), on whatever GPU is present, and stops before the launch: tensors are
+made, the kernel is traced and compiled, and nothing is recorded. It shows that the recorder
+gets through NVIDIA's DSL for that architecture without the GPU that can run it.
 """
 
 import argparse
@@ -46,11 +53,15 @@ import types
 import numpy as np
 import torch
 
+# CuTe DSL's file cache can hand back another case's compiled function, so it is off.
+os.environ["CUTE_DSL_DISABLE_FILE_CACHING"] = "1"
+
 import cutlass
 import cutlass.cute as cute
 from cutlass.cute.runtime import from_dlpack
 
 EXAMPLES = None  # set by main()
+COMPILE_ONLY = None  # the architecture of `--compile-only`, or None
 
 # Type names in case.txt: the storage of each element.
 TORCH_TYPES = {
@@ -519,7 +530,7 @@ def hopper_gemm(gen, m, n, k, l, ab, acc, c_ty, majors, tile, cluster, persisten
         else:
             dev = c.input(name, ty, normal(gen, shape, ty)).cuda()
         storage = dev.view(torch.uint8) if ty in ("e4m3", "e5m2") else dev
-        t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=16)
+        t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=align)
         t.element_type = CUTLASS_TYPES[ty]
         return dev, t.mark_layout_dynamic(leading_dim=0 if mode0_major else 1)
 
@@ -541,7 +552,37 @@ def hopper_gemm(gen, m, n, k, l, ab, acc, c_ty, majors, tile, cluster, persisten
 def max_active_clusters(cluster_size):
     """`HardwareInfo().get_max_active_clusters`, after PyTorch has made the CUDA context it asks in."""
     torch.zeros(1, device="cuda")
+    if COMPILE_ONLY:
+        # The occupancy query would load a kernel built for COMPILE_ONLY on this GPU; the grid
+        # is not part of the compiled code, so any count will do.
+        return max(1, torch.cuda.get_device_properties(0).multi_processor_count // cluster_size)
     return cutlass.utils.HardwareInfo().get_max_active_clusters(cluster_size)
+
+
+def compile_(fn, *args, **kwargs):
+    """`fn(*args, **kwargs)`, a call that compiles (`cute.compile`, an EFC GEMM's `compile`).
+    With `--compile-only` the options get `--gpu-arch ARCH` and `CUTE_DSL_ARCH` is ARCH during
+    the call (the tcgen05 operations read it while the kernel is traced); it is not set while
+    the example's tensors are made, so that the kernels they launch run on the GPU present."""
+    if not COMPILE_ONLY:
+        return fn(*args, **kwargs)
+    kwargs["options"] = (kwargs.get("options") or "") + f" --gpu-arch {COMPILE_ONLY}"
+    saved = os.environ.get("CUTE_DSL_ARCH")
+    os.environ["CUTE_DSL_ARCH"] = COMPILE_ONLY
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        if saved is None:
+            del os.environ["CUTE_DSL_ARCH"]
+        else:
+            os.environ["CUTE_DSL_ARCH"] = saved
+
+
+def launch_(compiled, *args):
+    """Run a compiled kernel and wait for it; with `--compile-only`, do nothing."""
+    if not COMPILE_ONLY:
+        compiled(*args)
+        torch.cuda.synchronize()
 
 
 def gemm_values(c, gen, name, ty, shape, values=True):
@@ -556,14 +597,14 @@ def gemm_values(c, gen, name, ty, shape, values=True):
     return c.input(name, ty, normal(gen, shape, ty)).cuda()
 
 
-def gemm_operand(c, gen, name, ty, l, mode0, mode1, mode0_major, values=True):
+def gemm_operand(c, gen, name, ty, l, mode0, mode1, mode0_major, values=True, align=16):
     """One operand of the Hopper GEMMs, as the examples' `cutlass_torch.matrix` lays it out:
     (L, mode1, mode0) in memory if mode 0 is contiguous, else (L, mode0, mode1); seen by CuTe as
     (mode0, mode1, L) with a dynamic layout, its values from `gemm_values`."""
     shape = (l, mode1, mode0) if mode0_major else (l, mode0, mode1)
     dev = gemm_values(c, gen, name, ty, shape, values)
     storage = dev.view(torch.uint8) if ty in ("e4m3", "e5m2") else dev
-    t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=16)
+    t = from_dlpack(storage.permute((2, 1, 0) if mode0_major else (1, 2, 0)), assumed_align=align)
     t.element_type = CUTLASS_TYPES[ty]
     return dev, t.mark_layout_dynamic(leading_dim=0 if mode0_major else 1)
 
@@ -919,35 +960,181 @@ def cute_ext_dense_gemm_persistent(gen, m, n, k, tile, use_2cta, cluster, fallba
     return c
 
 
-def blackwell_nvfp4_gemm(gen, m, n, k):
+def blackwell_nvfp4_gemm(gen, m, n, k, sf="e4m3"):
     """nvfp4_gemm_0.py's Sm100BlockScaledDenseGemmKernel, called on pointers as the tutorial's
     `utils.run` calls it (L = 1): A (M, K) and B (N, K) Float4E2M1FN, K-major, two per byte with
-    the even element in the low nibble (saved as bytes, (M, K / 2)); one Float8E4M3FN scale
-    factor per 16 K elements in CUTLASS's blocked layout, saved in memory order (row-tiles of
-    128, K-tiles of 4 factors, then 32 x 4 x 4 bytes); Float16 C (M, N) row-major. A and B take
-    every E2M1 code; the scale factors are E4M3 codes of 0.25 to 3.25."""
+    the even element in the low nibble (saved as bytes, (M, K / 2)); one 8-bit scale factor per
+    16 K elements in CUTLASS's blocked layout, saved in memory order (row-tiles of 128, K-tiles
+    of 4 factors, then 32 x 4 x 4 bytes); Float16 C (M, N) row-major. A and B take every E2M1
+    code. The scale factors are Float8E4M3FN codes of 0.25 to 3.25 (`sf` "e4m3", the tutorial's
+    own type) or Float8E8M0FNU codes of 0.25 to 2 (`sf` "ue8m0": the tutorial's module-level
+    `sf_dtype`, which its kernel reads when it is traced, is set to the type, as its `run` is
+    given the type as an argument)."""
     from cutlass.cute.runtime import make_ptr
 
     sys.path.insert(0, EXAMPLES)  # the tutorial imports `cute.blackwell.tutorial.tutorial_gemm.utils`
     mod = load("cute/blackwell/tutorial/tutorial_gemm/nvfp4_gemm_0.py")
-    c = Case("blackwell_nvfp4_gemm", m=m, n=n, k=k)
+    sf_ty, (lo, hi) = {"e4m3": (cutlass.Float8E4M3FN, (0x28, 0x46)), "ue8m0": (cutlass.Float8E8M0FNU, (125, 130))}[sf]
+    mod.sf_dtype = sf_ty
+    c = Case("blackwell_nvfp4_gemm", m=m, n=n, k=k, sf=sf)
     a = c.input("a", "u8", integers(gen, (m, k // 2), 0, 256, "u8")).cuda()
     b = c.input("b", "u8", integers(gen, (n, k // 2), 0, 256, "u8")).cuda()
     sf_k = k // 16
 
-    def sf(name, rows):
-        codes = integers(gen, (rows // 128, sf_k // 4, 32, 4, 4), 0x28, 0x46, "u8")  # E4M3 0.25 .. 3.25
+    def factors(name, rows):
+        codes = integers(gen, (rows // 128, sf_k // 4, 32, 4, 4), lo, hi, "u8")
         return c.input(name, "u8", codes).cuda()
 
-    sfa, sfb = sf("sfa", m), sf("sfb", n)
+    sfa, sfb = factors("sfa", m), factors("sfb", n)
     out = sentinel((m, n), "f16")
     ptr = lambda ty, t, align: make_ptr(ty, t.data_ptr(), cute.AddressSpace.gmem, assumed_align=align)
-    args = (ptr(cutlass.Float4E2M1FN, a, 16), ptr(cutlass.Float4E2M1FN, b, 16), ptr(cutlass.Float8E4M3FN, sfa, 32),
-            ptr(cutlass.Float8E4M3FN, sfb, 32), ptr(cutlass.Float16, out, 32), (m, n, k, 1), stream())
-    cute.compile(mod.Sm100BlockScaledDenseGemmKernel(), *args)(*args)
-    torch.cuda.synchronize()
+    args = (ptr(cutlass.Float4E2M1FN, a, 16), ptr(cutlass.Float4E2M1FN, b, 16), ptr(sf_ty, sfa, 32),
+            ptr(sf_ty, sfb, 32), ptr(cutlass.Float16, out, 32), (m, n, k, 1), stream())
+    launch_(compile_(cute.compile, mod.Sm100BlockScaledDenseGemmKernel(), *args), *args)
     c.output("c", "f16", out)
     return c
+
+
+def blackwell_mixed_input_gemm(gen, m, n, k, mode, a_major, gk, two_cta, tile, cluster):
+    """mixed_input_gemm.py's MixedInputGemmKernel with the TMA-store epilogue: Int4 A (M, K), K- or
+    M-major, scaled per row and `gk` K elements by BFloat16 scale factors (M-major, as the kernel
+    requires), BFloat16 K-major B (N, K), Float32 accumulator, Float32 C (M, N) row-major, L = 1,
+    laid out as its `create_tensors` lays them out, from this script's values. A takes every Int4
+    value. The example scales Int4 A always (its convert-only mode is for Int8 and Uint8); the
+    cases of `mode` "convert" are scaled by ones, which is what the port's convert-only kernel
+    computes."""
+    sys.path.insert(0, EXAMPLES)  # the example imports `cute.blackwell.kernel.mixed_input_gemm.mixed_input_host_utils`
+    mod = load("cute/blackwell/kernel/mixed_input_gemm/mixed_input_gemm.py")
+    import cutlass.torch as cutlass_torch
+    import cutlass.utils.mixed_input_helpers as mixed_input_utils
+
+    c = Case("blackwell_mixed_input_gemm", m=m, n=n, k=k, mode=mode, a_major=a_major, scale_k=gk,
+             two_cta=str(two_cta).lower(), tile="x".join(map(str, tile)), cluster=f"{cluster[0]}x{cluster[1]}")
+    if not mod.MixedInputGemmKernel.can_implement((m, n, k, 1), cutlass.Int4, cutlass.BFloat16, cutlass.Float32,
+                                                  a_major, "k", "n", 1, gk, tile, cluster, two_cta, True):
+        raise ValueError("the example cannot implement this configuration")
+    div = mixed_input_utils.get_divisibility
+    a_vals = c.input("a", "i8", integers(gen, (m, k), -8, 8, "i8"))  # (M, K) row-major, whatever the major
+    f32 = a_vals.to(torch.float32)
+    a_t = f32.reshape(1, m, k).permute(1, 2, 0) if a_major == "k" else f32.t().contiguous().reshape(1, k, m).permute(2, 1, 0)
+    a_tensor, _ = cutlass_torch.cute_tensor_like(a_t, cutlass.Int4, is_dynamic_layout=True,
+                                                 assumed_align=div(m if a_major == "m" else k))
+    nk = k // gk
+    scales = normal(gen, (m, nk), "bf16") if mode == "scale" else torch.ones((m, nk), dtype=torch.bfloat16)
+    c.input("scale", "bf16", scales)
+    scale_dev = scales.t().contiguous().reshape(1, nk, m).permute(2, 1, 0).to("cuda")  # (M, K / gk, 1), M-major
+    scale_tensor = from_dlpack(scale_dev, assumed_align=div(m if a_major == "m" else k)).mark_layout_dynamic(leading_dim=0)
+    _, b_tensor = gemm_operand(c, gen, "b", "bf16", 1, n, k, False, align=div(k))
+    c_dev, c_tensor = gemm_operand(c, gen, "c", "f32", 1, m, n, False, values=False, align=div(n))
+    c_tensor = c_tensor.mark_compact_shape_dynamic(mode=1, stride_order=(2, 0, 1), divisibility=div(n))
+    gemm = mod.MixedInputGemmKernel(1, gk, cutlass.Float32, two_cta, tile, cluster, True, False)
+    try:
+        from cutlass import CUDA_VERSION
+
+        opt_level = 3 if (CUDA_VERSION.major == 13 and CUDA_VERSION.minor < 1) else 2
+    except ImportError:
+        opt_level = 3
+    s = stream()
+    args = (a_tensor, scale_tensor, b_tensor, c_tensor)
+    launch_(compile_(cute.compile, gemm, *args, max_active_clusters(cluster[0] * cluster[1]), s,
+                     options=f"--opt-level {opt_level}"), *args, s)
+    c.output("c", "f32", c_dev)
+    return c
+
+
+def efc_gemm(gen, example, m, n, k, tile, two_cta, cluster, cd_major, signature, make, **params):
+    """The EFC GEMMs (blackwell/efc/): Float16 K-major A (M, K) and B (N, K), L = 1, Float32
+    accumulator and epilogue, the tensors of the epilogue `signature` (the order of its
+    parameters after `efc_config`): ("s", name, value) for a scalar, ("t", name, type, "in" or
+    "out") for an (M, N) tensor, N-major or, with `cd_major` "m", M-major (saved (N, M)), as the
+    examples' `create_arguments` lay them out. `make(epilogue_parameters)` is the example's GEMM
+    class; the tensors are the example's own calls' arguments (`gemm.compile` and the compiled
+    function), from values drawn here."""
+    c = Case(example, m=m, n=n, k=k, tile=f"{tile[0]}x{tile[1]}", two_cta=str(two_cta).lower(),
+             cluster=f"{cluster[0]}x{cluster[1]}", cd_major=cd_major, **params)
+    _, m_a = gemm_operand(c, gen, "a", "f16", 1, m, k, False)
+    _, m_b = gemm_operand(c, gen, "b", "f16", 1, n, k, False)
+    supplemental, outputs = [], []
+    for item in signature:
+        if item[0] == "s":
+            c.params[item[1]] = item[2]
+            supplemental.append(item[2])
+        else:
+            _, name, ty, role = item
+            dev, t = gemm_operand(c, gen, name, ty, 1, m, n, cd_major == "m", values=role == "in")
+            supplemental.append(t)
+            if role == "out":
+                outputs.append((name, ty, dev))
+    gemm = make()
+    first = next(t for t in supplemental if not isinstance(t, float))
+    gemm.check_implementable(m_a, m_b, first)
+    clusters = max_active_clusters(cluster[0] * cluster[1])
+    c.params["clusters"] = clusters
+    s = stream()
+    compiled = compile_(gemm.compile, m_a, m_b, clusters, s, *supplemental, options="--opt-level=3")
+    launch_(compiled, m_a, m_b, s, *supplemental)
+    for name, ty, dev in outputs:
+        c.output(name, ty, dev)
+    return c
+
+
+def custom_epilogue_dense_gemm(gen, m, n, k, tile, two_cta, cluster, cd_major, types, scalars):
+    """custom_epilogue_dense_gemm.py: Y = A B, D = relu(alpha A B + beta C) + x_factor X."""
+    mod = load("cute/blackwell/efc/custom_epilogue_dense_gemm.py")
+
+    def epilogue(efc_config, C, D, alpha, beta, X, x_factor, Y):  # the example's epilogue
+        Y.store(efc_config.accum())
+        D.store(efc_config.relu(efc_config.accum() * alpha + C.load() * beta) + X.load() * x_factor)
+
+    c_ty, d_ty, x_ty, y_ty = types
+    alpha, beta, x_factor = scalars
+    signature = [("t", "C", c_ty, "in"), ("t", "D", d_ty, "out"), ("s", "alpha", alpha), ("s", "beta", beta),
+                 ("t", "X", x_ty, "in"), ("s", "x_factor", x_factor), ("t", "Y", y_ty, "out")]
+    make = lambda: mod.DenseGemmAlphaBeta(cutlass.Float32, cutlass.Float32, two_cta, tile, cluster, epilogue)
+    return efc_gemm(gen, "custom_epilogue_dense_gemm", m, n, k, tile, two_cta, cluster, cd_major, signature, make,
+                    c_ty=c_ty, d_ty=d_ty, x_ty=x_ty, y_ty=y_ty)
+
+
+def activation_custom_epilogue_dense_gemm(gen, m, n, k, tile, two_cta, cluster, cd_major, activation, types, scalars):
+    """activation_custom_epilogue_dense_gemm.py: Aux = (alpha scale_a scale_b) A B + (beta scale_c) C + bias,
+    D = activation(Aux)."""
+    mod = load("cute/blackwell/efc/activation_custom_epilogue_dense_gemm.py")
+    c_ty, aux_ty, d_ty = types
+    alpha, beta, bias, scale_a, scale_b, scale_c, leaky = scalars
+    signature = [("t", "C", c_ty, "in"), ("t", "Aux", aux_ty, "out"), ("s", "alpha", alpha), ("s", "beta", beta),
+                 ("s", "bias", bias), ("s", "scale_a", scale_a), ("s", "scale_b", scale_b),
+                 ("s", "scale_c", scale_c), ("t", "D", d_ty, "out"), ("s", "leaky_relu_alpha", leaky)]
+    make = lambda: mod.DenseGemmActivation(cutlass.Float32, cutlass.Float32, two_cta, tile, cluster,
+                                           mod.create_epilogue_function(activation), activation)
+    return efc_gemm(gen, "activation_custom_epilogue_dense_gemm", m, n, k, tile, two_cta, cluster, cd_major,
+                    signature, make, activation=activation, c_ty=c_ty, aux_ty=aux_ty, d_ty=d_ty)
+
+
+def synthetic_custom_epilogue_dense_gemm(gen, m, n, k, tile, two_cta, cluster, cd_major, reads, writes, t_ty, scalars):
+    """synthetic_custom_epilogue_dense_gemm.py: an epilogue for `reads` read and `writes` written
+    tensors of type `t_ty`."""
+    mod = load("cute/blackwell/efc/synthetic_custom_epilogue_dense_gemm.py")
+    alpha, beta = scalars
+    names = ["efc_config", "alpha", "beta"] + [f"read_t{i}" for i in range(reads)] + [f"written_t{i}" for i in range(writes)]
+
+    def impl(efc_config, alpha, beta, *tensors):  # the example's epilogue
+        read = beta
+        for tensor in tensors[:reads]:
+            read += tensor.load() * alpha
+        if reads > 0:
+            read = efc_config.where(read < 1, read, read * efc_config.full_like(read, 2))
+        t = efc_config.accum()
+        for tensor in tensors[reads:]:
+            t = t * alpha + read + 5000
+            tensor.store(t)
+
+    signature = [("s", "alpha", alpha), ("s", "beta", beta)]
+    signature += [("t", f"read_t{i}", t_ty, "in") for i in range(reads)]
+    signature += [("t", f"written_t{i}", t_ty, "out") for i in range(writes)]
+    make = lambda: mod.DenseGemmEFC(cutlass.Float32, cutlass.Float32, two_cta, tile, cluster,
+                                    mod.common_efc.create_named_epilogue(names, impl))
+    return efc_gemm(gen, "synthetic_custom_epilogue_dense_gemm", m, n, k, tile, two_cta, cluster, cd_major,
+                    signature, make, reads=reads, writes=writes, t_ty=t_ty)
 
 
 # Cases skipped on a GPU older than sm_90, and on one older than sm_100 (filled in below). The
@@ -1215,13 +1402,118 @@ for mnk in [(128, 256, 256), (256, 512, 512), (1024, 1024, 2048)]:
     sm100("blackwell_nvfp4_gemm.e4m3.{}x{}x{}".format(*mnk),
           functools.partial(blackwell_nvfp4_gemm, m=mnk[0], n=mnk[1], k=mnk[2]))
 
+# NVFP4 with UE8M0 scale factors: the same tutorial kernel, its module-level scale-factor type changed.
+for mnk in [(128, 256, 256), (256, 512, 512), (1024, 1024, 2048)]:
+    sm100("blackwell_nvfp4_gemm.ue8m0.{}x{}x{}".format(*mnk),
+          functools.partial(blackwell_nvfp4_gemm, m=mnk[0], n=mnk[1], k=mnk[2], sf="ue8m0"))
+
+# Mixed-input GEMM: A major, CTA pair, MMA tile (M, N, K), cluster, scale granularity along K,
+# the modes ("convert": the port's convert-only kernel, scaled by ones in the example), problems
+# (whole tiles: the port builds its kernel for a fixed size).
+BW_MIXED = [
+    ("k", False, (128, 64, 64), (1, 1), 128, ("scale", "convert"), [(128, 64, 256), (256, 192, 512), (512, 256, 1024)]),
+    ("m", False, (128, 64, 64), (1, 1), 128, ("scale", "convert"), [(128, 64, 256), (256, 192, 512), (512, 256, 1024)]),
+    ("k", False, (128, 128, 64), (1, 1), 256, ("scale",), [(128, 128, 512), (384, 256, 1024)]),
+    ("m", False, (128, 128, 64), (1, 1), 256, ("scale",), [(128, 128, 512), (384, 256, 1024)]),
+    ("m", True, (256, 64, 64), (2, 1), 128, ("scale", "convert"), [(256, 64, 256), (512, 192, 512), (768, 256, 1024)]),
+    ("m", True, (256, 128, 64), (2, 1), 256, ("scale",), [(256, 128, 512), (512, 256, 1024)]),
+]
+for a_major, two, tile, cluster, gk, modes, problems in BW_MIXED:
+    for mode in modes:
+        for mnk in problems:
+            name = "blackwell_mixed_input_gemm.{}.{}.{}.{}.{}x{}.g{}.{}x{}x{}".format(
+                mode, a_major, "2cta" if two else "1cta", "x".join(map(str, tile)), *cluster, gk, *mnk)
+            sm100(name, functools.partial(blackwell_mixed_input_gemm, m=mnk[0], n=mnk[1], k=mnk[2], mode=mode,
+                                          a_major=a_major, gk=gk, two_cta=two, tile=tile, cluster=cluster))
+
+# The EFC GEMMs. The configurations are the port's: tile, CTA pair, cluster.
+EFC_CONFIGS = {
+    "1cta": ((128, 128), False, (1, 1)),
+    "2cta": ((256, 128), True, (2, 1)),
+    "2cta_mc": ((256, 128), True, (2, 2)),
+}
+
+
+def efc_cases(group, make, variants):
+    """Register a case for each (tag, config, major, problem, kwargs) of `variants`."""
+    for tag, cfg, major, mnk, kwargs in variants:
+        tile, two, cluster = EFC_CONFIGS[cfg]
+        name = "{}.{}.{}.{}.{}x{}x{}".format(group, tag, major, cfg, *mnk)
+        sm100(name, functools.partial(make, m=mnk[0], n=mnk[1], k=mnk[2], tile=tile, two_cta=two, cluster=cluster,
+                                      cd_major=major, **kwargs))
+
+
+# custom_epilogue_dense_gemm: the element types of C, D, X and Y, and (alpha, beta, x_factor).
+CUSTOM_TYPES = {
+    "f32": (("f32",) * 4, (0.75, -1.5, 0.3)),
+    "f16": (("f16",) * 4, (2.0, 1.0, 3.0)),
+    "mix": (("bf16", "f32", "f16", "bf16"), (1.5, 0.5, -2.0)),
+}
+efc_cases("custom_epilogue_dense_gemm", custom_epilogue_dense_gemm, [
+    (t, cfg, major, mnk, dict(types=CUSTOM_TYPES[t][0], scalars=CUSTOM_TYPES[t][1]))
+    for t, cfg, major, mnks in [
+        ("f32", "1cta", "n", [(128, 128, 64), (200, 136, 200), (1000, 776, 520)]),
+        ("f32", "2cta", "n", [(264, 264, 136), (1000, 776, 520)]),
+        ("f32", "2cta_mc", "n", [(264, 264, 136), (1000, 776, 520)]),
+        ("f16", "1cta", "n", [(128, 128, 64), (200, 136, 200), (1000, 776, 520)]),
+        ("f16", "2cta", "n", [(264, 264, 136), (1000, 776, 520)]),
+        ("f16", "2cta_mc", "n", [(264, 264, 136)]),
+        ("f16", "1cta", "m", [(200, 136, 200)]),
+        ("f16", "2cta", "m", [(264, 264, 136)]),
+        ("mix", "1cta", "n", [(200, 136, 200)]),
+        ("mix", "2cta", "n", [(264, 264, 136)]),
+    ] for mnk in mnks])
+
+# activation_custom_epilogue_dense_gemm: the element types of C, Aux and D, and (alpha, beta, bias,
+# scale_a, scale_b, scale_c, leaky_relu_alpha).
+ACTIVATIONS = ["identity", "relu", "leaky_relu", "tanh", "sigmoid", "silu", "hardswish", "gelu"]
+ACT_TYPES = {"f16": ("f16",) * 3, "f32": ("f32",) * 3, "mix": ("bf16", "f32", "f16")}
+ACT_SCALARS = (0.5, 0.75, 0.25, 1.5, 0.5, 1.25, 0.1)
+efc_cases("activation_custom_epilogue_dense_gemm", activation_custom_epilogue_dense_gemm, [
+    (f"{act}.{t}", cfg, major, mnk, dict(activation=act, types=ACT_TYPES[t], scalars=ACT_SCALARS))
+    for act, t, cfg, major, mnk in (
+        [(a, "f16", "1cta", "n", (200, 136, 128)) for a in ACTIVATIONS]
+        + [(a, "f32", "1cta", "n", (136, 128, 64)) for a in ACTIVATIONS]
+        + [(a, "f16", "2cta", "n", (264, 264, 136)) for a in ("relu", "silu", "leaky_relu")]
+        + [(a, "f16", "2cta_mc", "n", (1000, 776, 520)) for a in ("gelu", "tanh")]
+        + [(a, "f16", "1cta", "m", (200, 136, 128)) for a in ("relu", "gelu", "leaky_relu")]
+        + [(a, "mix", "1cta", "n", (200, 136, 128)) for a in ("relu", "sigmoid")])])
+
+# synthetic_custom_epilogue_dense_gemm: the number of read and written tensors, their type, (alpha, beta).
+SYNTH_SCALARS = {"f32": (2.0, 1.0), "f16": (0.5, 1.0), "bf16": (0.5, -1.0)}
+efc_cases("synthetic_custom_epilogue_dense_gemm", synthetic_custom_epilogue_dense_gemm, [
+    (f"r{r}w{w}.{t}", cfg, major, mnk, dict(reads=r, writes=w, t_ty=t, scalars=SYNTH_SCALARS[t]))
+    for r, w, t, cfg, major, mnk in [
+        (0, 1, "f32", "1cta", "n", (200, 136, 128)),
+        (1, 1, "f32", "1cta", "n", (200, 136, 128)),
+        (2, 3, "f32", "1cta", "n", (200, 136, 128)),
+        (3, 2, "f32", "1cta", "n", (200, 136, 128)),
+        (2, 3, "f32", "1cta", "n", (1000, 776, 520)),
+        (1, 1, "f32", "2cta", "n", (264, 264, 136)),
+        (2, 3, "f32", "2cta", "n", (264, 264, 136)),
+        (2, 1, "f32", "2cta_mc", "n", (264, 264, 136)),
+        (1, 1, "f16", "1cta", "n", (200, 136, 128)),
+        (2, 2, "f16", "1cta", "n", (200, 136, 128)),
+        (2, 3, "f16", "2cta", "n", (264, 264, 136)),
+        (1, 1, "f16", "1cta", "m", (200, 136, 128)),
+        (1, 2, "bf16", "1cta", "n", (200, 136, 128)),
+        (2, 1, "bf16", "2cta_mc", "n", (264, 264, 136)),
+    ]])
+
+# The cases that stop at the compile with `--compile-only`: those that call `compile_` and `launch_`.
+COMPILE_ONLY_OK = {n for n in NEEDS_SM100 if n.startswith(("blackwell_nvfp4_gemm.", "blackwell_mixed_input_gemm.",
+                                                           "custom_epilogue_", "activation_custom_",
+                                                           "synthetic_custom_"))}
+
 
 def main():
-    global EXAMPLES
+    global EXAMPLES, COMPILE_ONLY
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--examples", required=True, help="examples/python/CuTeDSL of a CUTLASS checkout")
     ap.add_argument("--seed", type=int, default=20261129)
     ap.add_argument("--list", action="store_true", help="print the names of the cases, record nothing")
+    ap.add_argument("--compile-only", metavar="ARCH", help="trace and compile the cases that can (see the "
+                    "top of this file) for ARCH (sm_100a) and stop before the launch; records nothing")
     ap.add_argument("out")
     ap.add_argument("cases", nargs="*", help="case names, or prefixes of them")
     a = ap.parse_args()
@@ -1234,6 +1526,15 @@ def main():
         print("\n".join(names))
         return
     major = torch.cuda.get_device_capability()[0]
+    if a.compile_only:
+        COMPILE_ONLY = a.compile_only
+        major = 10  # the cases that need sm_100 are the ones this is for
+        skipped = [n for n in names if n not in COMPILE_ONLY_OK]
+        if skipped:
+            print(f"skipping {len(skipped)} cases that cannot stop at the compile")
+        names = [n for n in names if n in COMPILE_ONLY_OK]
+        if not names:
+            sys.exit("no case that can stop at the compile matches")
     skip = {
         "sm_90": [n for n in names if n in NEEDS_SM90 and (major < 9 or major > 9 and n.startswith("hopper_"))],
         "sm_100": [n for n in names if n in NEEDS_SM100 and major < 10],
@@ -1248,13 +1549,16 @@ def main():
         gen = torch.Generator().manual_seed(a.seed + sum(ord(ch) * (j + 1) for j, ch in enumerate(name)))
         try:
             case = CASES[name](gen)
-            case.write(os.path.join(a.out, name))
-            print(f"{name:<45} recorded", flush=True)
+            if COMPILE_ONLY:
+                print(f"{name:<45} compiled for {COMPILE_ONLY}", flush=True)
+            else:
+                case.write(os.path.join(a.out, name))
+                print(f"{name:<45} recorded", flush=True)
         except Exception as e:
             failed += 1
             print(f"{name:<45} FAILED: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}", flush=True)
             traceback.print_exc(file=sys.stderr)
-    print(f"{len(names) - failed} of {len(names)} cases recorded")
+    print(f"{len(names) - failed} of {len(names)} cases {'compiled' if COMPILE_ONLY else 'recorded'}")
     sys.exit(1 if failed else 0)
 
 

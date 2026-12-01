@@ -26,6 +26,9 @@ import ctypes
 import os
 import random
 
+# CuTe DSL's file cache can hand back another case's compiled function, so it is off.
+os.environ["CUTE_DSL_DISABLE_FILE_CACHING"] = "1"
+
 import cutlass
 import cutlass.cute as cute
 

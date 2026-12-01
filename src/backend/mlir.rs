@@ -73,6 +73,13 @@ pub struct MlirOptions {
     /// Emit Float `+`, `-` and `*` with `fastmath<contract>`, so that LLVM and `ptxas` may
     /// fuse them into `fma` ([`CompileOptions::fp_contract`](crate::CompileOptions::fp_contract)).
     pub fp_contract: bool,
+    /// Emit [`elect_one`](crate::elect_one) as `elect.sync` over the active lanes (sm_90 and PTX
+    /// ISA 8.0 on) instead of picking the lowest active lane by hand. ptxas knows the
+    /// lane `elect.sync` picks is alone, so the uniform-datapath instructions it guards
+    /// (`tcgen05.mma`, TMA, `tcgen05.commit`) issue once; behind the hand-made test it wraps
+    /// each in a loop over the lanes that might pass it. `Kernel::compile_with` sets it for
+    /// targets that have the instruction.
+    pub elect_sync: bool,
 }
 
 impl Default for MlirOptions {
@@ -84,6 +91,7 @@ impl Default for MlirOptions {
             assertions: false,
             llvm_major: None,
             fp_contract: true,
+            elect_sync: false,
         }
     }
 }
@@ -2078,9 +2086,25 @@ impl Emitter<'_> {
                 self.line(indent, &text, i);
                 self.line(indent, &format!("{} = llvm.extractvalue {pair}[0] : {ret}", self.v(*result)), None);
             }
+            Op::ElectOne { result, .. } if self.opts.elect_sync => {
+                // `elect.sync` over the active lanes, which picks the lowest of them (as the
+                // test below does), and ptxas can tell that one lane passes.
+                let elected = self.fresh("elected");
+                self.line(
+                    indent,
+                    &format!(
+                        "{elected} = llvm.inline_asm has_side_effects \"{{ .reg .pred p; .reg .b32 m; activemask.b32 \
+                         m; elect.sync _|p, m; selp.u32 $0, 1, 0, p; }}\", \"=r\" : () -> i32"
+                    ),
+                    i,
+                );
+                let zero = self.fresh("z");
+                self.line(indent, &format!("{zero} = arith.constant 0 : i32"), None);
+                self.line(indent, &format!("{} = arith.cmpi ne, {elected}, {zero} : i32", self.v(*result)), None);
+            }
             Op::ElectOne { result, .. } => {
-                // `elect.sync` needs PTX 8.0, so pick the lowest active lane
-                // by hand, which works on every target.
+                // `elect.sync` needs sm_90 and PTX 8.0, so elsewhere pick the
+                // lowest active lane by hand, which works on every target.
                 let active = self.fresh("active");
                 self.line(
                     indent,

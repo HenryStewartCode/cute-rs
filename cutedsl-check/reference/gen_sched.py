@@ -55,7 +55,11 @@ simulator) and compares.
 """
 
 import itertools
+import os
 import sys
+
+# CuTe DSL's file cache can hand back another case's compiled function, so it is off.
+os.environ["CUTE_DSL_DISABLE_FILE_CACHING"] = "1"
 
 PROBLEMS = [(1, 1, 1), (3, 2, 1), (5, 3, 2), (8, 8, 1), (7, 4, 3), (16, 2, 1), (2, 9, 2)]
 CLUSTERS = [(1, 1), (2, 1), (1, 2), (2, 2), (4, 1), (1, 4)]

@@ -1280,17 +1280,22 @@ impl<'a> Machine<'a> {
             return;
         }
         let deferred = std::mem::take(&mut state.deferred);
-        let mut published = deferred.iter().map(|d| d.floor).max().unwrap_or(0);
-        for id in deferred.into_iter().flat_map(|d| d.copies) {
-            let time = match self.ops[id].done {
-                Some(time) => time,
-                None => self.land_tracked_copy(id),
-            };
-            published = published.max(time);
+        // Each arrival publishes its copies' times (and its floors) as its CTAs' agents'.
+        let mut published: Vec<(usize, u32)> = Vec::new();
+        for d in deferred {
+            let mut time = 0;
+            for &id in &d.copies {
+                time = time.max(match self.ops[id].done {
+                    Some(time) => time,
+                    None => self.land_tracked_copy(id),
+                });
+            }
+            published.extend(d.blocks.iter().map(|&(b, floor)| (self.agent_slot(b), floor.max(time))));
         }
-        let agent = self.agent_slot(key.0);
         let state = self.mbarriers.get_mut(&key).expect("the mbarrier exists");
-        state.release[agent] = state.release[agent].max(published);
+        for (agent, time) in published {
+            state.release[agent] = state.release[agent].max(time);
+        }
         state.arrivals_left -= owed;
         // Bulk copies reporting to the phase land next and complete it.
         if state.copies.is_empty() {
@@ -1300,17 +1305,26 @@ impl<'a> Machine<'a> {
 
     /// Make the arrive-ons owed to the mbarrier keyed by `key` whose copies
     /// have all completed (with [`super::AsyncCompletion::Early`], at once):
-    /// each publishes the agent's latest time to the phase.
+    /// each publishes the latest time of its CTAs' agents to the phase.
     pub(super) fn fire_ready_arrivals(&mut self, key: MbarrierKey) {
-        let agent = self.agent_slot(key.0);
-        let now = self.bulk_time[key.0];
-        let Some(state) = self.mbarriers.get_mut(&key) else { return };
+        let Some(state) = self.mbarriers.get(&key) else { return };
+        let ready = |d: &DeferredArrival| !d.copies.iter().any(|&id| self.ops[id].in_flight());
+        // Each arrival that fires publishes the latest time of its CTAs' agents.
+        let published: Vec<(usize, u32)> = state
+            .deferred
+            .iter()
+            .filter(|d| ready(d))
+            .flat_map(|d| d.blocks.iter().map(|&(b, _)| (self.agent_slot(b), self.bulk_time[b])))
+            .collect();
         let ops = &self.ops;
+        let state = self.mbarriers.get_mut(&key).expect("the mbarrier exists");
         let before = state.deferred.len();
         state.deferred.retain(|d| d.copies.iter().any(|&id| ops[id].in_flight()));
         let fired = (before - state.deferred.len()) as u32;
         if fired > 0 {
-            state.release[agent] = state.release[agent].max(now);
+            for (agent, now) in published {
+                state.release[agent] = state.release[agent].max(now);
+            }
             state.arrivals_left -= fired;
             state.complete_if_done();
         }

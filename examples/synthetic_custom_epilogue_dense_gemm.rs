@@ -26,17 +26,28 @@
 pub mod efc;
 
 use cute::prelude::*;
+use cute::utils::LayoutEnum;
 use efc::dense_gemm::{DenseGemmEfc, EFC_GEMM_1CTA, EFC_GEMM_2CTA, EfcRun, GemmConfig, small_ints};
 use efc::{Efc, EfcError, HostArgs};
 
 /// The epilogue of `read_tensors` read and `written_tensors` written tensors of `t_dtype`.
 pub fn meta_epilogue(read_tensors: usize, written_tensors: usize, t_dtype: DType) -> Result<Efc, EfcError> {
+    meta_epilogue_in(read_tensors, written_tensors, t_dtype, LayoutEnum::ROW_MAJOR)
+}
+
+/// [`meta_epilogue`] with every tensor in `layout` (the example's `cd_major`).
+pub fn meta_epilogue_in(
+    read_tensors: usize,
+    written_tensors: usize,
+    t_dtype: DType,
+    layout: LayoutEnum,
+) -> Result<Efc, EfcError> {
     let mut sig = Efc::builder().scalar("alpha").scalar("beta");
     for i in 0..read_tensors {
-        sig = sig.tensor(&format!("read_t{i}"), t_dtype);
+        sig = sig.tensor_with_layout(&format!("read_t{i}"), t_dtype, layout);
     }
     for i in 0..written_tensors {
-        sig = sig.tensor(&format!("written_t{i}"), t_dtype);
+        sig = sig.tensor_with_layout(&format!("written_t{i}"), t_dtype, layout);
     }
     sig.build(move |efc_config| {
         let alpha = efc_config.scalar("alpha");

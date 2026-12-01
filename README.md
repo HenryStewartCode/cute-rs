@@ -163,7 +163,7 @@ says how. [docs/testing.md](docs/testing.md) has the methods and the full result
 | The tile schedulers | CuTe DSL 4.8.1, on host configurations and on runs on an Ada GPU and an H100 | The static scheduler agrees on all 1,320 lines after one fix, the grouped scheduler on all 216. The CLC scheduler differs only where cute-rs departs from CuTe DSL on purpose. [Details](docs/testing.md#tile-schedulers) |
 | The numbers the examples compute | CuTe DSL 4.8.1's builds of the same examples, on the same inputs and GPU | On an RTX 2000 Ada, 87 of 94 runs identical bit for bit; on an H100, 194 of 221. The rest differ in rounding for known reasons. Two faults in the ports were found and fixed. On a B200, all 51 runs of four Blackwell examples are identical. [Details](docs/testing.md#comparing-the-examples-outputs-with-cute-dsls) |
 | The FlashInfer ports ([`flashinfer/`](flashinfer)) | FlashInfer itself, on the same inputs, on an SM89 GPU ([`flashinfer-check/`](flashinfer-check)) | All 1,092 outputs agree within the rule stated for each, 584 of them bit for bit. Three faults in the ports were found and fixed. [Details](docs/testing.md#checking-the-flashinfer-ports-against-flashinfer) |
-| The simulator | Real GPUs: each kernel the test suite simulates is also run on the device | On a B200, 19,883 of 20,591 kernel runs give the simulator's bytes exactly; on an H100, 19,281 of 20,173. The B200 runs found errors in the simulator, all corrected. [Details](docs/testing.md#checking-the-simulator-against-a-gpu) |
+| The simulator | Real GPUs: each kernel the test suite simulates is also run on the device | On a B200, 19,883 of 20,591 kernel runs give the simulator's bytes exactly; on an H100, 19,281 of 20,173; on an sm_120 card, 18,666 of 19,339. The B200 and sm_120 runs found errors in the simulator, all corrected. [Details](docs/testing.md#checking-the-simulator-against-a-gpu) |
 | The simulator, on kernels nobody wrote | 9,000 seeded random kernels on an RTX 2000 Ada and 12,000 on an H100 | Five faults found in the simulator, all on the Ada, and fixed. Every value that still differs has a known cause. [Details](docs/testing.md#random-kernels). [Nine patterns where the device's result is not the simulator's because of the compiler chain (the driver's compiler or LLVM), six of them against the PTX ISA's text, with reproducers](docs/toolchain-quirks.md) |
 | The simulator's tensor-core model | The `mma.sync`, `wgmma` and `tcgen05` results saved from those runs | One fitted rule, with parameters per GPU, reproduces every `mma.sync` value of the Ada's run and every `mma.sync` and `wgmma` value of the H100's (6.8 million `wgmma` values), and every `tcgen05` value of a B200's (14.7 million). [Details](docs/testing.md#the-tensor-core-model) |
 | The generated PTX | NVIDIA's assembler, `ptxas` | It assembles for every target architecture except SM107, which no released CUDA toolkit assembles yet. |
@@ -173,7 +173,7 @@ says how. [docs/testing.md](docs/testing.md) has the methods and the full result
 | Architecture | Hardware tested | Status |
 | --- | --- | --- |
 | SM80 / SM89 (Ampere, Ada) | an SM89 GPU | The full GPU suite passes |
-| SM120 (consumer Blackwell) | RTX 5090 | The full GPU suite passes, including TMA, the SM120 MMAs and the block-scaled warp MMAs |
+| SM120 (consumer Blackwell) | RTX 5090, RTX PRO 4000 Blackwell | The full GPU suite passes, including TMA, the SM120 MMAs and the block-scaled warp MMAs ([details](docs/testing.md#results-on-an-rtx-pro-4000-blackwell)) |
 | SM90 (Hopper) | H100 | The Hopper device tests pass: the WGMMA GEMMs with clusters, every major mode, Float16, BFloat16, FP8 and 8-bit integers, the persistent GEMM and the FMHA forward ([details](docs/testing.md#results-on-an-h100)); multicast memory on a pair of H100s |
 | SM100 (datacenter Blackwell) | B200 | The Blackwell device tests pass (tcgen05 GEMMs with and without CTA pairs, mixed-input, NVFP4, custom epilogues, task scheduling), as does a 200-launch stress test of each ([details](docs/testing.md#results-on-a-b200)) |
 | SM103 / SM107 (Blackwell Ultra, Rubin) | none | Never run. Checked by the simulator and `ptxas` only (SM107 by the simulator only) |
@@ -217,7 +217,9 @@ in the FlashInfer ports had passed them. In particular:
 
 * On a B200 the port of the dense tcgen05 GEMM example is 23 to 45% slower than CuTe DSL's
   build of it (8192 x 8192 x 8192, Float16). The gap is in one CTA's main loop and grows as
-  the tile shrinks; its cause is not found
+  the tile shrinks. A cause was found in the machine code afterwards (how the one issuing
+  thread is chosen) and changed, but it has not been timed on a B200 since, and the Hopper
+  and Blackwell device tests have not been rerun with the change
   ([docs/testing.md](docs/testing.md#speed-of-the-blackwell-kernels-on-a-b200)).
 * The Hopper GEMM ports hand a stage back to a peer CTA with a CTA-scope `mbarrier` arrive, as
   CuTe DSL's examples do. By the PTX memory model that is too weak, and the simulator's race

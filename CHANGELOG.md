@@ -6,6 +6,13 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- The simulator read the sparsity metadata of the sm_120 sparse block-scaled warp MMA where
+  the 16-bit sparse MMA has it; it now reads it where an RTX PRO 4000 Blackwell does
+  (`tests/gpu_sm120_mma.rs`, `docs/testing.md`).
+- The simulator's race detector reported a race that is not one in 2 x 2 clusters of CTA pairs
+  with multicast, once the stage ring wrapped: a `tcgen05.commit` arriving on another CTA's
+  barrier published only that CTA's clock. It now publishes those of the CTAs the MMAs ran in
+  (`tests/efc_multicast_race.rs`, with a kernel whose race is real and is still reported).
 - Under `MmaModel::Blackwell` the simulator panicked on a dense tcgen05 MMA with FP6 or FP4
   operands, which the model was never fitted on; they now keep the order of K.
 - From a second B200 run: the simulator reads a block-scaled MMA's scale factors from each
@@ -111,6 +118,17 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `cutedsl-check tma` compares every field of the tensor map, im2col, gather4 and scatter4, and
+  reduction stores with CuTe DSL (276 cases, no fault in cute-rs), and checks the tensor-map
+  decoding against the driver on an sm_120 card. The recorders turn CuTe DSL's file cache off.
+- For the next B200 run: `cutedsl-check outputs` cases for the mixed-input GEMM, NVFP4 with
+  UE8M0 factors and the custom-epilogue examples (`gen_outputs.py --compile-only`), and
+  `flashinfer-check`'s `prefill_sm100` cases with `fi-check --simulate`. The probes written for
+  that run now go through `ptxas` in their tests when one is installed
+  (`CUTE_RS_RANDOM_PTX_DIR` writes the random kernels' PTX).
+- `tests/gpu_elect.rs`: which lane `elect_one` picks, on a device.
+- `create_epilogue_function_in` and `meta_epilogue_in` in the activation and synthetic
+  custom-epilogue examples take the layout of C, so M-major outputs can be run.
 - `Kernel::prove` covers Blackwell kernels: dense `tcgen05.mma` (one CTA and CTA pairs, A from
   shared or tensor memory), `tcgen05.ld`, `st` and `cp`, and tensor memory. What it does not
   model (block-scaled and sparse MMAs, FP6 and FP4 operands, `.ws`) is refused by name with
@@ -228,6 +246,12 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- `elect_one` is emitted as `elect.sync` over the active lanes for sm_90 and newer (PTX ISA 8.0
+  on); it was a test for the lowest active lane everywhere. `ptxas` wrapped each instruction
+  behind that test in a loop over lanes: the dense tcgen05 GEMM's k-tile loop goes from 195
+  machine instructions to 96. On an sm_120 card `elect.sync` picks the same lane. PTX for
+  older targets and from `to_mlir` is unchanged (`MlirOptions::elect_sync`). Not yet timed on
+  a B200, and the Hopper and Blackwell device tests have not been rerun with it.
 - The tcgen05 sparse atoms partition A in logical K (`(128,32)` for K = 32), as CuTe DSL does;
   the sparse kernels' PTX is unchanged. `make_fragment_a` refuses a tile that counts logical K
   on a plain tensor.

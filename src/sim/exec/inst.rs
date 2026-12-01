@@ -1765,7 +1765,11 @@ impl<'a> Machine<'a> {
                         }
                         state.arrivals_left += 1;
                     }
-                    state.deferred.push(DeferredArrival { copies: copies.clone(), floor, commit: false });
+                    state.deferred.push(DeferredArrival {
+                        copies: copies.clone(),
+                        blocks: vec![(key.0, floor)],
+                        commit: false,
+                    });
                     for id in copies {
                         self.ops[id].trigger = Trigger::CpAsync { tracked: true };
                     }

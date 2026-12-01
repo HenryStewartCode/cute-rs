@@ -995,9 +995,11 @@ fn every_kernel() -> Vec<(String, Kernel, Arch)> {
 
 /// `kernel`'s MLIR for `tc`: with the MMAs whose NVVM form `tc`'s LLVM predates as inline PTX
 /// ([`feature_kernels::options_for`]).
-fn mlir_for(kernel: &Kernel, tc: &Toolchain) -> String {
+/// The MLIR `compile_with` lowers for `arch` at PTX ISA `ptx`: `elect.sync` from sm_90 and PTX 8.0.
+fn mlir_for(kernel: &Kernel, tc: &Toolchain, arch: Arch, ptx: u32) -> String {
     let options = feature_kernels::options_for(kernel, tc);
     kernel.to_mlir_with(&MlirOptions {
+        elect_sync: arch.sm() >= 90 && ptx >= 80,
         mma_inline_ptx: options.get_mma_inline_ptx().unwrap_or(false),
         fp_contract: options.get_fp_contract().unwrap_or(true),
         llvm_major: tc.llvm_version(),
@@ -1140,7 +1142,9 @@ fn default_ptx_is_unchanged_by_the_split() {
         // By-value parameters (a TMA atom's hidden descriptor) need the stage hook that marks
         // them `llvm.byval`, which the single run predates.
         let by_value = kernel.ir().args.iter().any(|p| matches!(p, cute::ir::Param::ByValue { .. }));
-        let reference = tc.compile_ptx_reference(&mlir_for(&kernel, &tc), arch, compiled.ptx_version()).unwrap();
+        let reference = tc
+            .compile_ptx_reference(&mlir_for(&kernel, &tc, arch, compiled.ptx_version()), arch, compiled.ptx_version())
+            .unwrap();
         if compiled.ptx() != reference && !by_value {
             failures.push(name);
         }
@@ -1178,7 +1182,9 @@ fn pipeline_is_derived_from_every_installed_mlir_opt() {
         }
         for (kernel, arch) in examples() {
             let compiled = compile(&kernel, &tc, &CompileOptions::new().gpu_arch(arch));
-            let reference = tc.compile_ptx_reference(&kernel.to_mlir(), arch, compiled.ptx_version()).unwrap();
+            let elect_sync = arch.sm() >= 90 && compiled.ptx_version() >= 80;
+            let mlir = kernel.to_mlir_with(&MlirOptions { elect_sync, ..Default::default() });
+            let reference = tc.compile_ptx_reference(&mlir, arch, compiled.ptx_version()).unwrap();
             assert!(compiled.ptx() == reference, "{who}: the split changed the PTX of {}", kernel.name());
         }
     }
@@ -1202,7 +1208,7 @@ fn fallback_pipeline_compiles_like_the_derived_one() {
     for (t, tc) in toolchains.iter().enumerate() {
         for (name, kernel, arch) in every_kernel() {
             let ptx = cute::validate::check_target(kernel.ir(), arch).unwrap();
-            jobs.push((t, name, mlir_for(&kernel, tc), arch, ptx, 3));
+            jobs.push((t, name, mlir_for(&kernel, tc, arch, ptx), arch, ptx, 3));
         }
         for (kernel, arch) in examples() {
             let ptx = cute::validate::check_target(kernel.ir(), arch).unwrap();

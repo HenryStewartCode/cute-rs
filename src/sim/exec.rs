@@ -756,10 +756,14 @@ impl AsyncOp {
 /// by id) have landed.
 struct DeferredArrival {
     copies: Vec<usize>,
-    /// The agent's time at the arrive, which it publishes too: with
-    /// [`super::AsyncCompletion::Random`] the thread's earlier copies may
-    /// have landed as agent writes before it (0 otherwise).
-    floor: u32,
+    /// The CTAs whose agent times the arrive-on publishes, each with its agent's time at
+    /// the arrive, which it publishes too: with [`super::AsyncCompletion::Random`] the
+    /// thread's earlier copies may have landed as agent writes before it (0 otherwise).
+    /// For `cp.async.mbarrier.arrive` the mbarrier's own CTA; for a `tcgen05.commit` the
+    /// committing CTA (and its pair's other CTA with `.cta_group::2`) and the CTAs its MMAs
+    /// ran in, whichever CTA's mbarrier the arrival lands on: a commit multicast to
+    /// another pair's mbarrier publishes what this pair's MMAs were ordered after.
+    blocks: Vec<(usize, u32)>,
     /// Owed by a `tcgen05.commit` (its MMAs) rather than by
     /// `cp.async.mbarrier.arrive` (names the source
     /// in the count-mismatch report).

@@ -378,7 +378,10 @@ def main():
             continue
         d = os.path.join(out, k.name + ".dsl")
         os.makedirs(d, exist_ok=True)
-        env = dict(os.environ, CUTE_DSL_ARCH=k.arch, CUTE_DSL_KEEP_PTX="1", CUTE_DSL_DUMP_DIR=os.path.abspath(d))
+        # The file cache can hand back another kernel's compiled function: it is off. Each kernel
+        # runs in a process of its own with a dump directory of its own.
+        env = dict(os.environ, CUTE_DSL_ARCH=k.arch, CUTE_DSL_KEEP_PTX="1", CUTE_DSL_DUMP_DIR=os.path.abspath(d),
+                   CUTE_DSL_DISABLE_FILE_CACHING="1")
         with open(os.path.join(out, k.name + ".dsl.log"), "w") as log:
             subprocess.run([sys.executable, os.path.abspath(__file__), "--one", k.name, os.path.abspath(out)],
                            env=env, stdout=log, stderr=subprocess.STDOUT)

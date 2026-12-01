@@ -25,13 +25,18 @@
 //!   the compressed half of K in the dense layout of half the K; B's four
 //!   registers extend the dense B layout to the full K. Each row of A has
 //!   sixteen 4-bit metadata fields (2:4 on 8-bit containers, 4:8 by pairs
-//!   on FP4), field `c` of row `r` in nibble `4 (r / 8) + c % 4` of lane
-//!   `4 (r % 8) + c / 4` (sparsity selector 0). Scale factor `j` is byte
-//!   `bid + j`; row `r` of A takes its register from lane
+//!   on FP4), field `c` of row `r` in nibble `c % 8` of lane
+//!   `4 (r % 8) + r / 8 + 2 (c / 8)` (sparsity selector 0): each lane of a
+//!   quad holds eight consecutive fields of one row, lanes 0 and 1 of rows
+//!   `g` and `g + 8` the first half of K, lanes 2 and 3 the second. Scale
+//!   factor `j` is byte `bid + j`; row `r` of A takes its register from lane
 //!   `4 (r % 8) + 2 tid_a + r / 8`, column `n` of B from lane `4 n + tid_b`.
-//!   These placements are cute-rs's extension of the dense and 16-bit
-//!   sparse tables; the ISA's figures for these shapes could not be
-//!   checked, and no hardware runs them.
+//!   An RTX PRO 4000 Blackwell (sm_120) gave these placements on 2026-12-01
+//!   (`tests/gpu_sm120_mma.rs`): the A and B fragments, scale factors and
+//!   selectors as modelled before, the metadata as above (cute-rs had
+//!   carried over the 16-bit sparse `m16n8k32` layout, nibble
+//!   `4 (r / 8) + c % 4` of lane `4 (r % 8) + c / 4`, which the device does
+//!   not use).
 
 use super::{Machine, R};
 use crate::ir::{BlockScaledMmaKind, DType, SpBlockScaledMmaKind, ValueId};
@@ -82,6 +87,13 @@ fn a_coord(kind: BlockScaledMmaKind, lane: usize, r: usize, j: usize) -> (usize,
 fn b_coord(kind: BlockScaledMmaKind, lane: usize, r: usize, j: usize) -> (usize, usize) {
     let (g, t) = (lane >> 2, lane % 4);
     if kind.is_fp4_packed() { (8 * t + j + 32 * r, g) } else { (4 * t + j + 16 * r, g) }
+}
+
+/// Where the 4-bit metadata field of chunk `chunk` (of 4 containers or 8
+/// FP4 values) of row `row` of a sparse block-scaled `mma.sp` lives, as
+/// `(lane, nibble)` (as an sm_120 GPU reads it).
+fn sp_block_scaled_metadata_slot(row: usize, chunk: usize) -> (usize, usize) {
+    (4 * (row % 8) + row / 8 + 2 * (chunk / 8), chunk % 8)
 }
 
 /// The element of type `ty` at position `j` of a register: a nibble when
@@ -223,7 +235,7 @@ impl<'a> Machine<'a> {
             let mut dense = vec![vec![0f64; k]; m];
             for (r, row) in dense.iter_mut().enumerate() {
                 for chunk in 0..k / span {
-                    let (lane, nibble) = (4 * (r % 8) + chunk / 4, 4 * (r / 8) + chunk % 4);
+                    let (lane, nibble) = sp_block_scaled_metadata_slot(r, chunk);
                     let bits = (self.get(e, base + lane) >> (4 * nibble) & 0xf) as u32;
                     let Some((i0, i1)) = super::sparse_indices(bits) else {
                         return Err(self.err(

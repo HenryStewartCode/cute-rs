@@ -27,6 +27,7 @@
 pub mod efc;
 
 use cute::prelude::*;
+use cute::utils::LayoutEnum;
 use efc::dense_gemm::{DenseGemmEfc, EFC_GEMM_1CTA, EfcRun, GemmConfig, small_ints};
 use efc::{ACTIVATION_FUNCTIONS, Efc, EfcError, HostArgs};
 
@@ -37,18 +38,29 @@ pub fn create_epilogue_function(
     aux_dtype: DType,
     d_dtype: DType,
 ) -> Result<Efc, EfcError> {
+    create_epilogue_function_in(activation_name, c_dtype, aux_dtype, d_dtype, LayoutEnum::ROW_MAJOR)
+}
+
+/// [`create_epilogue_function`] with every tensor in `layout` (the example's `cd_major`).
+pub fn create_epilogue_function_in(
+    activation_name: &str,
+    c_dtype: DType,
+    aux_dtype: DType,
+    d_dtype: DType,
+    layout: LayoutEnum,
+) -> Result<Efc, EfcError> {
     assert!(ACTIVATION_FUNCTIONS.contains(&activation_name), "unsupported activation `{activation_name}`");
     let activation_name = activation_name.to_string();
     Efc::builder()
-        .tensor("C", c_dtype)
-        .tensor("Aux", aux_dtype)
+        .tensor_with_layout("C", c_dtype, layout)
+        .tensor_with_layout("Aux", aux_dtype, layout)
         .scalar("alpha")
         .scalar("beta")
         .scalar("bias")
         .scalar("scale_a")
         .scalar("scale_b")
         .scalar("scale_c")
-        .tensor("D", d_dtype)
+        .tensor_with_layout("D", d_dtype, layout)
         .scalar("leaky_relu_alpha")
         .build(move |efc_config| {
             let s = |name: &str| efc_config.scalar(name);

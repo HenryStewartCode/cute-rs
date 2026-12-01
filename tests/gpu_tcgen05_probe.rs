@@ -651,7 +651,9 @@ fn ws_block_scale_kernel(name: &str, template: &'static str) -> Kernel {
     })
 }
 
-/// Each hand-written `.ws` block-scaled MMA reaches the PTX (local `mlir-opt`; not assembled).
+/// Each hand-written `.ws` block-scaled MMA reaches the PTX (local `mlir-opt`). Where a `ptxas`
+/// is on `PATH` or in `/usr/local/cuda/bin` its answer is printed, word for word: refusing the
+/// form is the expected answer, so it is not an error here.
 #[test]
 fn ws_block_scale_ptx_is_made() {
     let Some(tc) = Toolchain::discover() else {
@@ -661,6 +663,21 @@ fn ws_block_scale_ptx_is_made() {
     for (name, template) in ws_block_scale_templates() {
         let ptx = ws_block_scale_kernel(name, template).compile_with(&tc, &options).unwrap();
         assert!(ptx.ptx().contains(&format!("tcgen05.mma.ws.cta_group::1.{name} ")), "{name}");
+        let dir = std::env::temp_dir().join(format!("cute-rs-ws-ptx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("k.ptx");
+        std::fs::write(&src, ptx.ptx()).unwrap();
+        let out = ["ptxas", "/usr/local/cuda/bin/ptxas"].iter().find_map(|exe| {
+            std::process::Command::new(exe)
+                .args(["-arch=sm_100a", src.to_str().unwrap(), "-o", dir.join("k.cubin").to_str().unwrap()])
+                .output()
+                .ok()
+        });
+        if let Some(o) = out {
+            let said = String::from_utf8_lossy(&o.stderr);
+            let answer = if o.status.success() { "ptxas assembles it" } else { said.trim() };
+            println!("PTXAS tcgen05.mma.ws {name}: {answer}");
+        }
     }
 }
 

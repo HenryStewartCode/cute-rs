@@ -1489,6 +1489,19 @@ impl<'a> Machine<'a> {
             let mut copies: Vec<usize> = self.tmem.mmas.iter().filter(|f| f.warp == k).map(|f| f.id).collect();
             // One entry per MMA, not per CTA of its pair.
             copies.dedup();
+            // The CTAs whose tensor-core work the commit tracks (its own, its pair's, those
+            // its MMAs in flight ran in): their agents' times are what each arrival
+            // publishes, whichever CTA's mbarrier it lands on.
+            let mut mma_blocks: Vec<usize> = self.tmem.mmas.iter().filter(|f| f.warp == k).map(|f| f.block).collect();
+            mma_blocks.push(own);
+            if *two_cta {
+                mma_blocks.push(own ^ 1);
+            }
+            mma_blocks.sort_unstable();
+            mma_blocks.dedup();
+            let random = self.async_rng.is_some();
+            let mma_blocks: Vec<(usize, u32)> =
+                mma_blocks.into_iter().map(|b| (b, if random { self.bulk_time[b] } else { 0 })).collect();
             if self.opts.async_completion == crate::sim::AsyncCompletion::Early {
                 for &id in &copies {
                     self.umma_land(id);
@@ -1499,7 +1512,6 @@ impl<'a> Machine<'a> {
                 if blk != own {
                     self.check_remote_mbarrier(key, t, "tcgen05.commit")?;
                 }
-                let floor = if self.async_rng.is_some() { self.bulk_time[blk] } else { 0 };
                 let Some(state) = self.mbarriers.get_mut(&key) else {
                     return Err(self.err("tcgen05.commit on an mbarrier that was never initialised", Some(t)));
                 };
@@ -1514,7 +1526,11 @@ impl<'a> Machine<'a> {
                         Some(t),
                     ));
                 }
-                state.deferred.push(DeferredArrival { copies: copies.clone(), floor, commit: true });
+                state.deferred.push(DeferredArrival {
+                    copies: copies.clone(),
+                    blocks: mma_blocks.clone(),
+                    commit: true,
+                });
                 self.fire_ready_arrivals(key);
             }
         }

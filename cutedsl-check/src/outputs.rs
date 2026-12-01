@@ -37,12 +37,16 @@ use std::path::{Path, PathBuf};
 use cute::cuda::CudaContext;
 use cute::prelude::*;
 
+#[path = "../../examples/activation_custom_epilogue_dense_gemm.rs"]
+mod activation_custom_epilogue_dense_gemm;
 #[path = "../../examples/ampere_sgemm.rs"]
 mod ampere_sgemm;
 #[path = "../../examples/blackwell_dense_gemm.rs"]
 mod blackwell_dense_gemm;
 #[path = "../../examples/blackwell_fp16_gemm.rs"]
 mod blackwell_fp16_gemm;
+#[path = "../../examples/blackwell_mixed_input_gemm.rs"]
+mod blackwell_mixed_input_gemm;
 #[path = "../../examples/blackwell_nvfp4_gemm.rs"]
 mod blackwell_nvfp4_gemm;
 #[path = "../../examples/block_reduce.rs"]
@@ -53,6 +57,8 @@ mod call_bypass_dlpack;
 mod cp_async_mbarrier_arrive;
 #[path = "../../examples/cta_norm.rs"]
 mod cta_norm;
+#[path = "../../examples/custom_epilogue_dense_gemm.rs"]
+mod custom_epilogue_dense_gemm;
 #[path = "../../examples/cute_ext_dense_gemm_persistent.rs"]
 mod cute_ext_dense_gemm_persistent;
 #[path = "../../examples/cute_ext_memcpy.rs"]
@@ -89,6 +95,8 @@ mod redux_sync;
 mod rmsnorm_cluster;
 #[path = "../../examples/runtime_gemm.rs"]
 mod runtime_gemm;
+#[path = "../../examples/synthetic_custom_epilogue_dense_gemm.rs"]
+mod synthetic_custom_epilogue_dense_gemm;
 #[path = "../../examples/tensorop_gemm.rs"]
 mod tensorop_gemm;
 #[path = "../../examples/tma_copy.rs"]
@@ -371,6 +379,11 @@ fn launch(
     let mut gpu = args.to_vec();
     dev.on_gpu(|ctx| kernel.run_cuda_with(ctx, &dev.toolchain, &dev.options(kernel), cfg, &mut gpu))
         .map_err(|e| format!("{}: {e}", kernel.name()))?;
+    // The tests have no GPU: they build every kernel's PTX instead.
+    #[cfg(test)]
+    kernel
+        .compile_with(&dev.toolchain, &dev.options(kernel).use_ptxas(false))
+        .map_err(|e| format!("{} (PTX): {e}", kernel.name()))?;
     let sim = if sim {
         let mut s = args.to_vec();
         kernel.simulate(cfg, &mut s).map_err(|e| format!("{} (simulator): {e}", kernel.name()))?;
@@ -419,6 +432,10 @@ fn runner(example: &str) -> Option<Runner> {
         "blackwell_fp16_gemm" => run_blackwell_fp16_gemm,
         "blackwell_dense_gemm" => run_blackwell_dense_gemm,
         "blackwell_nvfp4_gemm" => run_blackwell_nvfp4_gemm,
+        "blackwell_mixed_input_gemm" => run_blackwell_mixed_input_gemm,
+        "custom_epilogue_dense_gemm" => run_custom_epilogue_dense_gemm,
+        "activation_custom_epilogue_dense_gemm" => run_activation_custom_epilogue_dense_gemm,
+        "synthetic_custom_epilogue_dense_gemm" => run_synthetic_custom_epilogue_dense_gemm,
         "cute_ext_dense_gemm_persistent" => run_cute_ext_dense_gemm_persistent,
         "warp_named_barrier" => run_warp_named_barrier,
         "pipeline_software_fill" => run_pipeline_software_fill,
@@ -1028,8 +1045,11 @@ fn run_blackwell_dense_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<
 }
 
 fn run_blackwell_nvfp4_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
-    use blackwell_nvfp4_gemm::{AbDtype, NVFP4_GEMM_0, decode_e2m1, decode_sf, sf_offset, typed};
-    let cfg = NVFP4_GEMM_0;
+    use blackwell_nvfp4_gemm::{AbDtype, NVFP4_GEMM_0, NVFP4_GEMM_0_UE8M0, decode_e2m1, decode_sf, sf_offset, typed};
+    // The scale factors' type: UE4M3 (the first cases, recorded without a `sf` parameter) or UE8M0.
+    let ue8m0 = case.params.get("sf").is_some_and(|s| s == "ue8m0");
+    let cfg = if ue8m0 { NVFP4_GEMM_0_UE8M0 } else { NVFP4_GEMM_0 };
+    let sf_arg = |codes: &[u8]| if ue8m0 { typed::<F8E8M0FNU>(codes) } else { typed::<F8E4M3FN>(codes) };
     let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
     // Two E2M1 codes a byte, the even element in the low nibble.
     let codes = |name: &str| -> Vec<u8> { case.input(name).bytes.iter().flat_map(|&b| [b & 15, b >> 4]).collect() };
@@ -1041,8 +1061,8 @@ fn run_blackwell_nvfp4_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<
         KernelArg::scalar(k as i32),
         typed::<AbDtype>(&a),
         typed::<AbDtype>(&b),
-        typed::<F8E4M3FN>(sfa),
-        typed::<F8E4M3FN>(sfb),
+        sf_arg(sfa),
+        sf_arg(sfb),
         sentinel_arg(case, "c"),
     ];
     // The f64 reference, decoding the codes and the scale factors in their blocked layout.
@@ -1088,6 +1108,213 @@ fn run_cute_ext_dense_gemm_persistent(case: &Case, dev: &Device, sim: bool) -> R
         vec![reference],
     )])
 }
+
+/// `AxBxC` of a parameter such as `tile 128x64x64`.
+fn triple(case: &Case, key: &str) -> (usize, usize, usize) {
+    let v: String = case.param(key);
+    let f: Vec<usize> =
+        v.split('x').map(|d| d.parse().unwrap_or_else(|_| panic!("parameter `{key}` = `{v}`"))).collect();
+    let [a, b, c] = f.as_slice() else { panic!("parameter `{key}` = `{v}`") };
+    (*a, *b, *c)
+}
+
+/// The mixed-input GEMM's configuration for a case.
+fn mixed_input_config(case: &Case) -> blackwell_mixed_input_gemm::MixedInputGemm {
+    use blackwell_mixed_input_gemm::MixedInputGemm;
+    use cute::tcgen05::OperandMajorMode;
+    let scaled = case.param::<String>("mode") == "scale";
+    MixedInputGemm {
+        name: "blackwell_mixed_input_gemm",
+        scale_granularity_m: usize::from(scaled),
+        scale_granularity_k: if scaled { case.param("scale_k") } else { 0 },
+        use_2cta_instrs: case.param::<String>("two_cta") == "true",
+        mma_tiler_mnk: triple(case, "tile"),
+        cluster_shape_mn: pair(case, "cluster"),
+        a_major: if case.param::<String>("a_major") == "k" { OperandMajorMode::K } else { OperandMajorMode::MN },
+        shuffle_a: false,
+    }
+}
+
+fn run_blackwell_mixed_input_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    use blackwell_mixed_input_gemm::Problem;
+    let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+    let cfg = mixed_input_config(case);
+    let scaled = cfg.scale_granularity_k != 0;
+    // A's Int4 values (M, K) and the scales (M, K / granularity) as recorded, row-major.
+    let a: Vec<i8> = case.input("a").f64s().into_iter().map(|x| x as i8).collect();
+    let scale: Vec<f32> = if scaled { case.input("scale").f32s() } else { Vec::new() };
+    let b = case.input("b").f32s();
+    let p = Problem { mnk: (m, n, k), a, scale, b };
+    let mut args = vec![KernelArg::buffer(&p.a_device(&cfg))];
+    if scaled {
+        args.push(KernelArg::buffer(&p.scale_device(&cfg)));
+    }
+    args.push(case.input("b").arg());
+    args.push(sentinel_arg(case, "c"));
+    // The f64 reference: A converted and scaled in BFloat16, as the transform warps do, times B.
+    let bf16 = |x: f32| f64::from(BF16::from_f32(x).to_f32());
+    let kg = if scaled { k / cfg.scale_granularity_k } else { 1 };
+    let mut reference = vec![0.0; m * n];
+    for r in 0..m {
+        let a_scaled: Vec<f64> = (0..k)
+            .map(|i| {
+                bf16(
+                    f32::from(p.a[r * k + i])
+                        * if scaled { p.scale[r * kg + i / cfg.scale_granularity_k] } else { 1.0 },
+                )
+            })
+            .collect();
+        for col in 0..n {
+            reference[r * n + col] = (0..k).map(|i| a_scaled[i] * f64::from(p.b[col * k + i])).sum();
+        }
+    }
+    let out = args.len() - 1;
+    Ok(vec![simple(
+        "blackwell_mixed_input_gemm",
+        launch(dev, &cfg.build((m, n, k)), cfg.launch(m, n), &args, sim)?,
+        &[out],
+        vec![reference],
+    )])
+}
+
+/// The EFC GEMMs: the port for an example's epilogue, from the case's parameters. `$efc` makes
+/// the epilogue (`Result<Efc, String>`) from the case and the tensors' layout. The arguments
+/// are `m`, `n`, `k`, A, B, then the epilogue's scalars (as recorded) and tensors (the inputs
+/// as recorded, the outputs as CuTe DSL's started: all-ones bytes); the host evaluation of the
+/// epilogue on the f64 product is the reference.
+macro_rules! efc_runner {
+    ($name:ident, $port:literal, $m:ident, $efc:expr) => {
+        fn $name(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+            use $m::efc::dense_gemm::{DenseGemmEfc, GemmConfig, matmul};
+            use $m::efc::{HostArgs, Param};
+            let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
+            let layout = if case.param::<String>("cd_major") == "m" {
+                cute::utils::LayoutEnum::COL_MAJOR
+            } else {
+                cute::utils::LayoutEnum::ROW_MAJOR
+            };
+            let efc = ($efc)(case, layout)?;
+            let cfg = GemmConfig {
+                name: $port,
+                use_2cta_instrs: case.param::<String>("two_cta") == "true",
+                mma_tiler_mn: pair(case, "tile"),
+                cluster_shape_mn: pair(case, "cluster"),
+            };
+            let gemm = DenseGemmEfc::new(cfg, efc);
+            let roles = gemm.tensor_roles().map_err(|e| e.to_string())?;
+            let mut args = vec![
+                KernelArg::scalar(m as i32),
+                KernelArg::scalar(n as i32),
+                KernelArg::scalar(k as i32),
+                case.input("a").arg(),
+                case.input("b").arg(),
+            ];
+            let mut host = HostArgs::default();
+            let mut written = vec![];
+            for (i, p) in gemm.efc.params().iter().enumerate() {
+                match p {
+                    Param::Scalar(s) => {
+                        let v: f64 = case.param(s);
+                        host.scalars.insert(s.clone(), v);
+                        args.push(KernelArg::scalar(v as f32));
+                    }
+                    Param::Tensor { name, .. } => match case.inputs.iter().find(|d| d.name == *name) {
+                        Some(d) => {
+                            host.tensors.insert(name.clone(), d.f64s());
+                            args.push(d.arg());
+                        }
+                        None => {
+                            host.tensors.insert(name.clone(), vec![f64::NAN; m * n]);
+                            args.push(sentinel_arg(case, name));
+                            written.push((name.clone(), 5 + i));
+                        }
+                    },
+                    Param::Config => unreachable!(),
+                }
+            }
+            let product = matmul(&case.input("a").f64s(), &case.input("b").f64s(), (m, n, k), roles.d_layout);
+            gemm.efc.evaluate_on_host(&product, &mut host);
+            // The outputs in the case's order.
+            let mut out = vec![];
+            let mut reference = vec![];
+            for o in &case.outputs {
+                let (_, arg) = written
+                    .iter()
+                    .find(|(name, _)| *name == o.name)
+                    .ok_or_else(|| format!("the epilogue does not write `{}`", o.name))?;
+                out.push(*arg);
+                reference.push(host.tensors[&o.name].clone());
+            }
+            let cfg = gemm.launch(m, n, case.param("clusters"));
+            Ok(vec![simple($port, launch(dev, &gemm.build(), cfg, &args, sim)?, &out, reference)])
+        }
+    };
+}
+
+/// The element type of the case's parameter `key`.
+fn dtype_param(case: &Case, key: &str) -> Result<DType, String> {
+    Ty::parse(&case.param::<String>(key)).map(Ty::dtype)
+}
+
+efc_runner!(
+    run_custom_epilogue_dense_gemm,
+    "custom_epilogue_dense_gemm",
+    custom_epilogue_dense_gemm,
+    |case: &Case, layout| {
+        use custom_epilogue_dense_gemm::{Dtypes, epilogue};
+        let t = Dtypes {
+            c: dtype_param(case, "c_ty")?,
+            d: dtype_param(case, "d_ty")?,
+            x: dtype_param(case, "x_ty")?,
+            y: dtype_param(case, "y_ty")?,
+        };
+        epilogue(t, layout).map_err(|e| e.to_string())
+    }
+);
+
+efc_runner!(
+    run_activation_gemm,
+    "activation_custom_epilogue_dense_gemm",
+    activation_custom_epilogue_dense_gemm,
+    |case: &Case, layout| {
+        activation_custom_epilogue_dense_gemm::create_epilogue_function_in(
+            &case.param::<String>("activation"),
+            dtype_param(case, "c_ty")?,
+            dtype_param(case, "aux_ty")?,
+            dtype_param(case, "d_ty")?,
+            layout,
+        )
+        .map_err(|e| e.to_string())
+    }
+);
+
+fn run_activation_custom_epilogue_dense_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
+    let mut runs = run_activation_gemm(case, dev, sim)?;
+    if matches!(case.param::<String>("activation").as_str(), "tanh" | "sigmoid" | "silu" | "gelu") {
+        for run in &mut runs {
+            run.reason = Some(
+                "the activation's `exp` or `tanh`: cute-rs evaluates them with `cute::math`, which need not be the \
+                 instruction sequence CuTe DSL's epilogue compiles to",
+            );
+        }
+    }
+    Ok(runs)
+}
+
+efc_runner!(
+    run_synthetic_custom_epilogue_dense_gemm,
+    "synthetic_custom_epilogue_dense_gemm",
+    synthetic_custom_epilogue_dense_gemm,
+    |case: &Case, layout| {
+        synthetic_custom_epilogue_dense_gemm::meta_epilogue_in(
+            case.param("reads"),
+            case.param("writes"),
+            dtype_param(case, "t_ty")?,
+            layout,
+        )
+        .map_err(|e| e.to_string())
+    }
+);
 
 fn run_hopper_fp8_2xacc_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
     use hopper_fp8_2xacc_gemm::{HopperFP8WarpSpecialized2xAccGemmKernel as Gemm, Problem};
@@ -1761,4 +1988,364 @@ pub fn run(dir: &Path, args: &[String]) -> Result<bool, String> {
         rows.iter().filter(|r| r.sim.ends_with("differ")).count()
     );
     Ok(count("FAULT") == 0 && count("error") == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The new Blackwell cases through the ports' simulator at small sizes, from data made here
+    //! and checked against a plain reference written here; every kernel also builds its PTX
+    //! (`launch`). Needs `CUTE_MLIR_OPT`.
+
+    use super::*;
+
+    /// `n` integers in `[lo, hi)` from a fixed LCG.
+    fn ints(n: usize, seed: u64, lo: i64, hi: i64) -> Vec<f64> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (lo + ((s >> 33) % (hi - lo) as u64) as i64) as f64
+            })
+            .collect()
+    }
+
+    fn encode(ty: Ty, v: &[f64]) -> Vec<u8> {
+        v.iter()
+            .flat_map(|&x| match ty {
+                Ty::F32 => (x as f32).to_le_bytes().to_vec(),
+                Ty::F16 => F16::from_f32(x as f32).0.to_le_bytes().to_vec(),
+                Ty::BF16 => BF16::from_f32(x as f32).0.to_le_bytes().to_vec(),
+                Ty::I8 => vec![x as i8 as u8],
+                Ty::U8 => vec![x as u8],
+                t => panic!("{t:?}"),
+            })
+            .collect()
+    }
+
+    struct Builder(Case);
+
+    impl Builder {
+        fn new(example: &str, params: &[(&str, String)]) -> Builder {
+            Builder(Case {
+                name: "test".into(),
+                dir: PathBuf::new(),
+                example: example.into(),
+                params: params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+                inputs: vec![],
+                outputs: vec![],
+            })
+        }
+
+        fn input(mut self, name: &str, ty: Ty, values: &[f64]) -> Builder {
+            let shape = vec![values.len()];
+            self.0.inputs.push(Data { name: name.into(), ty, shape, bytes: encode(ty, values) });
+            self
+        }
+
+        fn input_bytes(mut self, name: &str, ty: Ty, bytes: Vec<u8>) -> Builder {
+            let shape = vec![bytes.len() / ty.bytes()];
+            self.0.inputs.push(Data { name: name.into(), ty, shape, bytes });
+            self
+        }
+
+        /// An output of `len` elements, as CuTe DSL's started: all-ones bytes.
+        fn output(mut self, name: &str, ty: Ty, len: usize) -> Builder {
+            self.0.outputs.push(Data { name: name.into(), ty, shape: vec![len], bytes: vec![0xFF; len * ty.bytes()] });
+            self
+        }
+    }
+
+    fn device() -> Device {
+        let toolchain = Toolchain::discover().expect("set CUTE_MLIR_OPT to mlir-opt");
+        Device { ctx: None, toolchain, contract: true, sm_version: 100, sm_count: 148 }
+    }
+
+    /// Simulates `case` and checks each output against the runner's float64 reference to
+    /// `ulps` units in the last place of the output's type plus `abs`.
+    #[track_caller]
+    fn check(case: Case, ulps: f64, abs: f64) {
+        let runs = runner(&case.example).expect("a runner")(&case, &device(), true).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        let sim = run.sim.as_ref().expect("simulated");
+        for (i, out) in case.outputs.iter().enumerate() {
+            let want = &run.reference[i];
+            assert_eq!(sim[i].len(), out.bytes.len(), "{}: size", out.name);
+            let top = want.iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+            for (j, &w) in want.iter().enumerate() {
+                let got = out.ty.get(&sim[i], j);
+                let tol = ulps * out.ty.ulp(w.abs().max(top / 1e3)) + abs;
+                assert!((got - w).abs() <= tol, "{}[{j}] = {got}, the reference {w} (tolerance {tol})", out.name);
+            }
+        }
+    }
+
+    /// The new cases as `gen_outputs.py` writes them: every case folder of the directory in
+    /// `CUTEDSL_CHECK_CASES` (those of the groups above; the outputs may be unwritten, as in a
+    /// `--compile-only` run's folders), simulated and checked against the reference to 1e-3 of
+    /// the largest result. It shows that the recorder's layouts, types and parameters are what
+    /// the runners read. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn recorded_cases_simulate() {
+        let dir = std::env::var("CUTEDSL_CHECK_CASES").expect("set CUTEDSL_CHECK_CASES to a folder of cases");
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).collect();
+        dirs.sort();
+        let mut bad = vec![];
+        for d in dirs.iter().filter(|d| d.join("case.txt").exists()) {
+            let case = Case::load(d).unwrap();
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                let runs = runner(&case.example).expect("a runner")(&case, &device(), true)?;
+                let sim = runs[0].sim.as_ref().ok_or("not simulated")?;
+                for (i, out) in case.outputs.iter().enumerate() {
+                    let want = &runs[0].reference[i];
+                    let top = want.iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+                    for (j, &w) in want.iter().enumerate() {
+                        let got = out.ty.get(&sim[i], j);
+                        if (got - w).abs() > 1e-3 * top + 2.0 * out.ty.ulp(w.abs()) {
+                            return Err(format!("{}[{j}] = {got}, the reference {w}", out.name));
+                        }
+                    }
+                }
+                Ok::<(), String>(())
+            }));
+            let verdict = match result {
+                Ok(Ok(())) => "ok".to_string(),
+                Ok(Err(e)) => e,
+                Err(e) => crate::panic_text(e.as_ref()),
+            };
+            println!("{:<90} {}", case.name, verdict.lines().next().unwrap_or(""));
+            if verdict != "ok" {
+                bad.push(case.name.clone());
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    fn params(list: &[(&str, &str)]) -> Vec<(&'static str, String)> {
+        list.iter().map(|(k, v)| (Box::leak(k.to_string().into_boxed_str()) as &'static str, v.to_string())).collect()
+    }
+
+    #[test]
+    fn nvfp4_ue8m0_matches_the_reference() {
+        use blackwell_nvfp4_gemm::{NVFP4_GEMM_0, NVFP4_GEMM_0_UE8M0, Problem};
+        for (cfg, sf) in [(NVFP4_GEMM_0_UE8M0, "ue8m0"), (NVFP4_GEMM_0, "e4m3")] {
+            let (m, n, k) = (128, 256, 256);
+            let p = Problem::new(&cfg, m, n, k);
+            let pack = |c: &[u8]| c.chunks(2).map(|p| p[0] | p[1] << 4).collect::<Vec<u8>>();
+            let case =
+                Builder::new("blackwell_nvfp4_gemm", &params(&[("m", "128"), ("n", "256"), ("k", "256"), ("sf", sf)]))
+                    .input_bytes("a", Ty::U8, pack(&p.a))
+                    .input_bytes("b", Ty::U8, pack(&p.b))
+                    .input_bytes("sfa", Ty::U8, p.sf_image(&p.sfa, m, 16))
+                    .input_bytes("sfb", Ty::U8, p.sf_image(&p.sfb, n, 16))
+                    .output("c", Ty::F16, m * n);
+            check(case.0, 1.0, 0.0);
+        }
+    }
+
+    fn mixed_case(
+        mode: &str,
+        a_major: &str,
+        two: bool,
+        tile: &str,
+        cluster: &str,
+        gk: usize,
+        mnk: (usize, usize, usize),
+    ) -> Case {
+        let (m, n, k) = mnk;
+        let scale = if mode == "scale" {
+            let pow = ints(m * (k / gk), 7, -2, 3);
+            pow.iter().enumerate().map(|(i, e)| if i % 3 == 0 { -(e.exp2()) } else { e.exp2() }).collect()
+        } else {
+            vec![1.0; m * (k / gk)]
+        };
+        Builder::new(
+            "blackwell_mixed_input_gemm",
+            &params(&[
+                ("m", &m.to_string()),
+                ("n", &n.to_string()),
+                ("k", &k.to_string()),
+                ("mode", mode),
+                ("a_major", a_major),
+                ("scale_k", &gk.to_string()),
+                ("two_cta", if two { "true" } else { "false" }),
+                ("tile", tile),
+                ("cluster", cluster),
+            ]),
+        )
+        .input("a", Ty::I8, &ints(m * k, 1, -8, 8))
+        .input("scale", Ty::BF16, &scale)
+        .input("b", Ty::BF16, &ints(n * k, 2, -2, 3))
+        .output("c", Ty::F32, m * n)
+        .0
+    }
+
+    #[test]
+    fn mixed_input_one_cta() {
+        for (mode, major) in [("scale", "k"), ("convert", "k"), ("scale", "m"), ("convert", "m")] {
+            check(mixed_case(mode, major, false, "128x64x64", "1x1", 128, (128, 64, 256)), 0.0, 0.0);
+        }
+    }
+
+    #[test]
+    fn mixed_input_wider_tile_and_coarser_scales() {
+        for major in ["k", "m"] {
+            check(mixed_case("scale", major, false, "128x128x64", "1x1", 256, (128, 128, 512)), 0.0, 0.0);
+        }
+    }
+
+    #[test]
+    fn mixed_input_cta_pair() {
+        for mode in ["scale", "convert"] {
+            check(mixed_case(mode, "m", true, "256x64x64", "2x1", 128, (256, 64, 256)), 0.0, 0.0);
+        }
+        check(mixed_case("scale", "m", true, "256x128x64", "2x1", 256, (256, 128, 512)), 0.0, 0.0);
+    }
+
+    /// The case of an EFC GEMM: `tensors` are `(name, type, is input)`; the scalars are
+    /// parameters. A and B are Float16 small integers, the inputs small integers of their type.
+    fn efc_case(
+        example: &str,
+        extra: &[(&str, &str)],
+        scalars: &[(&str, f64)],
+        tensors: &[(&str, Ty, bool)],
+        (m, n, k): (usize, usize, usize),
+        cfg: &str,
+        cd_major: &str,
+    ) -> Case {
+        let (tile, two, cluster) = match cfg {
+            "1cta" => ("128x128", "false", "1x1"),
+            "2cta" => ("256x128", "true", "2x1"),
+            _ => ("256x128", "true", "2x2"),
+        };
+        let mut list: Vec<(&str, String)> = params(extra);
+        for (k_, v) in [
+            ("m", m.to_string()),
+            ("n", n.to_string()),
+            ("k", k.to_string()),
+            ("tile", tile.to_string()),
+            ("two_cta", two.to_string()),
+            ("cluster", cluster.to_string()),
+            ("cd_major", cd_major.to_string()),
+            ("clusters", "2".to_string()),
+        ] {
+            list.push((k_, v));
+        }
+        for (name, v) in scalars {
+            list.push((name, format!("{v:?}")));
+        }
+        let mut b = Builder::new(example, &list).input("a", Ty::F16, &ints(m * k, 11, -2, 3)).input(
+            "b",
+            Ty::F16,
+            &ints(n * k, 12, -2, 3),
+        );
+        for (i, (name, ty, is_input)) in tensors.iter().enumerate() {
+            b = if *is_input {
+                b.input(name, *ty, &ints(m * n, 20 + i as u64, -3, 4))
+            } else {
+                b.output(name, *ty, m * n)
+            };
+        }
+        b.0
+    }
+
+    #[test]
+    fn custom_epilogue() {
+        let t = |c, d, x, y| [("C", c, true), ("D", d, false), ("X", x, true), ("Y", y, false)];
+        let scalars = [("alpha", 2.0), ("beta", 1.0), ("x_factor", 3.0)];
+        let ty = |t: Ty| match t {
+            Ty::F32 => "f32",
+            Ty::F16 => "f16",
+            _ => "bf16",
+        };
+        for (cfg, major, mnk, types) in [
+            ("1cta", "n", (200, 136, 64), [Ty::F32; 4]),
+            ("1cta", "n", (128, 128, 64), [Ty::F16; 4]),
+            ("1cta", "m", (136, 128, 64), [Ty::F16; 4]),
+            ("2cta", "n", (264, 136, 64), [Ty::BF16, Ty::F32, Ty::F16, Ty::BF16]),
+            ("2cta_mc", "n", (264, 264, 64), [Ty::F32; 4]),
+        ] {
+            let tensors = t(types[0], types[1], types[2], types[3]);
+            let extra =
+                [("c_ty", ty(types[0])), ("d_ty", ty(types[1])), ("x_ty", ty(types[2])), ("y_ty", ty(types[3]))];
+            let case = efc_case("custom_epilogue_dense_gemm", &extra, &scalars, &tensors, mnk, cfg, major);
+            check(case, 0.5, 0.0);
+        }
+    }
+
+    #[test]
+    fn activation_epilogue() {
+        let tensors = [("C", Ty::F16, true), ("Aux", Ty::F16, false), ("D", Ty::F16, false)];
+        let scalars = [
+            ("alpha", 0.0625),
+            ("beta", 0.5),
+            ("bias", 0.25),
+            ("scale_a", 1.0),
+            ("scale_b", 1.0),
+            ("scale_c", 1.0),
+            ("leaky_relu_alpha", 0.25),
+        ];
+        for act in ["identity", "relu", "leaky_relu", "tanh", "sigmoid", "silu", "hardswish", "gelu"] {
+            let extra = [("activation", act), ("c_ty", "f16"), ("aux_ty", "f16"), ("d_ty", "f16")];
+            let case = efc_case(
+                "activation_custom_epilogue_dense_gemm",
+                &extra,
+                &scalars,
+                &tensors,
+                (128, 136, 64),
+                "1cta",
+                "n",
+            );
+            // Float32 formulas, the host's exact: one Float16 unit in the last place, and for
+            // GELU's tanh approximation 1e-3 more.
+            check(case, 2.0, if act == "gelu" { 1e-3 } else { 1e-6 });
+        }
+        let extra = [("activation", "relu"), ("c_ty", "bf16"), ("aux_ty", "f32"), ("d_ty", "f16")];
+        let tensors = [("C", Ty::BF16, true), ("Aux", Ty::F32, false), ("D", Ty::F16, false)];
+        let case =
+            efc_case("activation_custom_epilogue_dense_gemm", &extra, &scalars, &tensors, (200, 136, 64), "2cta", "n");
+        check(case, 0.5, 0.0);
+        let tensors = [("C", Ty::F16, true), ("Aux", Ty::F16, false), ("D", Ty::F16, false)];
+        let extra = [("activation", "leaky_relu"), ("c_ty", "f16"), ("aux_ty", "f16"), ("d_ty", "f16")];
+        let case =
+            efc_case("activation_custom_epilogue_dense_gemm", &extra, &scalars, &tensors, (136, 128, 64), "1cta", "m");
+        check(case, 0.5, 0.0);
+    }
+
+    #[test]
+    fn synthetic_epilogue() {
+        for (reads, writes, ty, cfg, major, mnk) in [
+            (0, 1, Ty::F32, "1cta", "n", (200, 136, 64)),
+            (2, 3, Ty::F32, "1cta", "n", (200, 136, 64)),
+            (1, 1, Ty::F32, "2cta", "n", (264, 136, 64)),
+            (2, 1, Ty::F32, "2cta_mc", "n", (264, 264, 64)),
+            (1, 2, Ty::F16, "1cta", "m", (136, 128, 64)),
+            (2, 2, Ty::BF16, "1cta", "n", (128, 128, 64)),
+        ] {
+            let name = |p: &str, i: usize| format!("{p}_t{i}");
+            let names: Vec<(String, bool)> = (0..reads)
+                .map(|i| (name("read", i), true))
+                .chain((0..writes).map(|i| (name("written", i), false)))
+                .collect();
+            let tensors: Vec<(&str, Ty, bool)> = names.iter().map(|(n, r)| (n.as_str(), ty, *r)).collect();
+            let t = match ty {
+                Ty::F32 => "f32",
+                Ty::F16 => "f16",
+                _ => "bf16",
+            };
+            let extra = [("reads", reads.to_string()), ("writes", writes.to_string()), ("t_ty", t.to_string())];
+            let extra: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let case = efc_case(
+                "synthetic_custom_epilogue_dense_gemm",
+                &extra,
+                &[("alpha", 0.5), ("beta", 1.0)],
+                &tensors,
+                mnk,
+                cfg,
+                major,
+            );
+            check(case, 0.5, 0.0);
+        }
+    }
 }

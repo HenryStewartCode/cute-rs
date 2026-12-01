@@ -50,6 +50,9 @@ import types
 
 import torch
 
+# CuTe DSL's file cache can hand back another case's compiled function, so it is off.
+os.environ["CUTE_DSL_DISABLE_FILE_CACHING"] = "1"
+
 TORCH_TYPES = {
     "f32": torch.float32,
     "f16": torch.float16,

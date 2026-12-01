@@ -843,7 +843,9 @@ fn warp_sparse_block_scaled_mmas_match_plain_rust() {
         }
         for row in 0..m {
             for (ch, &f) in fields[row].iter().enumerate() {
-                let (lane, nib) = (4 * (row % 8) + ch / 4, 4 * (row / 8) + ch % 4);
+                // Lanes 0 and 1 of a quad: rows g and g + 8, fields 0 to 7; lanes 2 and 3 the
+                // rest (as an sm_120 GPU reads them, tests/gpu_sm120_mma.rs).
+                let (lane, nib) = (4 * (row % 8) + row / 8 + 2 * (ch / 8), ch % 8);
                 regs[lane * 11 + 8] |= f << (4 * nib);
             }
             let lane = 4 * (row % 8) + 2 * c.ids.1 as usize + row / 8;

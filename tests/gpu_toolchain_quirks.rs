@@ -472,6 +472,29 @@ fn llvm_int_through_half() {
     );
 }
 
+/// Where a `ptxas` is on `PATH` or in `/usr/local/cuda/bin`, every saved PTX file (the
+/// stand-alone reproducers and the generated kernels, `rk_4_909.ptx` among them) assembles
+/// for its own target, at `-O3` and `-O0`. Nothing runs, so no GPU is needed. A file that
+/// `ptxas` refuses stops the test with its first message line.
+#[test]
+fn every_saved_ptx_assembles() {
+    let have = ["ptxas", "/usr/local/cuda/bin/ptxas"]
+        .iter()
+        .any(|exe| std::process::Command::new(exe).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if !have {
+        return eprintln!("no ptxas on PATH: the saved PTX files were not assembled");
+    }
+    let files = STANDALONE.iter().map(|c| (c.file, c.ptx)).chain(GENERATED.iter().map(|c| (c.file, c.ptx)));
+    for (file, ptx) in files {
+        let (sm, _) = ptx_target(ptx);
+        for level in [3, 0] {
+            let answer = ptxas(ptx, sm, level);
+            println!("{file}: ptxas -O{level}: {}", answer.as_ref().map_or_else(|e| e.as_str(), |_| "assembles"));
+            assert!(answer.is_ok(), "{file} at -O{level}: {}", answer.unwrap_err());
+        }
+    }
+}
+
 /// How the PTX is turned into machine code: the driver's JIT (as the recorded runs did), or
 /// `ptxas` (from `PATH`, or `/usr/local/cuda/bin`) at `-O3` and at `-O0`, for this device.
 #[cfg(feature = "cuda")]
@@ -479,7 +502,6 @@ const WAYS: [&str; 3] = ["driver JIT", "ptxas -O3", "ptxas -O0"];
 
 /// The machine code `ptxas` makes of `ptx` for `sm_<sm>` (an `a` target when the PTX's is) at
 /// optimisation level `level`, or why it could not.
-#[cfg(feature = "cuda")]
 fn ptxas(ptx: &str, sm: u32, level: u32) -> Result<Vec<u8>, String> {
     let dir = std::env::temp_dir().join(format!("cute-rs-quirks-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

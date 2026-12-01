@@ -608,6 +608,33 @@ fn library_scale_factor_layouts_give_the_reference_for_a_pairs_m128() {
     }
 }
 
+/// The kernels of [`library_sf_cases`] compile to PTX and, where a `ptxas` is on `PATH` or in
+/// `/usr/local/cuda/bin`, `ptxas -arch=sm_100a` assembles each of them (no GPU is needed).
+#[test]
+fn library_scale_factor_kernels_assemble() {
+    let Some(tc) = Toolchain::discover() else {
+        return eprintln!("skipping: no mlir-opt found (set CUTE_MLIR_OPT)");
+    };
+    let ptxas = ["ptxas", "/usr/local/cuda/bin/ptxas"]
+        .into_iter()
+        .find(|exe| std::process::Command::new(exe).arg("--version").output().is_ok_and(|o| o.status.success()));
+    for (name, atom, c, types) in library_sf_cases() {
+        let kernel = library_sf_kernel(name, &atom, c, types);
+        let options = CompileOptions::new().gpu_arch(Arch::Sm100a);
+        let ptx = kernel.compile_with(&tc, &options).unwrap_or_else(|e| panic!("{name}: {e}")).ptx().to_string();
+        let Some(ptxas) = ptxas else { continue };
+        let dir = std::env::temp_dir().join(format!("cute-umma-lib-{}-{name}", std::process::id()));
+        let (src, cubin) = (dir.with_extension("ptx"), dir.with_extension("cubin"));
+        std::fs::write(&src, &ptx).unwrap();
+        let out =
+            std::process::Command::new(ptxas).arg("-arch=sm_100a").arg(&src).arg("-o").arg(&cubin).output().unwrap();
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&cubin);
+        println!("{name}: ptxas {}", if out.status.success() { "assembles it" } else { "refuses it" });
+        assert!(out.status.success(), "{name}: ptxas: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// The same kernels on a B200 (sm_100a), for the next rental:
 ///
 /// ```text

@@ -651,9 +651,18 @@ fn compile_module(
     let assertions = options.effective_enable_assertions();
     let fp_contract = options.effective_fp_contract();
     let irs = module.module_irs();
+    // `elect.sync` from sm_90 and PTX ISA 8.0 (MlirOptions::elect_sync).
+    let elect_sync = arch.sm() >= 90 && ptx_version >= 80;
     let link_libraries = super::link_libraries(&irs.iter().collect::<Vec<_>>(), options)?;
-    let mlir_opts =
-        |locations: bool| MlirOptions { locations, line_info, mma_inline_ptx, assertions, llvm_major, fp_contract };
+    let mlir_opts = |locations: bool| MlirOptions {
+        locations,
+        line_info,
+        mma_inline_ptx,
+        assertions,
+        llvm_major,
+        fp_contract,
+        elect_sync,
+    };
     let mlir = merge_mlir(&irs, &mlir_opts(line_info));
     if options.get_print_ir() == Some(true) {
         println!("{mlir}");

@@ -154,6 +154,10 @@ required-features = ["cuda"]
 name = "gpu_raw_memory"
 required-features = ["cuda"]
 
+[[test]]
+name = "gpu_elect"
+required-features = ["cuda"]
+
 # The XLA FFI handler for JAX on a GPU.
 [[test]]
 name = "gpu_xla_ffi"

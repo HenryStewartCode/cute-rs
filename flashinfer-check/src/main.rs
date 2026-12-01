@@ -8,6 +8,10 @@
 //! `reference/compare.py` then compares the two. See `README.md`.
 //!
 //! `fi-check <cases-dir> [filter]` runs every case whose name contains `filter`.
+//!
+//! `fi-check --simulate <cases-dir> [filter]` runs the `prefill_sm100` cases in cute-rs's simulator instead
+//! of on a GPU (no GPU needed): those the simulator can take in reasonable time, that is whose work
+//! (query-key pairs over all heads) is at most `FI_SIM_MAX_WORK` (default 2,000,000).
 
 mod case;
 
@@ -24,6 +28,7 @@ mod moe;
 mod norm;
 mod pod;
 mod prefill;
+mod prefill_sm100;
 mod quantization;
 mod rope;
 mod sampling;
@@ -52,6 +57,7 @@ fn run(gpu: &'static Gpu, case: &Case) -> Res<()> {
         "norm" => norm::run(gpu, case),
         "pod" => pod::run(gpu, case),
         "prefill" => prefill::run(gpu, case),
+        "prefill_sm100" => prefill_sm100::run(gpu, case),
         "quantization" => quantization::run(gpu, case),
         "rope" => rope::run(gpu, case),
         "sampling" => sampling::run(gpu, case),
@@ -62,15 +68,26 @@ fn run(gpu: &'static Gpu, case: &Case) -> Res<()> {
 }
 
 fn main() -> Res<()> {
-    let mut args = std::env::args().skip(1);
-    let root = args.next().ok_or("usage: fi-check <cases-dir> [filter]")?;
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let simulate = args.first().is_some_and(|a| a == "--simulate");
+    if simulate {
+        args.remove(0);
+    }
+    let mut args = args.into_iter();
+    let root = args.next().ok_or("usage: fi-check [--simulate] <cases-dir> [filter]")?;
     let filter = args.next().unwrap_or_default();
     // One device and compiler for the whole run, so a runner can keep compiled kernels between cases.
-    let gpu: &'static Gpu = Box::leak(Box::new(Gpu {
-        ctx: CudaContext::new(0)?,
-        tc: Toolchain::discover().ok_or("no mlir-opt found; set CUTE_MLIR_OPT")?,
-    }));
-    println!("device: {}", gpu.ctx.name());
+    let gpu: Option<&'static Gpu> = if simulate {
+        None
+    } else {
+        let gpu: &'static Gpu = Box::leak(Box::new(Gpu {
+            ctx: CudaContext::new(0)?,
+            tc: Toolchain::discover().ok_or("no mlir-opt found; set CUTE_MLIR_OPT")?,
+        }));
+        println!("device: {}", gpu.ctx.name());
+        Some(gpu)
+    };
+    let max_work: usize = std::env::var("FI_SIM_MAX_WORK").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000);
     let mut dirs: Vec<_> = std::fs::read_dir(&root)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join("meta.txt").is_file())
@@ -87,7 +104,15 @@ fn main() -> Res<()> {
                 std::fs::remove_file(entry.path())?;
             }
         }
-        let outcome = catch_unwind(AssertUnwindSafe(|| run(gpu, &case))).unwrap_or_else(|panic| {
+        if simulate && (case.str("module") != "prefill_sm100" || prefill_sm100::work(&case) > max_work) {
+            println!("skip   {}", case.name);
+            continue;
+        }
+        let outcome = catch_unwind(AssertUnwindSafe(|| match gpu {
+            Some(gpu) => run(gpu, &case),
+            None => prefill_sm100::run_simulated(&case, 2),
+        }))
+        .unwrap_or_else(|panic| {
             let text =
                 panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
             Err(format!("panic: {}", text.unwrap_or_default()).into())

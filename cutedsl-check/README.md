@@ -329,6 +329,64 @@ shared-memory layouts and their descriptor fragments differed in that nesting.
 The extent-1 modes of the M = 64 accumulators (`make_fragment_C`) had stride 1 where CuTe DSL
 has 0; they now have 0.
 
+**Extended on 2026-12-01** (recorded on an sm_120 card). `gen_tma.py` now makes three
+families of atoms (tiled, im2col, and gather4 and scatter4) and the reduction stores, 276
+cases, and decodes every field of the tensor map: data type, interleave, swizzle with its atom
+variant, fill, L2 promotion, element strides, the upper bits of the strides, and the im2col
+corners, channels and pixels. Its docstring has the bit layout. `--driver` encodes each
+decoded map again with the driver (`cuTensorMapEncodeTiled`, `cuTensorMapEncodeIm2col`), which
+an sm_120 card allows, and `--check-ours` does the same for the descriptors cute-rs made.
+
+```bash
+python cutedsl-check/reference/gen_tma.py tma.tsv --words tma-words.txt --driver -j 8 > driver.txt
+CUTEDSL_CHECK_TMA_DUMP=ours-map.tsv cargo run --release -p cute-rs-cutedsl-check --bin cutedsl-check -- tma tma.tsv
+python cutedsl-check/reference/gen_tma.py --check-ours ours-map.tsv --words tma-words.txt
+```
+
+| | lines |
+| --- | ---: |
+| same | 2,110 |
+| ill-posed | 200 |
+| CuTe DSL refuses or crashes | 9 |
+| we refuse | 13 |
+| differ | 413 |
+
+No fault was found in cute-rs. What differs:
+
+* **Spelling in the PTX (192 lines):** `.shared::cta` against `::cluster`, and CuTe DSL always
+  writes `.L2::cache_hint`.
+* **Im2col tensors and partitions (78):** CuTe DSL folds the map from coordinates to operands
+  into the tensor; cute-rs applies it when it issues the copy. With CuTe DSL's nested
+  coordinates renamed and extent-1 modes dropped the layouts are the same; the tool does not do
+  that renaming, so it counts them as differing.
+* **Int32 and Int64 reduction stores (34):** CuTe DSL's tensor map has the unsigned type,
+  cute-rs's the signed one. A minimum or maximum of signed values needs the signed type.
+* **Gather4 and scatter4 (109):** the atom's reported box is (columns, 1) in CuTe DSL and
+  (columns, tile rows) in cute-rs, whose tensor map has (columns, 1) too. CuTe DSL's kernel
+  issues one `gather4` for each row and passes that row's index four times; cute-rs passes
+  four indices to an instruction. cute-rs's partition wants the tile's modes grouped first.
+* **ill-posed (200):** the stride rule above, and 40 reductions that PTX does not define for
+  the element type (`.inc` on Float16, say), which CuTe DSL emits and cute-rs refuses
+  (`TmaReductionType`).
+* **we refuse (13):** a multicast gather to 2 CTAs, where CuTe DSL splits the box.
+* **CuTe DSL refuses or crashes (9):** a static im2col load crashes it when it builds the
+  copy, so the im2col load's PTX was taken from a build with runtime extents and strides; a
+  row-contiguous tensor for a gather is refused.
+
+The driver gives CuTe DSL's 128 bytes for all 273 maps, but for three fields CuTe DSL fills
+differently in every map: it sets bit 1 of word 1 and leaves words 8 (the box's bytes) and 9
+(the swizzle span) at zero. cute-rs's descriptors, encoded by the driver, give CuTe DSL's bytes
+for 239 of 256 maps; the other 17 are the integer type above.
+
+CuTe DSL's on-disk cache of compiled functions returned one case's function for another
+during this work (the kept PTX had another case's reduction). Every recorder that compiles
+now sets `CUTE_DSL_DISABLE_FILE_CACHING=1`. The PTX, pipeline, scheduler and
+runtime-size comparisons were recorded again without the cache: every recording is the same as
+before but `cooperative_launch`, whose sm_80 launch fails on the sm_120 card used before its
+second kernel is recorded, and no count in this file changed. The output recordings were not
+made again: they were compared bit for bit with the ports' outputs, which another case's
+function would not pass.
+
 What is printed differently and normalised by `cutedsl-check tma`, not counted: CuTe DSL's
 composed layouts swizzle byte addresses and cute-rs's element offsets, so cute-rs's shared-memory
 layouts are printed with the swizzle restated on bytes (`Swizzle::to_bytes`); cute-rs keeps the
@@ -729,6 +787,12 @@ own Int4 and scale layouts); the UE8M0 NVFP4 variant (`nvfp4_gemm_0.py` fixes UE
 A and B (not ported); the rest of `blackwell/kernel` (attention, grouped, blockwise, conv,
 distributed, MoE).
 
+Written since and not yet run on a B200: 84 cases of the mixed-input GEMM (Int4 A, both majors,
+one and two CTAs), the UE8M0 NVFP4 variant and the three EFC examples. `gen_outputs.py
+--compile-only sm_100a` traces and compiles each case with CuTe DSL and stops before the
+launch, so the recorder's side can be checked without the GPU; `cutedsl-check outputs` has
+simulator tests of the ports' side.
+
 Rerun (on the pod, results under `gpu-results/b200-20261130/ports/outputs/`):
 
     python reference/gen_outputs.py --examples CUTEDSL_EXAMPLES rec \
@@ -816,9 +880,8 @@ and the tried patch:
 
 Basis strides are drawn only for the first layout of a call, with integer scales; runtime
 values only for 21 operations, and the comparison of traced answers is of their text. The
-tensor maps are compared only as far as their bytes were decoded (rank, extents, strides, box,
-swizzle), of static tensors, and only for tiled TMA atoms (no im2col, gather or reduction
-stores); the CLC scheduler is compared on the host, by the tiles it starts each CTA on and by
+tensor maps are compared field by field, but of static tensors only (and CuTe DSL's static
+im2col load does not build, so that PTX is of a build with runtime extents); the CLC scheduler is compared on the host, by the tiles it starts each CTA on and by
 its PTX, not in a run. Beyond these, the atoms, the special instructions of the example kernels and the
 outputs of those that run on sm_89, sm_90 and sm_100, nothing is compared: not the rest of the
 code generated.

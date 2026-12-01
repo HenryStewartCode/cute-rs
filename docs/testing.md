@@ -557,8 +557,31 @@ encodes another stride (128 bytes for 136) without a word.
 
 One fault was found and fixed: tcgen05's `tile_to_mma_shape` left the stage count as two
 modes, `(1,S)`, where CuTe has one, so all 27 tcgen05 shared-memory layouts and their
-descriptors differed in form. Not compared: the tensor map's fill, interleave and element
-strides, and im2col, gather and reduction TMA.
+descriptors differed in form.
+
+On 2026-12-01 the comparison was extended to every field of the tensor map (data type,
+interleave, swizzle, fill, L2 promotion, element strides and, for im2col, the corners, channels
+and pixels) and to im2col, gather4 and scatter4, and reduction stores: 276 cases, 2,745
+recorded lines. No fault was found in cute-rs. 2,110 lines are the same, 200 ill-posed (the
+stride rule above, and reductions that PTX does not define for the element type, such as
+`.inc` on Float16, which CuTe DSL emits and cute-rs refuses), 22 refused by one side or
+crashing CuTe DSL, and 413 differ, each read:
+
+* 192 PTX lines in spelling only (`.shared::cta` against `::cluster`; CuTe DSL always writes
+  `.L2::cache_hint`).
+* 78 im2col tensors and partitions, the same map in another form: CuTe DSL folds the map from
+  coordinates to operands into the tensor, cute-rs applies it when the copy is issued.
+* 34 lines of Int32 and Int64 reduction stores: CuTe DSL's tensor map has the unsigned type,
+  cute-rs's the signed one, which a signed minimum or maximum needs.
+* 109 gather lines: CuTe DSL's kernel issues one `gather4` for each row and passes that one
+  index four times; cute-rs passes four indices to an instruction, as the PTX ISA describes it.
+
+The card was an sm_120 one, on which the driver encodes tensor maps, so the decoding could be
+checked against it for the first time: `cuTensorMapEncodeTiled` and `cuTensorMapEncodeIm2col`
+give CuTe DSL's 128 bytes for all 273 maps but for three fields CuTe DSL fills differently in
+every map (a bit of word 1 set, the box's bytes and the swizzle span left at zero). cute-rs's
+descriptors, encoded by the driver, give CuTe DSL's bytes for 239 of 256 maps; the other 17 are
+the integer type above. Details are in `cutedsl-check/README.md`.
 
 #### The shapes a tcgen05 MMA accepts
 
@@ -780,8 +803,11 @@ random inputs. All 51 runs are identical to CuTe DSL's bit for bit:
 | `cute_ext_dense_gemm_persistent` (1SM, 2SM, 2 x 2, preferred and fallback clusters) | 9 | 9 |
 | `blackwell_nvfp4_gemm` (UE4M3 scale factors) | 3 | 3 |
 
-Not compared: the mixed-input GEMM, NVFP4 with UE8M0 factors, `nvfp4_gemm_1`, `fp16_gemm_5`
-and `_6`, the custom-epilogue examples and the rest of `blackwell/kernel`.
+Not compared yet, but written (2026-12-01): 84 cases of the mixed-input GEMM (24), NVFP4 with
+UE8M0 factors (3) and the three custom-epilogue examples (57). CuTe DSL traces and compiles
+each group for sm_100a (`gen_outputs.py --compile-only`), and the ports give a plain reference
+in the simulator at small sizes; none has run on a B200. `nvfp4_gemm_1`, `fp16_gemm_5` and
+`_6` and the rest of `blackwell/kernel` have no port.
 
 The simulator ran the smallest case of each of the 19 groups. Under its Blackwell tensor-core
 model it gives the B200's bits in all 19; under the default model, in the NVFP4 GEMM only (the
@@ -1206,6 +1232,26 @@ stage count, tile, cluster and grid (the same as the original's), the fence insi
 and a peer arrive like the one above. The two sides' PTX main loops are alike, but the
 machine code is 1,288 instructions against 664.
 
+**A cause in the machine code, found on 2026-12-01 and not yet timed.** `elect_one` was
+emitted as a test for the lowest active lane, which works on every target. `ptxas` cannot tell
+that only one lane passes that test, so it wrapped each instruction behind it (a TMA load,
+`tcgen05.mma`, `tcgen05.commit`) in a loop over the lanes that might: seven such loops in every
+k-tile of the dense GEMM. Of the 624 extra instructions 284 are in the main loop (427 against
+143) and 387 in the epilogue (556 against 169). With `elect.sync`, which CuTe DSL emits, the
+loops are gone: the k-tile loop is 96 instructions where it was 195 (CuTe DSL's build: 78),
+and the kernel 960 where the current code gave 1,264. cute-rs now emits `elect.sync` over the active lanes
+for sm_90 and newer. On an sm_120 card it elects the lowest active lane in each of 15 cases
+(whole and partial warps, blocks of fewer than 32 threads; `tests/gpu_elect.rs`), which is the
+lane the earlier test picked. Whether the gap closes has to be timed on a B200, and the Hopper
+and Blackwell device suites have not been rerun with the new form.
+
+The rest of the difference is the epilogue. The port stores each converted element to shared
+memory by itself, and LLVM merges 8 of every 32 into one 128-bit store, where CuTe DSL's build
+stores 16-byte vectors. Storing vectors (`autovec_copy`) brings the kernel to 704
+instructions, but with LLVM 21 the tutorial GEMM's PTX then stores the accumulators' Float32
+bits without the conversion that is in the IR (LLVM 22 and 23 give the expected stores), so
+that change is not made until this is understood.
+
 A validation pass of the commit with these changes (e189dca, `scripts/gpu-validate.sh` on that
 B200) passed: the 9 Blackwell device tests and all 2,087 tests of the workspace. Its timings,
 taken with the GPU to itself, are lower than the table's for the same kernels: 0.62, 0.63 and
@@ -1301,8 +1347,11 @@ Three things the first run left open were settled on this one, each by a probe k
 Not probed: which N steps the hardware takes where CuTe DSL and C++ CuTe disagree. The
 descriptor is a register operand, so it needs hand-written PTX for each form; that probe is
 written (`tests/gpu_tcgen05_n_steps.rs`, seven disputed shapes and seven reference ones) and
-waits for a B200. The `.ws` scale-factor layouts turned out to have no instruction to
-probe: neither cute-rs nor C++ CuTe has a weight-stationary block-scaled MMA.
+waits for a B200. Its 14 kernels, the six of the CTA pair's scale-factor test and 400 random
+kernels of the extended forms assemble with `ptxas` for sm_100a. The `.ws` scale-factor
+layouts have no instruction to probe: neither cute-rs nor C++ CuTe has a weight-stationary
+block-scaled MMA, and `ptxas` (CUDA 12.8) refuses `tcgen05.mma.ws` with either block-scaled
+kind ("Arguments mismatch for instruction 'tcgen05.mma.ws'").
 
 ### Results on an H100
 
@@ -1418,6 +1467,39 @@ compared, [above](#comparing-the-examples-instructions-with-cute-dsls)).
 A validation pass of the commit with these tests (999ff24, `scripts/gpu-validate.sh` on that
 pair) passed: the 5 multicast tests, the 11 Hopper device tests and all 2,082 tests of the
 workspace.
+
+### Results on an RTX PRO 4000 Blackwell
+
+An sm_120 card (driver 595.112, CUDA 12.8, LLVM 22), on 2026-12-01. The workspace's tests with
+the `cuda` feature: 2,123 passed and none failed; the Hopper and datacenter-Blackwell device
+tests skip on it.
+
+It was also the first run of the simulator against an sm_120 device
+(`CUTE_RS_CROSSCHECK_GPU`, all the core package's tests, on the code as it was before the fix
+below): 18,666 of 19,339 kernel runs gave the simulator's buffers exactly, 672 differed, 1
+failed to launch (a kernel oversized on purpose) and 2,922 were skipped for instructions the
+card lacks. One kernel never returns on the device, as on the H100: `no_back_pressure` of
+`tests/schedules.rs`, whose pipeline is wrong on purpose and which the simulator completes
+under its default schedule. The comparison has no time limit, so the two tests that launch it
+were stopped by hand. Test for test against the B200 and H100 runs, the differences are of
+the known kinds (approximate functions, fused multiply-adds, sums whose order is not fixed,
+kernels that are racy on purpose, the compiler-pattern reproducers) but for one.
+
+One fault in the simulator was found and fixed: the sparse block-scaled warp MMA
+(`mma.sp.sync` with `.block_scale`), an sm_120 instruction that had not run on a device. The
+simulator read the sparsity metadata where the 16-bit sparse MMA has it. The device reads the
+field of chunk `c` (0 to 15; a chunk is four 8-bit elements or eight FP4 values) of row `r`
+from lane `4 (r mod 8) + r / 8 + 2 (c / 8)`, nibble `c mod 8`: in each group of four lanes,
+lane 0 holds the first eight fields of row g, lane 1 those of row g + 8, and lanes 2 and 3
+the last eight of the two rows. A probe that flips one field at a time gave the rule
+(`tests/gpu_sm120_mma.rs`), and with it the three kernels of `tests/prims_mma.rs` are the
+device's bit for bit, where nearly every value differed. The A and B fragments, the expansion
+of the kept elements and the scale factors were right, and the block-scaled warp MMAs that
+are not sparse agreed before any change. Not probed: sparsity selectors other than 0, which
+cute-rs refuses.
+
+`elect.sync` was checked on this card too
+([above](#speed-of-the-blackwell-kernels-on-a-b200)).
 
 ## Testing the tests
 

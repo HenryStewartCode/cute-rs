@@ -54,7 +54,7 @@
 //! runs every case the `prims` take through `prims::tcgen05_mma` with the same descriptors (so
 //! the hand-made encodings are the ones the simulator decodes) and gets "accepted", and
 //! [`the_raw_kernels_compile`] checks that each hand-written MMA reaches the PTX (made by the
-//! local `mlir-opt`; not assembled: there is no `ptxas` on the machine it was written on).
+//! local `mlir-opt`; assembled by `the_raw_kernels_compile` where a `ptxas` is on the machine).
 //!
 //! ```text
 //! CUTE_RS_EXPECT_SM=100 CUTE_RS_PROBE_OUT=dir cargo test --release --features cuda \
@@ -462,8 +462,9 @@ fn the_simulator_runs_the_cases_prims_take() {
     }
 }
 
-/// Each hand-written MMA compiles to PTX holding its instruction (with the local `mlir-opt`;
-/// the PTX is not assembled here).
+/// Each hand-written MMA compiles to PTX holding its instruction (with the local `mlir-opt`),
+/// and, where there is a `ptxas` (`PATH` or `/usr/local/cuda/bin`), `ptxas -arch=sm_100a`
+/// assembles it.
 #[test]
 fn the_raw_kernels_compile() {
     let Some(tc) = Toolchain::discover() else {
@@ -474,11 +475,14 @@ fn the_raw_kernels_compile() {
         let ptx = probe_kernel(*c, true).compile_with(&tc, &options).unwrap_or_else(|e| panic!("{}: {e}", c.name));
         let line = format!("tcgen05.mma.cta_group::1.kind::{}", c.kind.ptx());
         assert!(ptx.ptx().contains(&line), "{}: no `{line}` in the PTX", c.name);
+        if let Some(answer) = ptxas(ptx.ptx(), c.name) {
+            println!("{}: {answer}", c.name);
+            assert_eq!(answer, "ptxas assembles it", "{}", c.name);
+        }
     }
 }
 
 /// `ptxas`'s answer on `ptx` for sm_100a, if there is a `ptxas`.
-#[cfg(feature = "cuda")]
 fn ptxas(ptx: &str, name: &str) -> Option<String> {
     let dir = std::env::temp_dir().join(format!("cute-rs-n-steps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;

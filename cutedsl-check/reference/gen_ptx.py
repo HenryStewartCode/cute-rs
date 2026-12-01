@@ -422,12 +422,16 @@ def record(name, run, examples, out, python, timeout):
     shutil.rmtree(dump, ignore_errors=True)
     os.makedirs(dump)
     if run.compile:
-        env = dict(os.environ, PTXCHECK_ARCH=run.arch, PTXCHECK_COMPILE=run.compile, PTXCHECK_DUMP=dump)
+        env = dict(os.environ, PTXCHECK_ARCH=run.arch, PTXCHECK_COMPILE=run.compile, PTXCHECK_DUMP=dump,
+                   CUTE_DSL_DISABLE_FILE_CACHING="1")
         env.pop("CUTE_DSL_ARCH", None)
         if run.env_arch:
             env["CUTE_DSL_ARCH"] = run.arch
     else:
-        env = dict(os.environ, CUTE_DSL_ARCH=run.arch, CUTE_DSL_KEEP_PTX="1", CUTE_DSL_DUMP_DIR=dump)
+        # The file cache can hand back another case's compiled function (the kept PTX would then
+        # belong to the wrong case): it is off. Each run has a process and a dump directory of its own.
+        env = dict(os.environ, CUTE_DSL_ARCH=run.arch, CUTE_DSL_KEEP_PTX="1", CUTE_DSL_DUMP_DIR=dump,
+                   CUTE_DSL_DISABLE_FILE_CACHING="1")
     with open(os.path.join(out, name + ".dsl.log"), "w") as log:
         log.write(f"# {run.arch} {run.script} {' '.join(run.args)}\n")
         log.flush()
