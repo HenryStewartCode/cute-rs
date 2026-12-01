@@ -491,17 +491,17 @@ as static integers agree throughout.
 
 ### Checking atoms and partitioning against CuTe DSL
 
-Of 9,604 cases of which thread holds which element, 8,823 are the same and 549 refused by
+Of 9,604 cases of which thread holds which element, 8,818 are the same and 549 refused by
 both. No difference moves an element to another thread.
 
 | | Cases |
 | --- | ---: |
-| same | 8,823 |
+| same | 8,818 |
 | both refuse | 549 |
 | same map | 0 |
 | DSL refuses | 63 |
 | ill-posed | 169 |
-| we refuse | 0 |
+| we refuse | 5 |
 | differ | 0 |
 
 What the differences were, and what is left:
@@ -518,9 +518,11 @@ What the differences were, and what is left:
   wants A and the accumulator at the same lane and faults otherwise, and every A tile starts
   at lane 0, so CuTe DSL's placement is the one that runs. cute-rs now takes it when A is in
   tensor memory, and the three cases are the same.
-* **`tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216 (5, now the same):** cute-rs
-  doubled N's step to 16 there when A was in tensor memory; CuTe DSL and C++ CuTe take a
-  multiple of 8 for the block-scaled kind, and cute-rs now does.
+* **`tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216 (5, we refuse):** CuTe DSL
+  and C++ CuTe take N in steps of 8 there. A B200 does not: with an 8-bit MN-major B it
+  rejects an N that is not a multiple of 16
+  ([the shapes a tcgen05 MMA accepts](#the-shapes-a-tcgen05-mma-accepts)), so cute-rs
+  refuses these.
 * **ill-posed (169):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 
@@ -585,18 +587,30 @@ the integer type above. Details are in `cutedsl-check/README.md`.
 
 #### The shapes a tcgen05 MMA accepts
 
-A sweep of 14,592 `tcgen05` MMA atoms records which instruction shapes CuTe DSL builds: 4,472
-the same, 8,608 refused by both, 96 that only CuTe DSL refuses, 168 ill-posed and 1,248 that
-only cute-rs refuses. Of the 1,248, 1,216 are forms cute-rs does not model (a CTA pair, FP6 or
-FP4 operands or a sparse A in tensor memory; sparse MMAs of other than 128 rows per CTA) and 32
-are `MmaMXF8F6F4Op` with A in tensor memory, for which C++ CuTe has no instruction.
+A sweep of 14,592 `tcgen05` MMA atoms records which instruction shapes CuTe DSL builds: 4,344
+the same, 8,608 refused by both, 96 that only CuTe DSL refuses, 168 ill-posed and 1,376 that
+only cute-rs refuses. Of the 1,376, 1,216 are forms cute-rs does not model (a CTA pair, FP6 or
+FP4 operands or a sparse A in tensor memory; sparse MMAs of other than 128 rows per CTA) and 160
+are `MmaMXF8F6F4Op` with an 8-bit MN-major B and an N that a B200 rejects (below).
 
 The sweep covers every operation, CTA group, A source and pair of major modes, two or three
-element types, M of 64, 128 and 256, and N from 8 to 256 in steps of 8. One rule was wrong and
-is fixed: `MmaMXF8F6F4Op` with A in shared memory takes N in steps of 8 (16 for a CTA pair)
-whatever B's major mode. On N's step for several other forms (Int8, A in tensor memory with
-M = 128, sparse Float16) CuTe DSL and C++ CuTe's static assertions disagree with each other;
-cute-rs was left as it was there.
+element types, M of 64, 128 and 256, and N from 8 to 256 in steps of 8. On N's step CuTe DSL
+and C++ CuTe's static assertions disagree with each other for several forms, so the question
+was put to a B200 on 2026-12-01 with hand-written instructions
+(`tests/gpu_tcgen05_n_steps.rs`, 76 shapes). A shape either writes columns 0 to N - 1 of the
+accumulator's lanes and nothing else, or the launch fails with an illegal-instruction error:
+
+* One CTA, N up to 256. Int8 with a K-major B takes N of 8, 16, 24 or 32 and, above 32,
+  multiples of 16. An 8-bit MN-major B (Int8, F8F6F4, MXF8F6F4) takes multiples of 16.
+  Everything else takes steps of 8: F8F6F4 and MXF8F6F4 with a K-major B, and Float16 with A
+  in shared or tensor memory and either major of B.
+* A CTA pair with M = 256: steps of 16, and of 32 with an 8-bit MN-major B. A pair with
+  M = 128 was not probed.
+
+Of the shapes in dispute the device sides with CuTe DSL on five and with C++ CuTe on one. And
+`MXF8F6F4` with an 8-bit MN-major B and N = 24 is rejected by the device though both accept
+it. cute-rs's atoms and `prims`, which disagreed with each other on Int8, now take what the
+device takes, and the simulator refuses a shape the device rejects.
 
 ### Comparing the examples' instructions with CuTe DSL's
 
@@ -803,11 +817,25 @@ random inputs. All 51 runs are identical to CuTe DSL's bit for bit:
 | `cute_ext_dense_gemm_persistent` (1SM, 2SM, 2 x 2, preferred and fallback clusters) | 9 | 9 |
 | `blackwell_nvfp4_gemm` (UE4M3 scale factors) | 3 | 3 |
 
-Not compared yet, but written (2026-12-01): 84 cases of the mixed-input GEMM (24), NVFP4 with
-UE8M0 factors (3) and the three custom-epilogue examples (57). CuTe DSL traces and compiles
-each group for sm_100a (`gen_outputs.py --compile-only`), and the ports give a plain reference
-in the simulator at small sizes; none has run on a B200. `nvfp4_gemm_1`, `fp16_gemm_5` and
-`_6` and the rest of `blackwell/kernel` have no port.
+On 2026-12-01, on another B200 and with `elect.sync` in the kernels, the 51 runs were recorded
+and compared again, all identical, and 95 runs of six more examples for the first time:
+
+| Port | Cases | Identical | Rounding |
+| --- | ---: | ---: | ---: |
+| `blackwell_nvfp4_gemm` with UE8M0 scale factors | 3 | 3 | 0 |
+| `blackwell_mixed_input_gemm` (Int4 A, both majors, one and two CTAs) | 24 | 24 | 0 |
+| `custom_epilogue_dense_gemm` | 17 | 17 | 0 |
+| `activation_custom_epilogue_dense_gemm` | 26 | 14 | 12 |
+| `synthetic_custom_epilogue_dense_gemm` | 14 | 14 | 0 |
+| `rmsnorm_cluster` | 11 | 11 | 0 |
+
+The 12 are the `gelu`, `silu`, `sigmoid` and `tanh` epilogues: `cute::math`'s `exp` and `tanh`
+are other instruction sequences than CuTe DSL's. `nvfp4_gemm_1`, `fp16_gemm_5` and `_6` and
+the rest of `blackwell/kernel` have no port.
+
+The simulator ran the 65 smallest of these runs. Under its Blackwell model 31 are the device's
+bit for bit; with fused multiply-adds as well (`CUTE_RS_SIM_FP_CONTRACT=on`) 61 are. The other
+four are `rmsnorm_cluster`, in the last bit, where the kernel takes `rsqrt.approx`.
 
 The simulator ran the smallest case of each of the 19 groups. Under its Blackwell tensor-core
 model it gives the B200's bits in all 19; under the default model, in the NVFP4 GEMM only (the
@@ -819,7 +847,7 @@ Float32 outputs differ in 53 to 84% of their elements and the Float16 ones in ab
 ### Checking the simulator against a GPU
 
 Every kernel the test suite simulates can also be run on a GPU and the buffers compared. On a
-B200, 19,883 of 20,591 kernel runs gave exactly the simulator's buffers; on an H100, 19,312 of
+B200, 20,161 of 21,132 kernel runs gave exactly the simulator's buffers; on an H100, 19,312 of
 20,206 (the core package, under the Hopper tensor-core model). [Results on a B200](#results-on-a-b200) and [Results on an H100](#results-on-an-h100)
 say what the rest are and which of them were faults in the simulator.
 
@@ -955,11 +983,28 @@ either accumulator, TF32, FP8 and 8-bit integers, M = 64 and 128). Of 3,000 kern
 2,976 ran, 1,819 of them with tcgen05 MMAs, and the model (`Blackwell`) reproduces all
 14,667,264 of their values and all 80,192 `mma.sync` values of the run. A B200's `mma.sync`
 follows the H100's rule, not the Ada's: over the sm_89 and sm_90 generators' kernels no value
-differs under the Hopper model, and 172 and 118 do under the Ada's. Not generated: the
-block-scaled kinds, FP6 and FP4, A in tensor memory and CTA pairs. A generator for those
-forms has been written since (`CUTE_RS_RANDOM_TCGEN05_FORMS=all`) and runs clean in the
-simulator, but has not run on a device, so the model has no rule for them: FP6 and FP4
-operands keep the order of K under the Blackwell model, and a block-scaled sum is sequential.
+differs under the Hopper model, and 172 and 118 do under the Ada's. Not generated then: the
+block-scaled kinds, FP6 and FP4, A in tensor memory and CTA pairs.
+
+A generator for those forms (`CUTE_RS_RANDOM_TCGEN05_FORMS=all`) ran on a B200 on 2026-12-01:
+2,984 kernels of seed 22, none of which crashed or hung the device. Replayed from their saved
+buffers under the Blackwell model as it stood, every dense kernel (698), every kernel with A
+in tensor memory (289) and every CTA pair of a kind already fitted is the device's bit for
+bit. The other forms gave three more rules:
+
+* FP6 and FP4 operands of `kind::f8f6f4` follow the FP8 rule: all 233 kernels and their
+  1,650,176 values.
+* `kind::mxf8f6f4` multiplies each product by its two scale factors exactly and cuts the
+  instruction's 32 scaled products as one block, 25 bits below the largest: all 185 kernels
+  and 2,125,824 values.
+* `kind::mxf4` and `kind::mxf4nvf4`: the rule found is not exact. The products of each scale
+  block are summed exactly and scaled; the block sums and C are cut toward zero 35 bits below
+  the largest exponent among C and the blocks that have a nonzero product. That reproduces
+  125 of 193 kernels. In the other 68, 2,294 of the 2,324,480 values are one unit in the last
+  place off, in either direction. A probe of one large and one small block on a B200 would
+  settle it.
+
+Sparse MMAs were not generated.
 
 `SimOptions::mma_model` (or `CUTE_RS_SIM_MMA`) chooses the model: `Ada` (the default, since
 the tests that name a device name that one), `Hopper`, `Blackwell`, or `Sequential`, what the
@@ -1061,9 +1106,10 @@ compared.
 On an RTX 2000 Ada the Ampere tensor-core GEMM, and on an H100 the Hopper GEMMs and the FMHA,
 now run level with CuTe DSL 4.8.1's builds of the originals. In both cases the earlier gap was
 parts of the originals' designs that the ports had left out, not code generation, and nothing
-in the compiler was changed. On a B200 the tutorial tcgen05 GEMMs are level and the `cute_ext`
-persistent GEMM within about 10%; the dense GEMM example is 23 to 45% slower, for a cause not
-yet found ([Speed of the Blackwell kernels](#speed-of-the-blackwell-kernels-on-a-b200)).
+in the compiler was changed. On a B200 the tutorial tcgen05 GEMMs are within 5% of CuTe DSL's
+builds and the dense and `cute_ext` persistent GEMMs within 6%; there most of an earlier gap
+was code generation, how the issuing thread is chosen
+([Speed of the Blackwell kernels](#speed-of-the-blackwell-kernels-on-a-b200)).
 
 ### Speed of the Ampere GEMMs on an RTX 2000 Ada
 
@@ -1258,9 +1304,9 @@ The compiler puts a full memory barrier before that arrive, which waits for the 
 loads to land, so the pair ran one k-tile at a time: more stages changed nothing, and the
 time per k-tile did not depend on the tile. CuTe DSL's arrive is relaxed, and the port's now
 is too (`src/cute_ext/pipeline_ops.rs`; that thread writes nothing the consumer reads). About
-10% remains.
+10% remained that day.
 
-**The dense GEMM is still 23 to 45% slower, and the cause is not found.** What the
+**The dense GEMM was 23 to 45% slower, and the cause was not found that day.** What the
 measurements show: the gap is in the time one CTA takes in its main loop (a single wave of one
 CTA per SM is 1.3 times slower); it grows as the tile shrinks, and at the tutorial's 128 x 256
 tile the port is within 9%, as tutorial 0 is, whose main loop is the same; both sides scale
@@ -1270,7 +1316,7 @@ stage count, tile, cluster and grid (the same as the original's), the fence insi
 and a peer arrive like the one above. The two sides' PTX main loops are alike, but the
 machine code is 1,288 instructions against 664.
 
-**A cause in the machine code, found on 2026-12-01 and not yet timed.** `elect_one` was
+**A cause in the machine code, found on 2026-12-01.** `elect_one` was
 emitted as a test for the lowest active lane, which works on every target. `ptxas` cannot tell
 that only one lane passes that test, so it wrapped each instruction behind it (a TMA load,
 `tcgen05.mma`, `tcgen05.commit`) in a loop over the lanes that might: seven such loops in every
@@ -1280,16 +1326,60 @@ loops are gone: the k-tile loop is 96 instructions where it was 195 (CuTe DSL's 
 and the kernel 960 where the current code gave 1,264. cute-rs now emits `elect.sync` over the active lanes
 for sm_90 and newer. On an sm_120 card it elects the lowest active lane in each of 15 cases
 (whole and partial warps, blocks of fewer than 32 threads; `tests/gpu_elect.rs`), which is the
-lane the earlier test picked. Whether the gap closes has to be timed on a B200, where the
-device suite has not been rerun with the new form either. On an H100 it has: the Hopper device
-tests pass and no time moves ([above](#speed-of-the-hopper-kernels-on-an-h100)).
+lane the earlier test picked. On an H100 the Hopper device tests pass with it and no time
+moves ([above](#speed-of-the-hopper-kernels-on-an-h100)); on a B200 it closes most of the gap
+(below).
 
 The rest of the difference is the epilogue. The port stores each converted element to shared
 memory by itself, and LLVM merges 8 of every 32 into one 128-bit store, where CuTe DSL's build
 stores 16-byte vectors. Storing vectors (`autovec_copy`) brings the kernel to 704
-instructions, but with LLVM 21 the tutorial GEMM's PTX then stores the accumulators' Float32
-bits without the conversion that is in the IR (LLVM 22 and 23 give the expected stores), so
-that change is not made until this is understood.
+instructions. With LLVM 21 the tutorial GEMM's PTX then stored the accumulators' Float32 bits
+without the conversion that is in the IR. The cause was found afterwards: LLVM 21's NVPTX
+backend drops the conversion when it stores a vector of converted values (`fptrunc` of a
+Float32 vector to Float16 or BFloat16) with an alignment under 8 bytes, and cute-rs gave
+every vector store to shared memory its element's alignment. A user's own `autovec_copy` of
+converted values could meet the same fault. Such stores now carry the vector's alignment
+(`tests/narrowing_vector_store.rs` reads the PTX for the conversions), and the epilogue
+stores vectors. That form has not run on a GPU; LLVM 22 and 23 were not affected.
+
+**Timed on a B200 on 2026-12-01**, in four alternating rounds. Minimum, in milliseconds;
+medians were 10 to 15% above the minima on both sides, and a test run shared the GPU in two of
+the rounds:
+
+| Kernel | cute-rs on 2026-11-30 | cute-rs | CuTe DSL's build |
+|---|---|---|---|
+| Tutorial GEMM `fp16_gemm_0` | 0.90 | 0.88 | 0.85 |
+| Tutorial GEMM `fp16_gemm_1` | 0.90 | 0.82 | 0.79 |
+| Tutorial GEMM `fp16_gemm_2` | 0.78 | 0.78 | 0.77 |
+| Tutorial GEMM `fp16_gemm_3` | 0.77 | 0.75 | 0.74 |
+| Tutorial GEMM `fp16_gemm_3_1` | 0.76 | 0.77 | 0.74 |
+| Tutorial GEMM `fp16_gemm_4` | 0.73 | 0.73 | 0.69 |
+| Dense GEMM, one CTA | 1.37 | 1.14 | 1.11 |
+| Dense GEMM, CTA pair | 1.44 | 1.03 | 0.97 |
+| Dense GEMM, 2 x 2 with multicast | 1.64 | 1.10 | 1.08 |
+| Dense GEMM, one CTA, tile 128 x 64 | | 1.77 | 1.68 |
+| Dense GEMM, one CTA, tile 128 x 256 | | 0.89 | 0.98 |
+| `cute_ext` persistent GEMM, 1SM | 2.08 | 2.06 | 1.94 |
+| `cute_ext` persistent GEMM, 2SM | 2.21 | 1.98 | 1.94 |
+| `cute_ext` persistent GEMM, 2SM, 2 x 2 | 2.60 | 2.42 | 2.34 |
+| `cute_ext` persistent GEMM, preferred and fallback clusters | 1.97 | 1.91 | 1.87 |
+
+So `elect.sync` was most of it: the dense GEMM is 2 to 6% behind CuTe DSL's build where it was
+23 to 45%, and 9% ahead at the 128 x 256 tile. What was tried on the rest, each timed against
+CuTe DSL's build:
+
+* the epilogue's vector stores (above): 0 to 3%. The multicast case reaches parity; the pair
+  does not move;
+* the main loop written as the original's, with its prefetch loop and `try_wait` peeks:
+  nothing;
+* `.L2::cache_hint` on the TMA loads, and 32-bit descriptor offset adds, as CuTe DSL's PTX has
+  them: 2% or less together, which is within the noise of the rounds;
+* the 10 ms hint the original gives its `try_wait`: 3 to 7% slower, on the pair and on
+  `cute_ext`.
+
+The k-tile loop is still 96 machine instructions against 78. The port keeps pipeline state in
+per-thread registers where CuTe DSL's build has it in uniform ones, and it has more `tcgen05`
+fences. Which of these the remaining 2 to 6% is, is not known.
 
 A validation pass of the commit with these changes (e189dca, `scripts/gpu-validate.sh` on that
 B200) passed: the 9 Blackwell device tests and all 2,087 tests of the workspace. Its timings,
@@ -1383,12 +1473,28 @@ Three things the first run left open were settled on this one, each by a probe k
   ([above](#checking-atoms-and-partitioning-against-cute-dsl)).
 * **The scatter4 store**, corrected after the first run, agrees.
 
-Not probed: which N steps the hardware takes where CuTe DSL and C++ CuTe disagree. The
-descriptor is a register operand, so it needs hand-written PTX for each form; that probe is
-written (`tests/gpu_tcgen05_n_steps.rs`, seven disputed shapes and seven reference ones) and
-waits for a B200. Its 14 kernels, the six of the CTA pair's scale-factor test and 400 random
-kernels of the extended forms assemble with `ptxas` for sm_100a. The `.ws` scale-factor
-layouts have no instruction to probe: neither cute-rs nor C++ CuTe has a weight-stationary
+**A third run on 2026-12-01**, on another B200, with `elect.sync` in every kernel (commit
+b3a9991): `scripts/gpu-validate.sh` passed, the 6 and 3 Blackwell device tests and all 2,138
+tests of the workspace. The core package's suite against the device, under the default model
+as before: 20,161 of 21,132 kernel runs identical, 968 different and 3 failed to launch. Kernel
+for kernel against the second run, what is new is 247 more of the suite's random kernels
+(their generator has been extended since), the tests written since, and two launches that
+failed, which were the day's two findings:
+
+* **A block-scaled MMA wants its scale factors at an even column of tensor memory.**
+  `make_tmem_layout_sfb` for a CTA pair with M = 128 and N = 64 put every second k-block at an
+  odd column, and the launch failed with a misaligned-address error; N of 128 and 256 ran and
+  gave the reference. A probe of 13 placements (`sf_column_offsets` in
+  `tests/gpu_tcgen05_probe.rs`): an odd column of A's or B's factors fails, for one CTA and
+  for a pair, and even ones run. For N = 64 the layout now pads B's factors to 128 rows, as it
+  does for one CTA, and the simulator refuses an odd column. All six library cases give the
+  reference on the device, and of the 14,464 addresses the library can produce none is odd.
+* **Which N a tcgen05 MMA takes**
+  ([above](#the-shapes-a-tcgen05-mma-accepts)).
+
+The compiler patterns show as on the earlier B200, and the tenth candidate again with the
+driver's JIT only ([toolchain-quirks.md](toolchain-quirks.md)). The `.ws` scale-factor layouts
+have no instruction to probe: neither cute-rs nor C++ CuTe has a weight-stationary
 block-scaled MMA, and `ptxas` (CUDA 12.8) refuses `tcgen05.mma.ws` with either block-scaled
 kind ("Arguments mismatch for instruction 'tcgen05.mma.ws'").
 
@@ -1475,7 +1581,9 @@ the workspace. Its timings: the dense GEMM 1.32 ms, the persistent GEMM 1.24 ms,
 The outputs were compared with CuTe DSL's builds again, recorded afresh: 217 runs and none in
 fault. Every run of the dense, persistent, FP8 2xAcc and grouped GEMMs is identical (64 runs);
 the five erf GELU cases differ by rounding, as before; the FMHA's attention output is
-identical in all 14 and its log-sum-exp differs by rounding, as before.
+identical in all 14 and its log-sum-exp differs by rounding, as before. The simulator, with
+the Hopper model and fused multiply-adds, gives the device's bits in all 18 of the FP8 2xAcc,
+FP8 GELU and grouped GEMM runs it was given (16 without the fusing).
 
 The core package's suite was compared with the card again, under the Hopper tensor-core model
 as on 2026-11-30: 19,312 of 20,206 kernel runs gave the simulator's buffers exactly (19,281 of

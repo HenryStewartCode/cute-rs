@@ -577,9 +577,14 @@ pub enum MmaModel {
     /// included), and `tcgen05.mma` one block for the whole instruction (16 products of
     /// Float16 or BFloat16, 8 of TF32, 32 of FP8), cut 25 bits below the largest; the
     /// Float32 sum is cut toward zero (all 23 bits of fraction kept), a Float16 sum rounded to
-    /// nearest even, and +0 when it rounds to zero; Int8 kinds are exact. The block-scaled
-    /// kinds and `.kind::f8f6f4` with an FP6 or FP4 operand are not fitted and keep the
-    /// simulator's order. There is no `wgmma` on sm_100.
+    /// nearest even, and +0 when it rounds to zero; Int8 kinds are exact. FP6 and FP4 operands
+    /// of `.kind::f8f6f4` follow the FP8 rule. Of the block-scaled kinds, `mxf8f6f4` multiplies
+    /// each product by its two scale factors exactly and cuts the 32 scaled products as one
+    /// block, which reproduces a B200. For `mxf4` and `mxf4nvf4` the products of each scale
+    /// block are summed exactly and scaled, and the block sums cut 35 bits below the largest
+    /// exponent: that reproduces most of a B200's results and is one unit in the last place
+    /// off in the rest, so it is not exact. Sparse MMAs keep the simulator's order. There is
+    /// no `wgmma` on sm_100.
     Blackwell,
     /// No GPU's: each product, exact, is added to the Float32 sum in the order of K with
     /// one rounding to nearest even (the Float16 result is rounded from it at the end), and

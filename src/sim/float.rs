@@ -915,6 +915,9 @@ fn term(ty: DType, bits: u64) -> Term {
     let (f, nan) = match ty {
         DType::F8E4M3FN => (Format { mant: 3, exp_bits: 4 }, bits & 0x7f == 0x7f),
         DType::F8E5M2 => (Format { mant: 2, exp_bits: 5 }, false),
+        DType::F6E2M3FN => (Format { mant: 3, exp_bits: 2 }, false),
+        DType::F6E3M2FN => (Format { mant: 2, exp_bits: 3 }, false),
+        DType::F4E2M1FN => (Format { mant: 1, exp_bits: 2 }, false),
         _ => (Format::of(ty), false),
     };
     if nan {
@@ -923,8 +926,9 @@ fn term(ty: DType, bits: u64) -> Term {
     let neg = bits & f.sign(true) != 0;
     let biased = (bits >> f.mant) & f.max_biased();
     let frac = (bits & ((1 << f.mant) - 1)) as u128;
-    // E4M3 has no infinities: its largest exponent holds finite values.
-    if biased == f.max_biased() && ty != DType::F8E4M3FN {
+    // E4M3, FP6 and FP4 have no infinities: their largest exponent holds finite values.
+    let finite = matches!(ty, DType::F8E4M3FN | DType::F6E2M3FN | DType::F6E3M2FN | DType::F4E2M1FN);
+    if biased == f.max_biased() && !finite {
         return if frac == 0 { Term::Inf(neg) } else { Term::Nan };
     }
     let emin = 1 - f.bias();
@@ -974,7 +978,9 @@ fn block_step(rule: BlockSum, acc_ty: DType, acc: u64, products: &[Term]) -> u64
     let q = emax - rule.align;
     let mut sum = 0i128;
     for (neg, sig, exp, _) in values {
+        // A zero term may carry any exponent: it is cut to zero whatever the shift.
         let cut = match exp - q {
+            _ if sig == 0 => 0,
             s if s >= 0 => sig << s,
             s if s <= -128 => 0,
             s => sig >> -s,
@@ -995,8 +1001,12 @@ fn block_step(rule: BlockSum, acc_ty: DType, acc: u64, products: &[Term]) -> u64
     }
     let lsb = msb.max(1 - f.bias()) - rule.frac;
     if lsb > q {
+        // A sum below the subnormals' last place can need a cut of 128 bits or more: all of it.
         let s = (lsb - q) as u32;
-        mag = mag >> s << s;
+        mag = if s >= 128 { 0 } else { mag >> s << s };
+    }
+    if mag == 0 {
+        return f.sign(neg);
     }
     round_pack(neg, mag, q, RoundingMode::Zero, f)
 }
@@ -1012,22 +1022,186 @@ pub(super) fn tensor_core_dot(rule: BlockSum, ab: (DType, DType), acc_ty: DType,
 /// How the tensor cores of `model` sum a floating-point `tcgen05.mma` of operand type `a` and
 /// `k` products per instruction, or `None` for the simulator's own order (every model but
 /// [`MmaModel::Blackwell`](crate::sim::MmaModel::Blackwell)). On a B200 the whole instruction
-/// is one block (16 products of Float16 or BFloat16, 8 of TF32, 32 of FP8), cut 25 bits
-/// below the largest, the Float32 sum cut toward zero with all 23 bits of fraction; a
+/// is one block (16 products of Float16 or BFloat16, 8 of TF32, 32 of FP8, FP6 or FP4), cut
+/// 25 bits below the largest, the Float32 sum cut toward zero with all 23 bits of fraction; a
 /// Float16 sum is rounded to nearest even and is +0 when it rounds to zero.
 ///
-/// The rule was fitted on Float16, BFloat16, TF32 and FP8 operands only (`ab`, the types of A
-/// and B). With an FP6 or FP4 operand (`.kind::f8f6f4`) nothing is known of the device's
-/// rule, so this gives `None` and the MMA keeps the simulator's order of K, as under the
-/// other models.
+/// FP6 and FP4 operands of `.kind::f8f6f4` follow the FP8 rule: every saved result of the
+/// 2026-12-01 B200 run with one (232 kernels) reproduces under it.
 pub(super) fn umma_rule(model: crate::sim::MmaModel, k: usize, ab: (DType, DType)) -> Option<BlockSum> {
-    let fitted = |t: DType| matches!(t, DType::F16 | DType::BF16 | DType::TF32 | DType::F32) || t.bits() == 8;
+    let fitted = |t: DType| {
+        matches!(t, DType::F16 | DType::BF16 | DType::TF32 | DType::F32)
+            || t.bits() == 8
+            || matches!(t, DType::F6E2M3FN | DType::F6E3M2FN | DType::F4E2M1FN)
+    };
     (model == crate::sim::MmaModel::Blackwell && fitted(ab.0) && fitted(ab.1)).then_some(BlockSum {
         block: k,
         align: 25,
         frac: 23,
         positive_zero: true,
     })
+}
+
+/// A scale factor's value (UE8M0 or UE4M3, decoded) as a term: `sig * 2^exp`, `top` the
+/// exponent of its leading bit. NaN gives [`Term::Nan`].
+fn scale_term(s: f64) -> Term {
+    if s.is_nan() {
+        return Term::Nan;
+    }
+    if s == 0.0 {
+        return Term::Value { neg: false, sig: 0, exp: 0, top: 0 };
+    }
+    let bits = s.to_bits();
+    let m = (bits & ((1 << 52) - 1)) | 1 << 52;
+    let tz = m.trailing_zeros();
+    let (sig, exp) = ((m >> tz) as u128, ((bits >> 52) & 0x7ff) as i32 - 1075 + tz as i32);
+    Term::Value { neg: false, sig, exp, top: exp + bit_length(sig) - 1 }
+}
+
+/// A block-scaled `.kind::mxf8f6f4` `tcgen05.mma` on a B200 (under
+/// [`MmaModel::Blackwell`](crate::sim::MmaModel::Blackwell)): as [`tensor_core_dot`] by
+/// `rule` (one block of the instruction's 32 products, cut 25 bits below the largest), each
+/// product first multiplied, exactly, by its two scale factors (`sfa[i / vec]`,
+/// `sfb[i / vec]`); a product's exponent for the alignment is the sum of its factors' and of
+/// the scale factors' leading exponents. Fitted to the 2026-12-01 B200 run (every value of the
+/// 185 kernels of the kind, 2,125,824, reproduces).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scaled_tensor_core_dot(
+    rule: BlockSum,
+    ab: (DType, DType),
+    acc_ty: DType,
+    c: u64,
+    a: &[u64],
+    b: &[u64],
+    (sfa, sfb, vec): (&[f64], &[f64], usize),
+) -> u64 {
+    let products: Vec<Term> = a
+        .iter()
+        .zip(b)
+        .enumerate()
+        .map(|(i, (&x, &y))| {
+            let scale = product(scale_term(sfa[i / vec]), scale_term(sfb[i / vec]));
+            product(product(term(ab.0, x), term(ab.1, y)), scale)
+        })
+        .collect();
+    // A nonzero sum that is cut to zero (scale factors far below one) gives +0.
+    let nonzero = |t: &Term| matches!(t, Term::Value { sig, .. } if *sig != 0);
+    products.chunks(rule.block.max(1)).fold(c, |acc, chunk| {
+        let d = block_step(rule, acc_ty, acc, chunk);
+        let f = Format::of(acc_ty);
+        let zero = d & !f.sign(true) == 0;
+        if zero && (nonzero(&term(acc_ty, acc)) || chunk.iter().any(nonzero)) { 0 } else { d }
+    })
+}
+
+/// A block-scaled FP4 `tcgen05.mma` (`.kind::mxf4`, `.kind::mxf4nvf4`) on a B200 (under
+/// [`MmaModel::Blackwell`](crate::sim::MmaModel::Blackwell)), Float32 accumulator `c` (bits)
+/// plus the E2M1 products of `a` and `b` (codes). The products of each scale block (`vec`
+/// elements) are summed exactly and multiplied, exactly, by the block's two scale factors
+/// (`sfa[j]`, `sfb[j]`). The block sums and C are aligned in one step to an exponent: the
+/// largest of C's leading exponent and, for each block with a nonzero product (even when its
+/// products cancel), the sum of its scale factors' leading exponents; each is cut toward zero
+/// 35 bits below it, the cut terms are added exactly, and the sum is cut toward zero to
+/// Float32 (an infinity past its range). A NaN operand or scale factor gives the canonical NaN.
+///
+/// Fitted to the 2026-12-01 B200 run: of the 193 kernels of these kinds (2,324,480 values),
+/// 125 reproduce bit for bit; 2,294 values of the other 68 differ, nearly all by one unit
+/// in the last place either way, which this rule does not yet explain.
+pub(super) fn fp4_scaled_tensor_core_dot(c: u64, a: &[u64], b: &[u64], sfa: &[f64], sfb: &[f64], vec: usize) -> u64 {
+    const ALIGN: i32 = 35;
+    let f = Format::F32;
+    let mut infs = (false, false);
+    let mut anchors: Vec<i32> = Vec::new();
+    // (neg, sig, exp) of the nonzero terms.
+    let mut terms: Vec<(bool, u128, i32)> = Vec::new();
+    match term(DType::F32, c) {
+        Term::Nan => return f.nan(),
+        Term::Inf(neg) => {
+            if neg {
+                infs.1 = true
+            } else {
+                infs.0 = true
+            }
+        }
+        Term::Value { neg, sig, exp, top } => {
+            if sig != 0 {
+                anchors.push(top);
+                terms.push((neg, sig, exp));
+            }
+        }
+    }
+    let mut nan = false;
+    for j in 0..a.len().min(b.len()).div_ceil(vec.max(1)) {
+        let range = j * vec..((j + 1) * vec).min(a.len()).min(b.len());
+        // E2M1 products are multiples of 2^-2: summed exactly in those units.
+        let mut sum = 0i128;
+        let mut nonzero = false;
+        for i in range {
+            if let Term::Value { neg, sig, exp, .. } = product(term(DType::F4E2M1FN, a[i]), term(DType::F4E2M1FN, b[i]))
+            {
+                nonzero |= sig != 0;
+                let v = (sig << (exp + 2)) as i128;
+                sum += if neg { -v } else { v };
+            }
+        }
+        let (Term::Value { sig: sa, exp: ea, top: ta, .. }, Term::Value { sig: sb, exp: eb, top: tb, .. }) =
+            (scale_term(sfa[j]), scale_term(sfb[j]))
+        else {
+            nan = true;
+            continue;
+        };
+        if sa == 0 || sb == 0 {
+            continue;
+        }
+        if nonzero {
+            anchors.push(ta + tb);
+        }
+        if sum != 0 {
+            terms.push((sum < 0, sum.unsigned_abs() * sa * sb, ea + eb - 2));
+        }
+    }
+    if nan {
+        return f.nan();
+    }
+    match infs {
+        (true, true) => return f.nan(),
+        (true, false) => return f.inf(false),
+        (false, true) => return f.inf(true),
+        (false, false) => {}
+    }
+    let Some(top) = anchors.into_iter().max() else { return 0 };
+    let q = top - ALIGN;
+    let mut sum = 0i128;
+    for (neg, sig, exp) in terms {
+        // A zero term may carry any exponent: it is cut to zero whatever the shift.
+        let cut = match exp - q {
+            _ if sig == 0 => 0,
+            s if s >= 0 => sig << s,
+            s if s <= -128 => 0,
+            s => sig >> -s,
+        } as i128;
+        sum += if neg { -cut } else { cut };
+    }
+    if sum == 0 {
+        return 0;
+    }
+    let (neg, mut mag) = (sum < 0, sum.unsigned_abs());
+    let msb = q + bit_length(mag) - 1;
+    if msb > f.bias() {
+        return f.inf(neg);
+    }
+    let lsb = msb.max(1 - f.bias()) - 23;
+    if lsb > q {
+        // A sum below the subnormals' last place can need a cut of 128 bits or more: all of it.
+        let s = (lsb - q) as u32;
+        mag = if s >= 128 { 0 } else { mag >> s << s };
+    }
+    // A nonzero sum cut to zero gives +0, as in .kind::mxf8f6f4.
+    if mag == 0 {
+        return 0;
+    }
+    let d = round_pack(neg, mag, q, RoundingMode::Zero, f);
+    if d & !f.sign(true) == 0 { 0 } else { d }
 }
 
 /// The bits of the operand value `x` of type `ty` as [`tensor_core_dot`] takes them: the
@@ -1688,5 +1862,43 @@ mod tests {
         assert_eq!(dmma_step(nc, na, nb), nb | 1 << 51);
         assert_eq!(dmma_step(nc, na, 0), nc | 1 << 51);
         assert_eq!(dmma_step(0, f64::INFINITY.to_bits(), 0), 0xfff8_0000_0000_0000);
+    }
+
+    /// The B200 rules of the FP6 and FP4 operands and of the block-scaled kinds
+    /// (`MmaModel::Blackwell`), fitted to the 2026-12-01 run.
+    #[test]
+    fn blackwell_narrow_and_block_scaled_sums() {
+        let one = 1f32.to_bits() as u64;
+        // FP6 and FP4 have no infinities or NaNs: the largest codes are 7.5, 28 and 6.
+        let rule = umma_rule(crate::sim::MmaModel::Blackwell, 32, (DType::F6E2M3FN, DType::F4E2M1FN)).unwrap();
+        let dot = |ab, a: u64, b: u64| tensor_core_dot(rule, ab, DType::F32, 0, &[a], &[b]);
+        assert_eq!(dot((DType::F6E2M3FN, DType::F4E2M1FN), 0x1f, 0x2), 7.5f32.to_bits() as u64);
+        assert_eq!(dot((DType::F6E3M2FN, DType::F4E2M1FN), 0x1f, 0x7), 168f32.to_bits() as u64);
+        assert!(umma_rule(crate::sim::MmaModel::Ada, 32, (DType::F4E2M1FN, DType::F4E2M1FN)).is_none());
+        // E2M1: 0x2 is 1, 0xa is -1. A block of products that cancel still sets the alignment
+        // by its scale factors (2^30 here): C (2^-10) is cut 35 bits below it.
+        let c = (2f32.powi(-10)).to_bits() as u64;
+        let (big, unit) = (2f64.powi(15), 1.0);
+        let d = fp4_scaled_tensor_core_dot(c, &[0x2, 0x2, 0x2, 0], &[0x2, 0xa, 0x2, 0], &[big, unit], &[big, unit], 2);
+        assert_eq!(d, one);
+        // Without a nonzero product the block does not count: C is kept.
+        let d = fp4_scaled_tensor_core_dot(c, &[0, 0, 0x2, 0], &[0x2, 0xa, 0x2, 0], &[big, unit], &[big, unit], 2);
+        assert_eq!(d, (1.0 + 2f32.powi(-10)).to_bits() as u64);
+        // A NaN scale factor (UE8M0 0xff) gives NaN.
+        assert_eq!(fp4_scaled_tensor_core_dot(0, &[0x2], &[0x2], &[f64::NAN], &[1.0], 32), 0x7fff_ffff);
+        // mxf8f6f4: E4M3 1 times -1 scaled by 2^-127 twice is cut to +0.
+        let rule = BlockSum { block: 32, align: 25, frac: 23, positive_zero: true };
+        let tiny = 2f64.powi(-127);
+        let ab = (DType::F8E4M3FN, DType::F8E4M3FN);
+        assert_eq!(scaled_tensor_core_dot(rule, ab, DType::F32, 0, &[0x38], &[0xb8], (&[tiny], &[tiny], 32)), 0);
+        // Scaled products align by their scale factors: 2^10 plus 2^-10 keeps both, 2^20
+        // plus 2^-10 (30 bits apart) cuts the smaller.
+        let sf = |hi: i32| [2f64.powi(hi), 2f64.powi(-10)];
+        let d =
+            scaled_tensor_core_dot(rule, ab, DType::F32, 0, &[0x38, 0x38], &[0x38, 0x38], (&sf(10), &[1.0, 1.0], 1));
+        assert_eq!(d, (2f32.powi(10) + 2f32.powi(-10)).to_bits() as u64);
+        let d =
+            scaled_tensor_core_dot(rule, ab, DType::F32, c, &[0x38, 0x38], &[0x38, 0x38], (&sf(20), &[1.0, 1.0], 1));
+        assert_eq!(d, (2f32.powi(20)).to_bits() as u64);
     }
 }

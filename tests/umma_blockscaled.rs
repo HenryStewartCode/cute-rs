@@ -1046,10 +1046,12 @@ fn pair_m128_sfb_layouts_put_each_half_of_n_where_it_is_read() {
             for kb in 0..kbs {
                 for f in 0..nsf {
                     let sf = kb * nsf + f;
-                    let (lane, col, byte) = (ii % 32 + 64 * h, sf / 4 * (n / 64) + ii / 32, sf % 4);
+                    // N = 64 leaves every other column empty (scale factors at an even column).
+                    let (lane, col, byte) = (ii % 32 + 64 * h, sf / 4 * (n / 64).max(2) + ii / 32, sf % 4);
                     let t = sf_at(&tmem, i, vec * f + 3, 0, kb);
                     assert_eq!(t, (lane << 18) + 4 * col + byte, "N = {n}: tmem column {i} factor {sf}");
-                    assert_eq!(sf_at(&tmem, i + n, vec * f, 0, kb), t + (32 << 18), "the copy of column {i}");
+                    // The copies follow N's rows, padded to 128 for N = 64.
+                    assert_eq!(sf_at(&tmem, i + n.max(128), vec * f, 0, kb), t + (32 << 18), "the copy of column {i}");
                     let want = 1024 * (col / 4) + 512 * h + 16 * (ii % 32) + 4 * (col % 4) + byte;
                     assert_eq!(sf_at(&stage, i, vec * f, 0, kb), want, "N = {n}: smem column {i} factor {sf}");
                 }
@@ -1062,4 +1064,68 @@ fn pair_m128_sfb_layouts_put_each_half_of_n_where_it_is_read() {
         utils::make_smem_layout_sfb(&mma, (128, 128, 64), 16, 1);
     }));
     assert!(e.contains("2x2") && e.contains("columns"), "{e}");
+}
+
+/// Every SM100 scale-factor TMEM layout the library builds puts each k-block's SFA and SFB at
+/// an even column (a B200 faults with a misaligned address otherwise, 2026-12-01): one CTA and
+/// a pair (M = 128 and 256), every N from 8 to 256 in steps of 8 the atom takes, NVF4 (16- and
+/// 32-element vectors), MXF4 and MXF8F6F4, and tile K of one to eight MMAs.
+#[test]
+fn library_scale_factor_layouts_put_every_k_block_at_an_even_column() {
+    use OperandMajorMode::K;
+    let s = OperandSource::SMEM;
+    let quiet =
+        |f: &dyn Fn() -> Option<MmaAtom>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let (mut checked, mut odd) = (0, Vec::new());
+    for (g, ms) in [(CtaGroup::ONE, [128, 128]), (CtaGroup::TWO, [128, 256])] {
+        for m in ms {
+            for n in (8..=256).step_by(8) {
+                let atoms: [(&dyn Fn() -> Option<MmaAtom>, usize); 4] = [
+                    (&|| Some(MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), g, s).into()), 16),
+                    (&|| Some(MmaMXF4NVF4Op::new(DType::F8E8M0FNU, (m, n), g, s).into()), 32),
+                    (&|| Some(MmaMXF4Op::new((m, n), g, s).into()), 32),
+                    (&|| Some(MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (m, n), g, s, K, K).into()), 32),
+                ];
+                for (make, vec) in atoms {
+                    let Some(atom) = quiet(make) else { continue };
+                    let kb = atom.shape_mnk()[2];
+                    for kt in 1..=8 {
+                        let tiler = (m, n, kb * kt);
+                        let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
+                        let Some(layouts) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let (la, lb) = lib_sf_layouts(
+                                &mma,
+                                Case { m, n, k: kb * kt, vec, ..case(m, n, kb, (Fmt::E2M1, Fmt::E2M1), true, vec) },
+                            );
+                            (
+                                utils::make_tmem_layout_sfa(&mma, tiler, vec, &la),
+                                utils::make_tmem_layout_sfb(&mma, tiler, vec, &lb),
+                            )
+                        }))
+                        .ok() else {
+                            continue;
+                        };
+                        for (what, l) in [("SFA", &layouts.0), ("SFB", &layouts.1)] {
+                            for j in 0..l.mode(2).size() {
+                                let col = (sf_at(l, 0, 0, 0, j) & ((1 << 18) - 1)) / 4;
+                                checked += 1;
+                                if !col.is_multiple_of(2) {
+                                    odd.push(format!(
+                                        "{what} {:?} M={m} N={n} K={} k-block {j}: column {col}",
+                                        g,
+                                        kb * kt
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::panic::set_hook(hook);
+    println!("{checked} k-block addresses checked");
+    assert!(checked > 1000 && odd.is_empty(), "{checked} checked; odd columns: {odd:#?}");
 }

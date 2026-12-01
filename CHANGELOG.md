@@ -6,6 +6,14 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- A vector store to shared memory was emitted with its element's alignment. With LLVM 21 that
+  makes the NVPTX backend drop the conversion of a stored vector of converted values (Float32
+  to Float16 or BFloat16): an `autovec_copy` of converted values could store unconverted bits.
+  Such stores carry the vector's alignment now (`tests/narrowing_vector_store.rs`).
+- `make_tmem_layout_sfb` and `make_smem_layout_sfb` for a CTA pair with M = 128 and N = 64 put
+  scale factors at odd columns of tensor memory, which a B200 refuses with a misaligned-address
+  error; B's factors are padded to 128 rows there. The simulator refuses an odd column.
+- `tests/gpu_tcgen05_n_steps.rs` read no verdict from the cases it spawned.
 - `gen_outputs.py` recorded none of the `hopper_gemm` cases after the previous change to it (an
   undefined name), and asked the device for its cluster count before a CUDA context existed.
 - The simulator read the sparsity metadata of the sm_120 sparse block-scaled warp MMA where
@@ -120,6 +128,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- From a B200 on 2026-12-01 (`docs/testing.md`): 95 more output runs compared with CuTe DSL's
+  builds (83 identical, 12 by rounding), the FlashInfer Blackwell prefill check (43 cases, all
+  within their rule), the speed table with `elect.sync`, and the probes of scale-factor columns
+  and of N (`sf_column_offsets` in `tests/gpu_tcgen05_probe.rs`).
 - `docs/toolchain-quirks.md`: pattern 9 (`bfe.u32` on an H100) is a fault of `ptxas`, which puts a
   per-thread value in a uniform register; `scripts/toolchain-quirks/bfe_uniform.ptx` is a
   93-line reproducer of it.
@@ -147,8 +159,9 @@ No version has been tagged yet; 0.1.0 will be the first.
   (`CUTE_RS_RANDOM_TCGEN05_FORMS=all`), and a candidate tenth compiler pattern in
   `scripts/toolchain-quirks/`.
 - `make_tmem_layout_sfb` and `make_smem_layout_sfb` for a CTA pair's M = 128 block-scaled MMA:
-  B's scale factors by the column within each half of N, where a B200 reads them. Simulated;
-  the device test is `pair_m128_library_scale_factors_on_a_b200` in `tests/umma_blockscaled.rs`.
+  B's scale factors by the column within each half of N, where a B200 reads them. The
+  device test is `pair_m128_library_scale_factors_on_a_b200` in `tests/umma_blockscaled.rs`; on
+  a B200 all its cases give the reference (after the N = 64 fix above).
 - `cute-flashinfer`, MLA: FlashInfer's 2-stage KV pipelines with 32- and 64-token tiles
   (`SmemConfig`), and `kernel_unmerged`, the kernel without the fused merge or the grid barrier,
   for callers that merge the partial states themselves.
@@ -251,6 +264,13 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- The Blackwell epilogue (`epilogue_tma_store`) stores 16-byte vectors where its store atom is
+  the plain one: the dense GEMM is 704 machine instructions where it was 960. Timed from a
+  trial build on a B200 it was worth 0 to 3%; this form has not run on a GPU.
+- `MmaModel::Blackwell` has rules for three more forms, fitted to 2,984 random kernels run on a
+  B200: FP6 and FP4 operands of `kind::f8f6f4` and `kind::mxf8f6f4` reproduce the device bit
+  for bit; `kind::mxf4` and `kind::mxf4nvf4` in 125 of 193 kernels, and to one unit in the last
+  place in the rest.
 - `examples/hopper_fmha.rs`: the softmax's 2^x is the fast-math `exp2` (`ex2.approx.ftz.f32`), as in
   the original. Without `.ftz` ptxas guarded every exponential against subnormals; on an H100
   the FMHA forward takes 0.59 ms where it took 0.79 (not causal) and 0.37 where it took 0.51
@@ -260,13 +280,16 @@ No version has been tagged yet; 0.1.0 will be the first.
   behind that test in a loop over lanes: the dense tcgen05 GEMM's k-tile loop goes from 195
   machine instructions to 96. On an sm_120 card `elect.sync` picks the same lane. PTX for
   older targets and from `to_mlir` is unchanged (`MlirOptions::elect_sync`). On an H100 the
-  Hopper device tests pass with it and no time moves; not yet run or timed on a B200.
+  Hopper device tests pass with it and no time moves. On a B200 the dense GEMM is 2 to 6%
+  behind CuTe DSL's build with it, where it was 23 to 45%.
 - The tcgen05 sparse atoms partition A in logical K (`(128,32)` for K = 32), as CuTe DSL does;
   the sparse kernels' PTX is unchanged. `make_fragment_a` refuses a tile that counts logical K
   on a plain tensor.
-- A block-scaled tcgen05 MMA takes N in steps of 8 (16 for a CTA pair) whatever B's major mode
-  and A's source, as CuTe DSL and C++ CuTe do; it took 16 for an 8-bit MN-major B with A in
-  tensor memory.
+- The N a tcgen05 MMA takes is what a B200 takes (`tests/gpu_tcgen05_n_steps.rs`, 76 shapes on
+  the device): steps of 8, or 16 where B is 8-bit and MN-major and for Int8 above 32; 16 and 32
+  for a CTA pair. The atoms and `prims` agree with each other, and the simulator refuses what
+  the device rejects. CuTe DSL and C++ CuTe take 8 for the block-scaled kind with an 8-bit
+  MN-major B.
 - `math::erf` for Float32 is a new method at about a quarter of the cost (35 PTX lines against
   128, no division): at most 1.143 ulp from the true value, measured over all 2^32 inputs
   (`tests/erf_f32.rs`). Its fast mode takes `ex2.approx` and is within 1.7 ulp. Float64 is

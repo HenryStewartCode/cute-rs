@@ -42,7 +42,7 @@ use super::LayoutEnum;
 use super::sm100::{default_tmem_warp_shape_mn, get_smem_layout_atom_ab};
 use crate::arch::{FenceProxyKind, FenceProxyOptions, SharedSpace, fence_proxy_with};
 use crate::atom::copy::{
-    CopyAtom, CopyElem, CopyOp, R2GAttrs, TiledCopy, copy, copy_if, make_copy_atom, make_tiled_copy_d,
+    CopyAtom, CopyElem, CopyOp, R2GAttrs, TiledCopy, autovec_copy, copy, copy_if, make_copy_atom, make_tiled_copy_d,
 };
 use crate::control::if_;
 use crate::ir::{CacheEvictionPriority, DType, TmemShape};
@@ -582,7 +582,8 @@ pub fn epilogue_smem_copy_and_partition<Acc: Numeric, C: Numeric>(
 /// 2. the conversion to C's type and `epilogue_op` (a closure over the
 ///    [`TensorSsa`] of the subtile's registers);
 /// 3. the store to shared memory stage `(num_tiles_executed * subtiles +
-///    subtile) % num_c_stage` ([`get_smem_store_op`]);
+///    subtile) % num_c_stage` ([`get_smem_store_op`]; its plain one-element
+///    store becomes [`autovec_copy`], 16-byte stores where the layouts allow);
 /// 4. `fence.proxy.async.shared::cta` and the epilogue warps' named barrier
 ///    (`epilog_sync_bar_id`, 32 threads per warp), then the first epilogue
 ///    warp issues the TMA store, commits it and waits (`c_pipeline`)
@@ -670,7 +671,15 @@ pub fn epilogue_tma_store<Acc: Numeric, C: Numeric, G: CopyElem<C>, P: Pipeline>
 
         // Store C to shared memory.
         let c_buffer = (num_prev_subtiles + subtile_idx as i32) % (cfg.num_c_stage as i32);
-        copy(&tiled_copy_r2s, &t_rs_r_c, &slice_after(&t_rs_s_c, 3, &[c_buffer.into()]));
+        let t_rs_s_c_stage = slice_after(&t_rs_s_c, 3, &[c_buffer.into()]);
+        if matches!(tiled_copy_r2s.atom().op(), CopyOp::Universal { .. }) {
+            // The plain one-element store: each thread's registers go to its own partition,
+            // so the widest vectors both allow (16 bytes for 16-bit C) store the same values
+            // in fewer instructions. stmatrix moves values between lanes and stays a copy.
+            autovec_copy(&t_rs_r_c, &t_rs_s_c_stage);
+        } else {
+            copy(&tiled_copy_r2s, &t_rs_r_c, &t_rs_s_c_stage);
+        }
         // The shared memory stores must be visible to the TMA store.
         fence_proxy_with(
             FenceProxyKind::AsyncShared,

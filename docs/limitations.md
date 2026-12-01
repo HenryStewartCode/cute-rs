@@ -14,7 +14,9 @@
     that holds the accumulator's element. The simulator reads them so, and
     `make_tmem_layout_sfb` and `make_smem_layout_sfb` lay the factors out so (C++ CuTe's 2x2
     atom), for N of 64, 128 or 256 and factor counts that fill whole groups of four columns.
-    A GEMM staged this way gives the reference in the simulator; it has not run on a B200.
+    A GEMM staged this way gives the reference on a B200 for each of those N. The device wants
+    scale factors at an even column of tensor memory, so for N = 64 B's factors are padded to
+    128 rows and take twice the columns.
     For N of 64 and 128 the shared-memory layout interleaves k-blocks within rows, so a TMA
     load from the global layout is not a single box there.
   * Corrected in the simulator, and checked against the device's saved outputs:

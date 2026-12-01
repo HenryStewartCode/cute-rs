@@ -477,7 +477,7 @@ pub fn tcgen05_mma(
     };
     let a_tmem = matches!(a, MmaOperandA::Tmem(_));
     let mut kind = decode("tcgen05_mma", mma_kind.data_kind(), idesc, cta_group, a_tmem, false, None, prims);
-    if let Err(why) = super::descriptors::check_shape(kind.kind, kind.m, kind.n, cta_group) {
+    if let Err(why) = super::descriptors::check_shape(kind.kind, kind.m, kind.n, cta_group, kind.trans_b) {
         panic!("cute::prims::tcgen05_mma: {why}");
     }
     // .collector::b::* is the sm_107 form.
@@ -662,7 +662,7 @@ pub fn tcgen05_mma_sp_block_scale(
     };
     let idesc = idesc.into().0;
     let mut kind = decode(what, data, idesc, cta_group, a_tmem, true, Some((sv, k / sv.count())), prims);
-    if let Err(why) = super::descriptors::check_shape(kind.kind, kind.m, kind.n, cta_group) {
+    if let Err(why) = super::descriptors::check_shape(kind.kind, kind.m, kind.n, cta_group, kind.trans_b) {
         panic!("cute::prims::{what}: {why}");
     }
     if let Some(bop) = options.b_collector_op {

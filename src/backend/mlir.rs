@@ -1775,6 +1775,26 @@ impl Emitter<'_> {
             Op::Store { values, buffer, index, .. } if self.ir.buffer(*buffer).space.raw().is_some() => {
                 self.raw_access(indent, inst, values, *buffer, *index, false)
             }
+            Op::Store { values, buffer, index, .. }
+                if values.len() > 1
+                    && self.ir.buffer(*buffer).space == MemSpace::Shared
+                    && self.ir.dtype(values[0]) != DType::Bool =>
+            {
+                // A vector store to shared memory is an `llvm.store` through the element's
+                // address, aligned to the vector's size, which the builder proved. As a
+                // `vector.store` on the workgroup memref it would keep only the element's
+                // alignment: the pass that keeps vector alignment
+                // (`convert-vector-to-llvm{use-vector-alignment=1}`) runs before the
+                // workgroup address space has an LLVM type, so `convert-gpu-to-nvvm` lowers
+                // it instead, with element alignment. Besides splitting the vector where
+                // LLVM cannot prove the address aligned, that under-aligned store miscompiles
+                // in LLVM 21: a store of `fptrunc <8 x float> to <8 x half>` (which LLVM's
+                // SLP vectorizer forms from per-element conversions) with alignment 2 or 4
+                // becomes 16-bit stores of the Float32 bits, unconverted, at wrong offsets.
+                let elem = self.ir.dtype(values[0]);
+                let addr = self.address(indent, *buffer, elem, *index);
+                self.ptr_access(indent, inst, values, &addr, MemSpace::Shared, values.len() * elem.bytes(), false)
+            }
             Op::Load { results, buffer, index, .. } => {
                 let elem = self.ir.dtype(results[0]);
                 let ix = self.index(indent, *index);

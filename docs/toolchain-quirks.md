@@ -427,13 +427,14 @@ H100 it is wrong through the JIT and at `ptxas -O3`, in the same 30 values, and 
 
 ## 10. Candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch
 
-**Seen once, not reduced.** [`rk_4_909.ptx`](../scripts/toolchain-quirks/rk_4_909.ptx)
+**Seen on two B200s, with the driver's JIT only; not reduced.** [`rk_4_909.ptx`](../scripts/toolchain-quirks/rk_4_909.ptx)
 (sm_100a), a generated kernel (seed 4, index 909, `CUTE_RS_RANDOM_ARCH=sm_100a`), in the
 random-kernel run on the B200 of 2026-11-30 and again when that kernel was run alone there
 (`gpu-results/b200-20261130/sim/rk/rk-909/`, with its saved buffers). The file is the PTX of
 the kernel made on that pod with the run's toolchain and options; the run loaded it with the
-driver's JIT. It has not been through `ptxas` at any level, and nothing here has been run
-since. The instructions around the results that differ:
+driver's JIT. On 2026-12-01, on another B200, the runner showed it again through the JIT
+(20 of 20 recorded elements) and not from `ptxas` 12.8, at `-O3` or at `-O0`: the driver's
+compiler makes it and `ptxas` 12.8 does not. The instructions around the results that differ:
 
 ```
 @%p6 bra    $L__BB0_5;
@@ -479,7 +480,7 @@ reduced; B200 only; through the driver's JIT only.**
 | 7 | sm_90: `cvt.rzi.s16` result in a signed use | generated only (reduced); H100 only; the SASS compares 32 bits | yes, of the compiler |
 | 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | stand-alone; H100 only; the `abs` folded into `F2F` as `\|x\|` | no: the ISA leaves the NaN unspecified |
 | 9 | sm_90: `bfe.u32` of a constant | reduced to 93 lines; H100 only; only optimised code, which puts a per-thread value in a uniform register | yes, of the compiler |
-| 10 | candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch | generated only, seen once, not reduced; B200 only; driver JIT only | not judged yet |
+| 10 | candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch | generated only, seen on two B200s, not reduced; B200 only; the driver's JIT only, not `ptxas` 12.8 | not judged yet |
 
 On the H100 every pattern the runner runs shows with the driver's JIT and with `ptxas -O3`,
 and none with `ptxas -O0` ([above](#on-an-h100-80gb-hbm3-2026-11-30)).

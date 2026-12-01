@@ -719,6 +719,29 @@ impl<'a> Machine<'a> {
                     let (nsf, nb, sub) = (kind.scale_factors(), sf_b_rows(kind), lane / 32);
                     let (ia, ib) = (sub * (m / v) + row % (m / v), sub * nb + j % nb);
                     let vec = sc.vec as usize;
+                    // A B200's rule (MmaModel::Blackwell), fitted to the dense block-scaled
+                    // kinds with K = 32 and 64 only.
+                    if self.opts.mma_model == crate::sim::MmaModel::Blackwell
+                        && !kind.sparse
+                        && !sc.k96
+                        && kind.acc == DType::F32
+                    {
+                        use super::float::operand_bits;
+                        let x: Vec<u64> = ar.iter().map(|&x| operand_bits(kind.a, x).1).collect();
+                        let y: Vec<u64> = bc.iter().map(|&y| operand_bits(kind.b, y).1).collect();
+                        let fa: Vec<f64> = (0..kk.div_ceil(vec)).map(|q| sa[ia * nsf + q]).collect();
+                        let fb: Vec<f64> = (0..kk.div_ceil(vec)).map(|q| sb[ib * nsf + q]).collect();
+                        let c = from_f32(kind.acc, acc);
+                        let bits = if matches!(kind.kind, UmmaDataKind::Mxf4 | UmmaDataKind::Mxf4Nvf4) {
+                            super::float::fp4_scaled_tensor_core_dot(c, &x, &y, &fa, &fb, vec)
+                        } else {
+                            let rule = super::float::BlockSum { block: kk, align: 25, frac: 23, positive_zero: true };
+                            let ab = (operand_bits(kind.a, 0.0).0, operand_bits(kind.b, 0.0).0);
+                            super::float::scaled_tensor_core_dot(rule, ab, kind.acc, c, &x, &y, (&fa, &fb, vec))
+                        };
+                        out.push((blk, lane, col, bits as u32));
+                        continue;
+                    }
                     acc = super::blockscale::block_scaled_dot(
                         acc,
                         kk,
@@ -1096,6 +1119,18 @@ impl<'a> Machine<'a> {
         if lane0 != 0 {
             return Err(self.err(
                 format!("{name}: {what}'s TMEM address {addr:#x} has lane {lane0}; the scale factors start at lane 0"),
+                Some(t),
+            ));
+        }
+        // A B200 faults (misaligned address) with SFA or SFB at an odd column, for one CTA and a
+        // pair, M = 128 and 256, N = 64 to 256; columns 2 and 42 are fine (2026-12-01,
+        // `sf_column_offsets` in tests/gpu_tcgen05_probe.rs).
+        if col0 % 2 != 0 {
+            return Err(self.err(
+                format!(
+                    "{name}: {what}'s TMEM address {addr:#x} is at column {col0}; the scale factors start at an even \
+                     column (a B200 reports a misaligned address otherwise)"
+                ),
                 Some(t),
             ));
         }

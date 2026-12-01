@@ -81,11 +81,22 @@ fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> 
 /// One NVF4 MMA (K = 64, four UE4M3 factors per row) of `(m, n)`, the factors written word by
 /// word from `sfa`/`sfb` (`[cta][lane][column]`, `SFC` columns each).
 fn sf_kernel(m: usize, n: usize, pair: bool) -> Kernel {
+    sf_kernel_at(m, n, pair, (0, 0))
+}
+
+/// [`sf_kernel`] with the MMA's SFA and SFB addresses `off` columns past the written regions'
+/// first columns (for `sf_column_offsets`).
+fn sf_kernel_at(m: usize, n: usize, pair: bool, off: (usize, usize)) -> Kernel {
     let v = if pair { 2 } else { 1 };
     let (ma, nb, k, kb) = (m / v, n / v, 64usize, 32usize);
     let group = if pair { CtaGroup::TWO } else { CtaGroup::ONE };
     let op = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), group, OperandSource::SMEM);
-    Kernel::builder(format!("sf_probe_{m}x{n}_{v}")).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
+    let name = if off == (0, 0) {
+        format!("sf_probe_{m}x{n}_{v}")
+    } else {
+        format!("sf_probe_{m}x{n}_{v}_{}_{}", off.0, off.1)
+    };
+    Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         let ga = param_tensor::<u8>("a", Layout::new((m, kb), (kb, 1)));
         let gb = param_tensor::<u8>("b", Layout::new((n, kb), (kb, 1)));
         let gsfa = param_tensor::<u32>("sfa", Layout::col_major(v * 128 * SFC));
@@ -135,8 +146,8 @@ fn sf_kernel(m: usize, n: usize, pair: bool) -> Kernel {
         let fb = mma.make_fragment_b(&tiled_divide(&sb, (nb, k)));
         if_(warp.eq(0) & rank.eq(0), || {
             mma.set(Field::ACCUMULATE, false);
-            let sfa = make_tensor(tmem_sf.clone() + (4 * sfa_col) as i32, Layout::col_major(1));
-            let sfb = make_tensor(tmem_sf.clone() + (4 * sfb_col) as i32, Layout::col_major(1));
+            let sfa = make_tensor(tmem_sf.clone() + (4 * (sfa_col + off.0)) as i32, Layout::col_major(1));
+            let sfb = make_tensor(tmem_sf.clone() + (4 * (sfb_col + off.1)) as i32, Layout::col_major(1));
             gemm(&mma, &acc, (&fa.slice((.., .., 0)), &sfa), (&fb.slice((.., .., 0)), &sfb), &acc);
             let mask = pair.then(|| Int16::from(0b11i16));
             if_(elect_one(), || tcgen05::commit(&mbar, mask, group));
@@ -288,6 +299,22 @@ fn the_simulator_reads_scale_factors_where_a_b200_does() {
     }
 }
 
+/// What `sf_column_offsets` found on a B200 (2026-12-01): scale factors at an even column run,
+/// at an odd one the device reports a misaligned address and the simulator refuses them.
+#[test]
+fn the_simulator_refuses_scale_factors_at_an_odd_column_as_a_b200_does() {
+    for &(m, n, pair, off) in SF_OFFSET_CASES {
+        let kernel = sf_kernel_at(m, n, pair, off);
+        let launch = |cfg, args: &mut [KernelArg]| kernel.simulate(cfg, args).map(|_| ()).map_err(|e| e.to_string());
+        let got = sf_offset_once(&launch, m, n, pair);
+        if off.0 % 2 == 0 && off.1 % 2 == 0 {
+            assert_eq!(got, "120 everywhere", "{m}x{n} pair={pair} {off:?}");
+        } else {
+            assert!(got.contains("even column") && got.contains("misaligned"), "{m}x{n} pair={pair} {off:?}: {got}");
+        }
+    }
+}
+
 #[test]
 fn the_simulator_writes_an_m64_d_at_lane_16_where_a_b200_does() {
     assert_eq!(lane_map(&simulate(&lane_kernel(0))), (0..64).map(|r| 32 * (r / 16) + r % 16).collect::<Vec<_>>());
@@ -307,6 +334,91 @@ fn sf_placement() {
         let kernel = sf_kernel(m, n, pair);
         let loaded = dev.load(&kernel);
         sf_probe(&|cfg, args| _ = loaded.launch(cfg, args), m, n, pair, out.as_deref());
+    }
+}
+
+/// The cases of `sf_column_offsets`: `(m, n, pair, (SFA offset, SFB offset))`.
+const SF_OFFSET_CASES: &[(usize, usize, bool, (usize, usize))] = &[
+    (128, 64, true, (0, 0)),
+    (128, 64, true, (0, 1)),
+    (128, 64, true, (0, 2)),
+    (128, 64, true, (0, 3)),
+    (128, 64, true, (1, 0)),
+    (128, 128, true, (0, 1)),
+    (128, 128, true, (0, 2)),
+    (128, 128, true, (1, 0)),
+    (128, 256, true, (0, 1)),
+    (128, 256, true, (0, 2)),
+    (256, 128, true, (0, 1)),
+    (128, 64, false, (0, 1)),
+    (128, 128, false, (1, 1)),
+];
+
+/// One launch of `sf_kernel_at` with every factor 1.0: "120 everywhere" or what went wrong.
+fn sf_offset_once(
+    launch: &dyn Fn(LaunchConfig, &mut [KernelArg]) -> Result<(), String>,
+    m: usize,
+    n: usize,
+    pair: bool,
+) -> String {
+    let v = if pair { 2 } else { 1 };
+    let cfg = if pair {
+        LaunchConfig::new([2, 1, 1], [128, 1, 1]).with_cluster([2, 1, 1])
+    } else {
+        LaunchConfig::new([1, 1, 1], [128, 1, 1])
+    };
+    let codes = [1u8, 2, 4, 6];
+    let a: Vec<u8> = (0..m * 32).map(|i| codes[(i % 32) / 8] * 0x11).collect();
+    let sf = vec![0x3838_3838u32; v * 128 * SFC];
+    let mut args = vec![
+        KernelArg::buffer(&a),
+        KernelArg::buffer(&vec![0x22u8; n * 32]),
+        KernelArg::buffer(&sf),
+        KernelArg::buffer(&sf),
+        KernelArg::buffer(&vec![0f32; m * n]),
+    ];
+    if let Err(e) = launch(cfg, &mut args) {
+        return format!("faulted: {e}");
+    }
+    let bad = args[4].to_vec::<f32>().iter().filter(|&&x| x != 120.0).count();
+    if bad == 0 { "120 everywhere".into() } else { format!("{bad} of {} outputs differ from 120", m * n) }
+}
+
+/// Whether a block-scaled MMA takes SFA and SFB addresses at any TMEM column (2026-12-01,
+/// after a pair's M = 128, N = 64 GEMM with the library's layouts faulted with a misaligned
+/// address). One case per process (`CUTE_RS_PROBE_CASE=m,n,pair,sfa_off,sfb_off`): a fault
+/// spoils the context.
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "a probe for a B200, run by hand"]
+fn sf_column_offsets() {
+    let Some(dev) = gpu_device::device(10, "sf_column_offsets") else { return };
+    if let Ok(spec) = std::env::var("CUTE_RS_PROBE_CASE") {
+        let f: Vec<usize> = spec.split(',').map(|x| x.parse().unwrap()).collect();
+        let (m, n, pair, off) = (f[0], f[1], f[2] == 1, (f[3], f[4]));
+        let kernel = sf_kernel_at(m, n, pair, off);
+        let options = CompileOptions::new().gpu_arch(Arch::Sm100a);
+        let compiled = kernel.compile_with(&dev.tc, &options).unwrap();
+        let function = dev.ctx.load(&compiled).unwrap();
+        let launch = |cfg, args: &mut [KernelArg]| {
+            dev.ctx.launch(&kernel, &function, cfg, args).map(|_| ()).map_err(|e| e.to_string())
+        };
+        println!("SFCOL {spec} {}", sf_offset_once(&launch, m, n, pair));
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    for &(m, n, pair, (oa, ob)) in SF_OFFSET_CASES {
+        let spec = format!("{m},{n},{},{oa},{ob}", u8::from(pair));
+        let o = std::process::Command::new(&exe)
+            .args(["sf_column_offsets", "--exact", "--ignored", "--nocapture", "--test-threads", "1"])
+            .env("CUTE_RS_PROBE_CASE", &spec)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let tag = format!("SFCOL {spec} ");
+        let got = stdout.lines().find_map(|l| l.split_once(&tag).map(|(_, v)| v.to_string()));
+        let got = got.unwrap_or_else(|| format!("no verdict: {}", String::from_utf8_lossy(&o.stderr).trim()));
+        println!("M={m} N={n} pair={pair} SFA +{oa} SFB +{ob} columns: {got}");
     }
 }
 

@@ -299,10 +299,13 @@ pub fn make_smem_layout_sfa(
 /// (B's columns `0..N/2`) and the next 512 for lanes 64 to 95 (columns `N/2..N`). For N =
 /// 256 that is two [`BlockScaledBasicChunk`]s per four factors, one per half of N; for N =
 /// 64 and 128 the next k-blocks fill the rest of each row (TMEM column `i / 32` of the
-/// k-block's columns, packed as CuTe C++ packs them). N must be 64, 128 or 256, K a
-/// multiple of four factor vectors, and the tile's factors must fill whole groups of four
-/// TMEM columns (a multiple of 4, 8 or 16 factors per row for a tile N of 256, 128 or
-/// 64; otherwise the layouts panic).
+/// k-block's columns, packed as CuTe C++ packs them). For N = 64 the rows are padded to 128
+/// (as for one CTA), rows 64 to 127 taking the column after the real ones: a B200 faults
+/// with a misaligned address when the MMA's SFB address is at an odd TMEM column
+/// (2026-12-01), which a k-block at every column would need. N must be 64, 128 or 256, K a
+/// multiple of four factor vectors, and the tile's
+/// factors must fill whole groups of four TMEM columns (a multiple of 4 factors per row
+/// for N = 256, 8 for 64 and 128; otherwise the layouts panic).
 #[track_caller]
 pub fn make_smem_layout_sfb(
     tiled_mma: &crate::TiledMma,
@@ -408,21 +411,35 @@ impl Sfb2x2 {
         );
         let (rest_n, rest_k) = (n / n_inst, k / k_inst);
         // The factors fill each column's four bytes, k-blocks first, then the next N / 64
-        // columns; the copy writes four columns at a time.
-        let cols = n_inst / 64 * rest_n * rest_k * nsf / 4;
+        // columns (two for N = 64, padded to 128 rows); the copy writes four columns at a time.
+        let cols = (n_inst / 64).max(2) * rest_n * rest_k * nsf / 4;
         assert!(
             cols.is_multiple_of(4),
             "cute: {what}: a CTA pair's M = 128 MMA (the 2x2 data path) with N = {n_inst}: the B scale factors of \
              the ({n}, {k}) tile take {cols} TMEM columns, but the .64x128b.warpx2::01_23 copy that stages them writes \
              4 columns at a time; use a tile with a multiple of {} factors per row",
-            (1024 / n).max(1)
+            16 / (n_inst / 64).max(2)
         );
         Sfb2x2 { n_inst, sf_vec_size, nsf, rest_n, rest_k }
     }
 
     /// The atom in the logical `lane + 128 * byte` space, with the replica mode or without.
+    ///
+    /// For N = 64 the 64 rows are padded to 128, as B's scale factors are for one CTA: rows 64
+    /// to 127 take the column after the real ones (`((32, 2), 2)` with the half of N 64 lanes
+    /// on and the padding a column on), so each group of k-blocks starts at an even column. A
+    /// B200 faults with a misaligned address when the MMA's SFB address is at an odd TMEM
+    /// column (2026-12-01), which one column per group would need.
     fn atom(&self, replica: bool) -> Layout {
-        let (h, vs, nsf) = (self.n_inst / 64, self.sf_vec_size, self.nsf);
+        let (vs, nsf) = (self.sf_vec_size, self.nsf);
+        if self.n_inst == 64 {
+            return if replica {
+                Layout::new((((32, 2), 2, 2), (vs, nsf)), (((1, 64), 512, 32), (0, 128)))
+            } else {
+                Layout::new((((32, 2), 2), (vs, nsf)), (((1, 64), 512), (0, 128)))
+            };
+        }
+        let h = self.n_inst / 64;
         if replica {
             Layout::new((((32, h), 2, 2), (vs, nsf)), (((1, 512), 64, 32), (0, 128)))
         } else {

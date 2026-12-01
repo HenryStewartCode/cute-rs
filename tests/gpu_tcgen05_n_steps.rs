@@ -20,41 +20,46 @@
 //! (the PTX did not load or did not compile). With `ptxas` on `PATH` (or in
 //! `/usr/local/cuda/bin`) each case is also assembled for sm_100a and `ptxas`'s answer printed.
 //!
-//! The disputed cases (one CTA, A K-major; "yes" takes the shape):
+//! The disputed cases (one CTA, A K-major; "yes" takes the shape), with what a B200 did on
+//! 2026-12-01:
 //!
-//! | Case | Form | N | CuTe DSL 4.8.1 | C++ CuTe 4.8.1 | cute-rs atom | cute-rs `prims` |
-//! | --- | --- | --- | --- | --- | --- | --- |
-//! | `i8_m128_n24` | `.kind::i8`, B K-major, M = 128 | 24 | yes | no | yes | no |
-//! | `i8_m64_n24` | the same, M = 64 | 24 | yes | no | yes | no |
-//! | `i8_m128_n40` | the same, M = 128 | 40 | yes | no | no | no |
-//! | `i8_m128_n8_bmn` | `.kind::i8`, B MN-major | 8 | no | yes | no | yes |
-//! | `f8f6f4_m128_n24_bmn` | `.kind::f8f6f4` E4M3, B MN-major | 24 | no | no | no | yes |
-//! | `f16_ts_m128_n24` | `.kind::f16`, A in tensor memory, M = 128 | 24 | yes | no | yes | yes |
-//! | `f16_ts_m128_n8` | the same | 8 | yes | no | yes | yes |
+//! | Case | Form | N | CuTe DSL 4.8.1 | C++ CuTe 4.8.1 | B200 |
+//! | --- | --- | --- | --- | --- | --- |
+//! | `i8_m128_n24` | `.kind::i8`, B K-major, M = 128 | 24 | yes | no | runs |
+//! | `i8_m64_n24` | the same, M = 64 | 24 | yes | no | runs |
+//! | `i8_m128_n40` | the same, M = 128 | 40 | yes | no | faults |
+//! | `i8_m128_n8_bmn` | `.kind::i8`, B MN-major | 8 | no | yes | faults |
+//! | `f8f6f4_m128_n24_bmn` | `.kind::f8f6f4` E4M3, B MN-major | 24 | no | no | faults |
+//! | `f16_ts_m128_n24` | `.kind::f16`, A in tensor memory, M = 128 | 24 | yes | no | runs |
+//! | `f16_ts_m128_n8` | the same | 8 | yes | no | runs |
+//! | `mxf8f6f4_m128_n24_bmn` | `.kind::mxf8f6f4.block_scale` E4M3, B MN-major, factors 1 | 24 | yes | yes | faults |
 //!
-//! and the known-good neighbours, which all four take: `i8_m128_n16`, `i8_m128_n48`,
-//! `i8_m128_n16_bmn`, `f8f6f4_m128_n16_bmn`, `f16_ts_m128_n32` and `f16_ss_m128_n24` (A in
-//! shared memory, where every library takes N in steps of 8); with
-//! `mxf8f6f4_m128_n24_bmn` (`.kind::mxf8f6f4.block_scale`, E4M3, B MN-major, N = 24, every
-//! factor 1), which all three libraries take, as the block-scaled twin of
-//! `f8f6f4_m128_n24_bmn`.
+//! "Faults" is `CUDA_ERROR_ILLEGAL_INSTRUCTION` at the launch (`ptxas` assembles every case:
+//! the descriptor is a register). The neighbours, added to find the rules, are in [`CASES`].
+//! The rules they give, each from the cases listed (one CTA, N up to 64, the D columns the
+//! probe reads):
 //!
-//! Where the columns come from: CuTe DSL from its sweep of 2026-11-26
-//! (`gpu-results/cutedsl-check-20261126/umma-sweep.tsv`, `MmaI8Op`, `MmaF8F6F4Op`,
-//! `MmaMXF8F6F4Op` and `MmaF16BF16Op` with those shapes); C++ CuTe from the static assertions of
-//! `SM100_MMA_S8_SS` (`N == 8 || N % 16 == 0`), `SM100_MMA_F8F6F4_SS`'s traits (N a multiple of
-//! 16 with an MN-major B), `SM100_MMA_F16BF16_TS` (N a multiple of 16 for M = 128) and
-//! `SM100_MMA_MXF8F6F4_SS` (a multiple of 8) in `include/cute/arch/mma_sm100_umma.hpp` and
-//! `include/cute/atom/mma_traits_sm100.hpp`; cute-rs's two columns are checked by
-//! [`cute_rs_takes_what_the_table_says`]. cute-rs's atom and its `prims` disagree with each
-//! other on Int8 (the atom follows CuTe DSL's steps, `prims::check_shape` C++ CuTe's, and
-//! neither looks at B's major mode the way the other does).
+//! * `.kind::i8`, B K-major: N of 8, 16, 24 or 32, and above 32 a multiple of 16 (M = 128:
+//!   8, 16, 24, 32, 48 and 64 run, 40 and 56 fault; M = 64: 8, 24 and 48 run, 40 faults).
+//! * An 8-bit MN-major B (`.kind::i8`, `f8f6f4`, `mxf8f6f4`): N a multiple of 16 (16, 32 and
+//!   48 run; 8, 24 and 40 fault; M = 64 too, `f8f6f4_m64_n24_bmn`).
+//! * Otherwise N in steps of 8: `.kind::f8f6f4` and `mxf8f6f4` with a K-major B (24, 40),
+//!   `.kind::f16` with A in tensor memory (8, 24, 40) or a 16-bit MN-major B (8, 24).
 //!
-//! Nothing here has run on a device. On the simulator, [`the_simulator_runs_the_cases_prims_take`]
-//! runs every case the `prims` take through `prims::tcgen05_mma` with the same descriptors (so
-//! the hand-made encodings are the ones the simulator decodes) and gets "accepted", and
-//! [`the_raw_kernels_compile`] checks that each hand-written MMA reaches the PTX (made by the
-//! local `mlir-opt`; assembled by `the_raw_kernels_compile` where a `ptxas` is on the machine).
+//! So the device sides with CuTe DSL on `i8_m128_n24`, `i8_m64_n24`, `i8_m128_n8_bmn` and both
+//! `f16_ts` shapes, with C++ CuTe on `i8_m128_n40`, with both on `f8f6f4_m128_n24_bmn`, and
+//! with neither on `mxf8f6f4_m128_n24_bmn`. The block-scaled reference is right: the same
+//! hand-written `.kind::mxf8f6f4.block_scale` runs with a K-major B at N = 24 and an MN-major B
+//! at N = 16. cute-rs's atom and `prims` take exactly the shapes the device ran
+//! ([`cute_rs_takes_what_the_device_does`]); a CTA pair's steps (16, 32 with an 8-bit
+//! MN-major B) have not run on a device.
+//!
+//! On the simulator, [`the_simulator_runs_the_cases_prims_take`] runs every case the device
+//! ran (except the block-scaled ones) through `prims::tcgen05_mma` with the same descriptors
+//! (so the hand-made encodings are the ones the simulator decodes) and gets "accepted"; the
+//! shapes the device faults on are refused when the kernel is built. [`the_raw_kernels_compile`]
+//! checks that each hand-written MMA reaches the PTX (made by the local `mlir-opt`; assembled
+//! where a `ptxas` is on the machine).
 //!
 //! ```text
 //! CUTE_RS_EXPECT_SM=100 CUTE_RS_PROBE_OUT=dir cargo test --release --features cuda \
@@ -62,8 +67,9 @@
 //! ```
 //!
 //! The device test runs each case in a process of its own (a fault leaves the CUDA context
-//! unusable), the binary running itself with `CUTE_RS_PROBE_CASE=<case>`, and prints one line
-//! per case; with `CUTE_RS_PROBE_OUT` it also writes them to `dir/n_steps.txt`.
+//! unusable), the binary running itself with `CUTE_RS_PROBE_CASE=<case>`, prints one line per
+//! case and fails if a verdict differs from [`CASES`]; with `CUTE_RS_PROBE_OUT` it also writes
+//! them to `dir/n_steps.txt`.
 
 #[cfg(feature = "cuda")]
 #[path = "support/gpu_device.rs"]
@@ -75,17 +81,17 @@ use cute::tcgen05::{self, CtaGroup, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8
 use cute::tcgen05::{Repetition, St32x32bOp};
 
 const LANE: i32 = 1 << 16;
-/// The D columns written with the sentinel and read back.
-const OUT: usize = 64;
+/// TMEM columns allocated (D from column 0, the staged image at `A_COL`).
+const COLS: usize = 512;
 /// TMEM columns: A (A in tensor memory, 8 words), then SFA and SFB (4 words each).
-const A_COL: usize = 128;
-const SFA_COL: usize = 136;
-const SFB_COL: usize = 140;
+const A_COL: usize = 384;
+const SFA_COL: usize = 392;
+const SFB_COL: usize = 396;
 /// Words per lane of the staged TMEM image (A, SFA, SFB).
 const TIN: usize = 16;
 /// Shared memory: A at 0, B at `B_OFF`.
 const B_OFF: usize = 4096;
-const SMEM: usize = 8192;
+const SMEM: usize = 16384;
 const SENTINEL: u32 = 0xffff_ffff;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,42 +129,130 @@ struct Case {
     n: usize,
     a_tmem: bool,
     b_mn: bool,
-    /// cute-rs's atom and `prims` take the shape (checked by [`cute_rs_takes_what_the_table_says`]).
-    atom: bool,
-    prims: bool,
-    /// A disputed case, or a known-good neighbour (the device test's label).
+    /// `cta_group::2` (M = 256: each CTA 128 rows of A and D, half of B's rows).
+    pair: bool,
+    /// A B200 ran it as given (2026-12-01); otherwise it faulted with an illegal instruction.
+    /// cute-rs's atom and `prims` take exactly these shapes ([`cute_rs_takes_what_the_device_does`]).
+    device: bool,
+    /// A disputed case, or a neighbour (the device test's label).
     #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
     disputed: bool,
 }
 
-const fn case(name: &'static str, kind: Kind, m: usize, n: usize, a_tmem: bool, b_mn: bool) -> Case {
-    Case { name, kind, m, n, a_tmem, b_mn, atom: true, prims: true, disputed: false }
+const fn case(name: &'static str, kind: Kind, m: usize, n: usize, a_tmem: bool, b_mn: bool, device: bool) -> Case {
+    Case { name, kind, m, n, a_tmem, b_mn, pair: false, device, disputed: false }
 }
 
-const fn disputed(c: Case, atom: bool, prims: bool) -> Case {
-    Case { atom, prims, disputed: true, ..c }
+/// A CTA pair's M = 256 case.
+const fn pair(name: &'static str, kind: Kind, n: usize, b_mn: bool, device: bool) -> Case {
+    Case { pair: true, ..case(name, kind, 256, n, false, b_mn, device) }
+}
+
+/// Whether B's pattern is inexact in the case's type (E4M3 past column 127).
+fn inexact(c: &Case) -> bool {
+    matches!(c.kind, Kind::F8F6F4 | Kind::Mxf8f6f4) && c.n > 128
+}
+
+/// The CTAs of the case.
+fn ctas(c: &Case) -> usize {
+    if c.pair { 2 } else { 1 }
+}
+
+/// The D columns written with the sentinel and read back: N and at least 8 more.
+fn out_cols(c: &Case) -> usize {
+    (c.n + 8).max(64)
+}
+
+const fn disputed(c: Case) -> Case {
+    Case { disputed: true, ..c }
 }
 
 const CASES: &[Case] = &[
-    disputed(case("i8_m128_n24", Kind::I8, 128, 24, false, false), true, false),
-    disputed(case("i8_m64_n24", Kind::I8, 64, 24, false, false), true, false),
-    disputed(case("i8_m128_n40", Kind::I8, 128, 40, false, false), false, false),
-    disputed(case("i8_m128_n8_bmn", Kind::I8, 128, 8, false, true), false, true),
-    disputed(case("f8f6f4_m128_n24_bmn", Kind::F8F6F4, 128, 24, false, true), false, true),
-    disputed(case("f16_ts_m128_n24", Kind::F16, 128, 24, true, false), true, true),
-    disputed(case("f16_ts_m128_n8", Kind::F16, 128, 8, true, false), true, true),
-    case("i8_m128_n16", Kind::I8, 128, 16, false, false),
-    case("i8_m128_n48", Kind::I8, 128, 48, false, false),
-    case("i8_m128_n16_bmn", Kind::I8, 128, 16, false, true),
-    case("f8f6f4_m128_n16_bmn", Kind::F8F6F4, 128, 16, false, true),
-    case("f16_ts_m128_n32", Kind::F16, 128, 32, true, false),
-    case("f16_ss_m128_n24", Kind::F16, 128, 24, false, false),
-    Case { prims: false, ..case("mxf8f6f4_m128_n24_bmn", Kind::Mxf8f6f4, 128, 24, false, true) },
+    disputed(case("i8_m128_n24", Kind::I8, 128, 24, false, false, true)),
+    disputed(case("i8_m64_n24", Kind::I8, 64, 24, false, false, true)),
+    disputed(case("i8_m128_n40", Kind::I8, 128, 40, false, false, false)),
+    disputed(case("i8_m128_n8_bmn", Kind::I8, 128, 8, false, true, false)),
+    disputed(case("f8f6f4_m128_n24_bmn", Kind::F8F6F4, 128, 24, false, true, false)),
+    disputed(case("f16_ts_m128_n24", Kind::F16, 128, 24, true, false, true)),
+    disputed(case("f16_ts_m128_n8", Kind::F16, 128, 8, true, false, true)),
+    disputed(case("mxf8f6f4_m128_n24_bmn", Kind::Mxf8f6f4, 128, 24, false, true, false)),
+    case("i8_m128_n16", Kind::I8, 128, 16, false, false, true),
+    case("i8_m128_n48", Kind::I8, 128, 48, false, false, true),
+    case("i8_m128_n16_bmn", Kind::I8, 128, 16, false, true, true),
+    case("f8f6f4_m128_n16_bmn", Kind::F8F6F4, 128, 16, false, true, true),
+    case("f16_ts_m128_n32", Kind::F16, 128, 32, true, false, true),
+    case("f16_ss_m128_n24", Kind::F16, 128, 24, false, false, true),
+    // Added on 2026-12-01 to find the rules.
+    case("i8_m128_n8", Kind::I8, 128, 8, false, false, true),
+    case("i8_m128_n32", Kind::I8, 128, 32, false, false, true),
+    case("i8_m128_n56", Kind::I8, 128, 56, false, false, false),
+    case("i8_m128_n64", Kind::I8, 128, 64, false, false, true),
+    case("i8_m64_n8", Kind::I8, 64, 8, false, false, true),
+    case("i8_m64_n40", Kind::I8, 64, 40, false, false, false),
+    case("i8_m64_n48", Kind::I8, 64, 48, false, false, true),
+    case("i8_m128_n24_bmn", Kind::I8, 128, 24, false, true, false),
+    case("i8_m128_n32_bmn", Kind::I8, 128, 32, false, true, true),
+    case("i8_m128_n48_bmn", Kind::I8, 128, 48, false, true, true),
+    case("f8f6f4_m128_n24", Kind::F8F6F4, 128, 24, false, false, true),
+    case("f8f6f4_m128_n40", Kind::F8F6F4, 128, 40, false, false, true),
+    case("f8f6f4_m128_n8_bmn", Kind::F8F6F4, 128, 8, false, true, false),
+    case("f8f6f4_m128_n32_bmn", Kind::F8F6F4, 128, 32, false, true, true),
+    case("f8f6f4_m128_n40_bmn", Kind::F8F6F4, 128, 40, false, true, false),
+    case("f8f6f4_m64_n24_bmn", Kind::F8F6F4, 64, 24, false, true, false),
+    case("mxf8f6f4_m128_n24", Kind::Mxf8f6f4, 128, 24, false, false, true),
+    case("mxf8f6f4_m128_n16_bmn", Kind::Mxf8f6f4, 128, 16, false, true, true),
+    case("mxf8f6f4_m128_n40_bmn", Kind::Mxf8f6f4, 128, 40, false, true, false),
+    case("f16_ss_m128_n8_bmn", Kind::F16, 128, 8, false, true, true),
+    case("f16_ss_m128_n24_bmn", Kind::F16, 128, 24, false, true, true),
+    case("f16_ts_m128_n40", Kind::F16, 128, 40, true, false, true),
+    // N above 64 (2026-12-01, second run).
+    case("i8_m128_n72", Kind::I8, 128, 72, false, false, false),
+    case("i8_m128_n80", Kind::I8, 128, 80, false, false, true),
+    case("i8_m128_n248", Kind::I8, 128, 248, false, false, false),
+    case("i8_m128_n256", Kind::I8, 128, 256, false, false, true),
+    case("i8_m64_n256", Kind::I8, 64, 256, false, false, true),
+    case("i8_m128_n240_bmn", Kind::I8, 128, 240, false, true, true),
+    case("i8_m128_n248_bmn", Kind::I8, 128, 248, false, true, false),
+    case("f8f6f4_m128_n248", Kind::F8F6F4, 128, 248, false, false, true),
+    case("f8f6f4_m128_n248_bmn", Kind::F8F6F4, 128, 248, false, true, false),
+    case("f8f6f4_m128_n256_bmn", Kind::F8F6F4, 128, 256, false, true, true),
+    case("mxf8f6f4_m128_n248", Kind::Mxf8f6f4, 128, 248, false, false, true),
+    case("mxf8f6f4_m128_n240_bmn", Kind::Mxf8f6f4, 128, 240, false, true, true),
+    case("mxf8f6f4_m128_n248_bmn", Kind::Mxf8f6f4, 128, 248, false, true, false),
+    case("f16_ss_m128_n248", Kind::F16, 128, 248, false, false, true),
+    case("f16_ss_m128_n256", Kind::F16, 128, 256, false, false, true),
+    case("f16_ss_m128_n248_bmn", Kind::F16, 128, 248, false, true, true),
+    case("f16_ts_m128_n248", Kind::F16, 128, 248, true, false, true),
+    case("f16_ss_m64_n248", Kind::F16, 64, 248, false, false, true),
+    // CTA pairs, M = 256 (2026-12-01, second run).
+    pair("f16_pair_n16", Kind::F16, 16, false, true),
+    pair("f16_pair_n24", Kind::F16, 24, false, false),
+    pair("f16_pair_n40", Kind::F16, 40, false, false),
+    pair("f16_pair_n248", Kind::F16, 248, false, false),
+    pair("f16_pair_n256", Kind::F16, 256, false, true),
+    pair("f16_pair_n24_bmn", Kind::F16, 24, true, false),
+    pair("i8_pair_n16", Kind::I8, 16, false, true),
+    pair("i8_pair_n24", Kind::I8, 24, false, false),
+    pair("i8_pair_n32", Kind::I8, 32, false, true),
+    pair("i8_pair_n40", Kind::I8, 40, false, false),
+    pair("i8_pair_n48", Kind::I8, 48, false, true),
+    pair("i8_pair_n16_bmn", Kind::I8, 16, true, false),
+    pair("i8_pair_n32_bmn", Kind::I8, 32, true, true),
+    pair("i8_pair_n48_bmn", Kind::I8, 48, true, false),
+    pair("f8f6f4_pair_n24", Kind::F8F6F4, 24, false, false),
+    pair("f8f6f4_pair_n16_bmn", Kind::F8F6F4, 16, true, false),
+    pair("f8f6f4_pair_n32_bmn", Kind::F8F6F4, 32, true, true),
+    pair("f8f6f4_pair_n48_bmn", Kind::F8F6F4, 48, true, false),
+    pair("mxf8f6f4_pair_n24", Kind::Mxf8f6f4, 24, false, false),
+    pair("mxf8f6f4_pair_n16_bmn", Kind::Mxf8f6f4, 16, true, false),
+    pair("mxf8f6f4_pair_n32_bmn", Kind::Mxf8f6f4, 32, true, true),
+    pair("mxf8f6f4_pair_n48_bmn", Kind::Mxf8f6f4, 48, true, false),
 ];
 
-/// The rows of B in shared memory: N and 16 to 24 more (a multiple of 16).
+/// The rows of B in each CTA's shared memory: its N (half of N for a pair) and 16 to 24 more
+/// (a multiple of 16).
 fn b_rows(c: &Case) -> usize {
-    (c.n + 16).next_multiple_of(16)
+    (c.n / ctas(c) + 16).next_multiple_of(16)
 }
 
 /// The byte offset of `(row, kbyte)` in a K-major tile without swizzle (the PTX ISA's
@@ -167,10 +261,12 @@ fn k_major(row: usize, kbyte: usize) -> usize {
     (row % 8) * 16 + (row / 8) * 256 + kbyte % 16 + (kbyte / 16) * 128
 }
 
-/// The byte offset of 8-bit element `(mn, k)` in an MN-major tile of `rows` rows without
-/// swizzle (`((T,1,m),(8,k)):((1,T,SBO),(1T,LBO))`, T = 16 elements): SBO 128, LBO 128 rows / 16.
-fn mn_major(mn: usize, k: usize, rows: usize) -> usize {
-    mn % 16 + (mn / 16) * 128 + (k % 8) * 16 + (k / 8) * 128 * (rows / 16)
+/// The byte offset of element `(mn, k)` (of `bytes` bytes) in an MN-major tile of `rows` rows
+/// without swizzle (`((T,1,m),(8,k)):((1,T,SBO),(1T,LBO))`, T = 16 bytes of elements): SBO 128,
+/// LBO 128 rows / T.
+fn mn_major(mn: usize, k: usize, rows: usize, bytes: usize) -> usize {
+    let t = 16 / bytes;
+    (mn % t) * bytes + (mn / t) * 128 + (k % 8) * 16 + (k / 8) * 128 * (rows / t)
 }
 
 /// The descriptor fields of A and of B.
@@ -178,7 +274,7 @@ fn desc_fields(c: &Case) -> (Tcgen05SmemDescFields, Tcgen05SmemDescFields) {
     let k = Tcgen05SmemDescFields { leading_byte_offset: 128, stride_byte_offset: 256, ..Default::default() };
     let b = if c.b_mn {
         Tcgen05SmemDescFields {
-            leading_byte_offset: (128 * b_rows(c) / 16) as u32,
+            leading_byte_offset: (128 * b_rows(c) / (16 / c.kind.bytes())) as u32,
             stride_byte_offset: 128,
             ..Default::default()
         }
@@ -197,13 +293,14 @@ fn code(kind: Kind, x: u32) -> u32 {
     }
 }
 
-/// The shared-memory image: A `(M, K)` at 0 and B `(rows, K)` at `B_OFF`.
-fn smem_image(c: &Case) -> Vec<u8> {
+/// The shared-memory image of CTA `rank`: A `(M, K)` (its rows) at 0 and B `(rows, K)` at
+/// `B_OFF`, row `r` of B holding B's row `rank N / 2 + r`.
+fn smem_image(c: &Case, rank: usize) -> Vec<u8> {
     let mut img = vec![0u8; SMEM];
     let (bytes, kk) = (c.kind.bytes(), c.kind.k());
     let mut put = |at: usize, v: u32| img[at..at + bytes].copy_from_slice(&v.to_le_bytes()[..bytes]);
     if !c.a_tmem {
-        for r in 0..c.m {
+        for r in 0..c.m / ctas(c) {
             for (k, v) in [(0, 1), (1, 8)] {
                 put(k_major(r, k * bytes), code(c.kind, v));
             }
@@ -211,9 +308,10 @@ fn smem_image(c: &Case) -> Vec<u8> {
     }
     let rows = b_rows(c);
     for j in 0..rows {
-        for (k, v) in [(0, j as u32 % 8 + 1), (1, j as u32 / 8 + 1)] {
-            let at = if c.b_mn { mn_major(j, k, rows) } else { k_major(j, k * bytes) };
-            assert!(at < B_OFF && k < kk);
+        let g = (rank * c.n / 2 + j) as u32;
+        for (k, v) in [(0, g % 8 + 1), (1, g / 8 + 1)] {
+            let at = if c.b_mn { mn_major(j, k, rows, bytes) } else { k_major(j, k * bytes) };
+            assert!(B_OFF + at < SMEM && k < kk);
             put(B_OFF + at, code(c.kind, v));
         }
     }
@@ -258,11 +356,17 @@ fn idesc(c: &Case) -> u32 {
 /// disable-output-lane words (zero) or SFA's and SFB's TMEM addresses.
 fn template(c: &Case) -> String {
     let a = if c.a_tmem { "[$1]" } else { "$1" };
-    let rest = if c.kind == Kind::Mxf8f6f4 { "[$5], [$6]" } else { "{$5, $6, $7, $8}" };
+    // (A pair's disable-output-lane vector has eight words: the pair form leaves it out.)
+    let rest = match (c.kind == Kind::Mxf8f6f4, c.pair) {
+        (true, _) => "[$5], [$6], ",
+        (false, false) => "{$5, $6, $7, $8}, ",
+        (false, true) => "",
+    };
     let scale = if c.kind == Kind::Mxf8f6f4 { ".block_scale" } else { "" };
     format!(
-        "{{\n.reg .pred p;\nsetp.ne.b32 p, $4, 0;\ntcgen05.mma.cta_group::1.kind::{}{scale} [$0], {a}, $2, $3, {rest}, \
+        "{{\n.reg .pred p;\nsetp.ne.b32 p, $4, 0;\ntcgen05.mma.cta_group::{}.kind::{}{scale} [$0], {a}, $2, $3, {rest}\
          p;\n}}",
+        ctas(c),
         c.kind.ptx()
     )
 }
@@ -272,20 +376,32 @@ fn template(c: &Case) -> String {
 fn probe_kernel(c: Case, raw: bool) -> Kernel {
     let name = format!("n_step_{}{}", c.name, if raw { "" } else { "_prims" });
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
-        let img = param_tensor::<u32>("smem", Layout::col_major(SMEM / 4));
+        let (v, oc) = (ctas(&c), out_cols(&c));
+        let group = if c.pair { CtaGroup::TWO } else { CtaGroup::ONE };
+        let img = param_tensor::<u32>("smem", Layout::col_major(v * SMEM / 4));
         let tin = param_tensor::<u32>("tin", Layout::col_major(128 * TIN));
-        let out = param_tensor::<u32>("out", Layout::col_major(128 * OUT));
+        let out = param_tensor::<u32>("out", Layout::col_major(v * 128 * oc));
+        let rank = if c.pair { block_idx_in_cluster() } else { Int32::from(0) };
+        let sync = || {
+            if c.pair {
+                cluster_arrive();
+                cluster_wait()
+            } else {
+                sync_threads()
+            }
+        };
         let sm = make_smem_tensor_aligned::<u32>(Layout::col_major(SMEM / 4), 1024);
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
-        for_range(0, (SMEM / 4 / 128) as i32, 1, |j| sm.store(j * 128 + t, img.load(j * 128 + t)));
+        let img0 = rank * (SMEM / 4) as i32;
+        for_range(0, (SMEM / 4 / 128) as i32, 1, |j| sm.store(j * 128 + t, img.load(img0 + j * 128 + t)));
         fence_view_async_shared();
         let warp = make_warp_uniform(warp_idx());
-        if_(warp.eq(0), || alloc_tmem(256, &slot, None, Arch::Sm100a));
+        if_(warp.eq(0), || alloc_tmem(COLS as i32, &slot, c.pair.then_some(true), Arch::Sm100a));
         if_(t.eq(0), || mbarrier_init(&mbar, 1));
         mbarrier_init_fence();
-        sync_threads();
+        sync();
         let w = warp % 4;
         let lane = w * 32 + lane_idx();
         let tm = retrieve_tmem_ptr::<u32>(16, &slot);
@@ -295,7 +411,7 @@ fn probe_kernel(c: Case, raw: bool) -> Kernel {
                 Layout::from_modes([Layout::new((cols, 32), (1, LANE as usize))]),
             )
         };
-        for j in 0..OUT / 8 {
+        for j in 0..oc / 8 {
             let frag = make_fragment::<u32>(8);
             for e in 0..8 {
                 frag.store(e, Uint32::from(SENTINEL));
@@ -308,14 +424,14 @@ fn probe_kernel(c: Case, raw: bool) -> Kernel {
         }
         copy(&make_copy_atom::<u32>(St32x32bOp::new(Repetition::X16)), &frag, &at(A_COL, TIN));
         fence_view_async_tmem_store();
-        sync_threads();
+        sync();
         let base = tm.toint_i32();
         let s8 = sm.recast::<u8>().ptr();
         let (fa, fb) = desc_fields(&c);
         let adesc = Tcgen05SmemDesc::build(&s8, &fa).unwrap();
         let bdesc = Tcgen05SmemDesc::build(&(s8.clone() + B_OFF as i32), &fb).unwrap();
         let id = idesc(&c);
-        if_(warp.eq(0), || {
+        if_(warp.eq(0) & rank.eq(0), || {
             if_(elect_one(), || {
                 let d = base.to::<u32>();
                 let a: AnyValue =
@@ -339,39 +455,50 @@ fn probe_kernel(c: Case, raw: bool) -> Kernel {
                         Kind::Mxf8f6f4 => unreachable!("no dense block-scaled prims MMA"),
                     };
                     let a: MmaOperandA = if c.a_tmem { (base + A_COL as i32).into() } else { adesc.into() };
-                    tcgen05_mma(kind, CtaGroup::ONE, base, a, bdesc, id, false, Tcgen05MmaOptions::default());
+                    tcgen05_mma(kind, group, base, a, bdesc, id, false, Tcgen05MmaOptions::default());
                 }
-                tcgen05::commit(&mbar, None, CtaGroup::ONE);
+                tcgen05::commit(&mbar, c.pair.then(|| Int16::from(0b11i16)), group);
             })
         });
         sync_threads();
         mbarrier_wait(&mbar, 0);
-        for j in 0..OUT / 8 {
+        let row = rank * 128 + lane;
+        for j in 0..oc / 8 {
             let frag = make_fragment::<u32>(8);
             copy(&make_copy_atom::<u32>(Ld32x32bOp::new(Repetition::X8)), &at(8 * j, 8), &frag);
             fence_view_async_tmem_load();
             for e in 0..8 {
-                out.store(lane * OUT as i32 + (8 * j + e) as i32, frag.load(e));
+                out.store(row * oc as i32 + (8 * j + e) as i32, frag.load(e));
             }
         }
-        sync_threads();
+        sync();
         if_(warp.eq(0), || {
-            relinquish_tmem_alloc_permit(None);
-            dealloc_tmem(&tm, 256, None, Arch::Sm100a)
+            relinquish_tmem_alloc_permit(c.pair.then_some(true));
+            dealloc_tmem(&tm, COLS as i32, c.pair.then_some(true), Arch::Sm100a)
         });
     })
 }
 
 /// The arguments of `c`'s kernel.
 fn args(c: &Case) -> Vec<KernelArg> {
-    let img = smem_image(c);
+    let img: Vec<u8> = (0..ctas(c)).flat_map(|rank| smem_image(c, rank)).collect();
     let words: Vec<u32> = img.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
-    vec![KernelArg::buffer(&words), KernelArg::buffer(&tmem_image(c)), KernelArg::buffer(&vec![0u32; 128 * OUT])]
+    let out = vec![0u32; ctas(c) * 128 * out_cols(c)];
+    vec![KernelArg::buffer(&words), KernelArg::buffer(&tmem_image(c)), KernelArg::buffer(&out)]
+}
+
+/// The launch of `c`: one CTA, or a cluster of two.
+fn launch_config(c: &Case) -> LaunchConfig {
+    if c.pair {
+        LaunchConfig::new([2, 1, 1], [128, 1, 1]).with_cluster([2, 1, 1])
+    } else {
+        LaunchConfig::new([1, 1, 1], [128, 1, 1])
+    }
 }
 
 /// The lane of row `r` of D (Layout D, or F for M = 64), and whether `lane` holds a row.
 fn holds_row(c: &Case, lane: usize) -> bool {
-    if c.m == 64 { lane % 32 < 16 } else { lane < c.m }
+    if c.m == 64 { lane % 32 < 16 } else { c.pair || lane < c.m }
 }
 
 /// D's `j + 9` in the accumulator's bits.
@@ -381,12 +508,13 @@ fn want(c: &Case, j: usize) -> u32 {
 
 /// The verdict on the read-back TMEM words (`[lane * OUT + column]`).
 fn verdict(c: &Case, got: &[u32]) -> String {
+    let (out_n, lanes) = (out_cols(c), ctas(c) * 128);
     let expect = |lane: usize, col: usize| if holds_row(c, lane) && col < c.n { want(c, col) } else { SENTINEL };
     let mut first = None;
     let mut wrong = 0;
-    for lane in 0..128 {
-        for col in 0..OUT {
-            let g = got[lane * OUT + col];
+    for lane in 0..lanes {
+        for col in 0..out_n {
+            let g = got[lane * out_n + col];
             if g != expect(lane, col) {
                 wrong += 1;
                 first.get_or_insert((lane, col, g, expect(lane, col)));
@@ -397,9 +525,9 @@ fn verdict(c: &Case, got: &[u32]) -> String {
         return format!("accepted: columns 0 to {} of D's lanes written, nothing else", c.n - 1);
     };
     // The columns written in some lane, and those holding j + 9 in every lane of D.
-    let written: Vec<usize> = (0..OUT).filter(|&col| (0..128).any(|l| got[l * OUT + col] != SENTINEL)).collect();
-    let right = (0..OUT)
-        .take_while(|&col| (0..128).filter(|&l| holds_row(c, l)).all(|l| got[l * OUT + col] == want(c, col)))
+    let written: Vec<usize> = (0..out_n).filter(|&col| (0..lanes).any(|l| got[l * out_n + col] != SENTINEL)).collect();
+    let right = (0..out_n)
+        .take_while(|&col| (0..lanes).filter(|&l| holds_row(c, l)).all(|l| got[l * out_n + col] == want(c, col)))
         .count();
     let ranges = |cols: &[usize]| -> String {
         let mut out: Vec<String> = Vec::new();
@@ -417,22 +545,23 @@ fn verdict(c: &Case, got: &[u32]) -> String {
     format!(
         "wrong result: {wrong} of {} TMEM words differ; columns written in some lane: {}; columns 0 to {} hold j + 9 in \
          every lane of D (N = {}); first difference lane {lane} column {col}: {g:#010x}, want {w:#010x}",
-        128 * OUT,
+        lanes * out_n,
         ranges(&written),
         right as i64 - 1,
         c.n
     )
 }
 
-/// What cute-rs's atom and `prims` take, as the table in the documentation says.
+/// cute-rs's atom and `prims` take exactly the shapes a B200 ran, and refuse those it faulted on.
 #[test]
-fn cute_rs_takes_what_the_table_says() {
+fn cute_rs_takes_what_the_device_does() {
     use OperandMajorMode::{K, MN};
     let takes = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     for c in CASES {
-        let (one, src) = (CtaGroup::ONE, if c.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM });
+        let one = if c.pair { CtaGroup::TWO } else { CtaGroup::ONE };
+        let src = if c.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM };
         let bm = if c.b_mn { MN } else { K };
         let shape = (c.m, c.n);
         let atom = takes(&|| match c.kind {
@@ -441,8 +570,14 @@ fn cute_rs_takes_what_the_table_says() {
             Kind::F8F6F4 => _ = MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, shape, one, src, K, bm),
             Kind::Mxf8f6f4 => _ = MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, shape, one, src, K, bm),
         });
-        let prims = c.kind != Kind::Mxf8f6f4 && takes(&|| _ = probe_kernel(*c, false));
-        assert_eq!((atom, prims), (c.atom, c.prims), "{}: (atom, prims)", c.name);
+        // `prims` have no dense block-scaled MMA: their `.kind::mxf8f6f4` descriptor checks the shape.
+        let prims = if c.kind == Kind::Mxf8f6f4 {
+            let (e4, sf, mn) = (DType::F8E4M3FN, DType::F8E8M0FNU, (c.m as u32, c.n as u32));
+            Tcgen05MxInstrDesc::for_mma(e4, e4, sf, mn, one, K, bm).is_ok()
+        } else {
+            takes(&|| _ = probe_kernel(*c, false))
+        };
+        assert_eq!((atom, prims), (c.device, c.device), "{}: (atom, prims) against the device", c.name);
     }
     std::panic::set_hook(hook);
 }
@@ -451,12 +586,10 @@ fn cute_rs_takes_what_the_table_says() {
 /// ones the simulator decodes, and what the device says is compared with this.
 #[test]
 fn the_simulator_runs_the_cases_prims_take() {
-    for c in CASES.iter().filter(|c| c.prims) {
+    for c in CASES.iter().filter(|c| c.device && c.kind != Kind::Mxf8f6f4 && !inexact(c)) {
         let kernel = probe_kernel(*c, false);
         let mut a = args(c);
-        kernel
-            .simulate(LaunchConfig::new([1, 1, 1], [128, 1, 1]), &mut a)
-            .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        kernel.simulate(launch_config(c), &mut a).unwrap_or_else(|e| panic!("{}: {e}", c.name));
         let v = verdict(c, &a[2].to_vec::<u32>());
         assert!(v.starts_with("accepted"), "{}: {v}", c.name);
     }
@@ -473,7 +606,7 @@ fn the_raw_kernels_compile() {
     let options = CompileOptions::new().gpu_arch(Arch::Sm100a).fp_contract(false);
     for c in CASES {
         let ptx = probe_kernel(*c, true).compile_with(&tc, &options).unwrap_or_else(|e| panic!("{}: {e}", c.name));
-        let line = format!("tcgen05.mma.cta_group::1.kind::{}", c.kind.ptx());
+        let line = format!("tcgen05.mma.cta_group::{}.kind::{}", ctas(c), c.kind.ptx());
         assert!(ptx.ptx().contains(&line), "{}: no `{line}` in the PTX", c.name);
         if let Some(answer) = ptxas(ptx.ptx(), c.name) {
             println!("{}: {answer}", c.name);
@@ -517,7 +650,7 @@ fn run_case(dev: &gpu_device::Device, c: &Case) -> String {
         Err(e) => return format!("refused by the JIT: {e}{assembler}"),
     };
     let mut a = args(c);
-    if let Err(e) = dev.ctx.launch(&kernel, &function, LaunchConfig::new([1, 1, 1], [128, 1, 1]), &mut a) {
+    if let Err(e) = dev.ctx.launch(&kernel, &function, launch_config(c), &mut a) {
         return format!("faulted: {e}{assembler}");
     }
     format!("{}{assembler}", verdict(c, &a[2].to_vec::<u32>()))
@@ -539,6 +672,7 @@ fn n_steps_on_a_b200() {
     }
     let exe = std::env::current_exe().unwrap();
     let mut lines = Vec::new();
+    let mut differ = Vec::new();
     for c in CASES {
         let o = std::process::Command::new(&exe)
             .args(["n_steps_on_a_b200", "--exact", "--ignored", "--nocapture", "--test-threads", "1"])
@@ -546,7 +680,9 @@ fn n_steps_on_a_b200() {
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&o.stdout);
-        let line = match stdout.lines().find_map(|l| l.strip_prefix(&format!("NSTEP {} ", c.name))) {
+        // The harness prints `test n_steps_on_a_b200 ... ` on the same line, before the verdict.
+        let tag = format!("NSTEP {} ", c.name);
+        let line = match stdout.lines().find_map(|l| l.split_once(&tag).map(|(_, v)| v)) {
             Some(v) => v.to_string(),
             None => {
                 let stderr = String::from_utf8_lossy(&o.stderr);
@@ -567,6 +703,16 @@ fn n_steps_on_a_b200() {
             if c.a_tmem { "TMEM" } else { "SMEM K" },
             if c.b_mn { "MN" } else { "K" }
         );
+        // Past column 127 B's `j / 8 + 1` (17 to 34) is not exact in E4M3, so an 8-bit float
+        // case of N above 128 that runs gives a wrong result: that it runs is the answer there.
+        let as_recorded = if c.device {
+            line.contains(": accepted:") || (inexact(c) && line.contains(": wrong result:"))
+        } else {
+            line.contains(": faulted:") && line.contains("ILLEGAL_INSTRUCTION")
+        };
+        if !as_recorded {
+            differ.push(c.name);
+        }
         println!("{line}");
         lines.push(line);
     }
@@ -574,4 +720,5 @@ fn n_steps_on_a_b200() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/n_steps.txt"), lines.join("\n") + "\n").unwrap();
     }
+    assert!(differ.is_empty(), "verdicts that differ from the table: {differ:?}");
 }

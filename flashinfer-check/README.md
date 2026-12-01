@@ -71,6 +71,11 @@ The attention families are rarely bit-identical because the two libraries add th
 in a different order. Their largest differences are a few steps of the output type: 0.004 in
 a Float16 output and 0.016 in a BFloat16 one, on values above 1.
 
+The Blackwell prefill (`prefill_sm100`) was checked on a B200 on 1 December 2026, against
+references FlashInfer made on an sm_120 card, since its own kernel does not depend on the GPU:
+43 cases, 129 outputs, all within their rule (`cases_prefill_sm100.py`; `fi-check --simulate`
+runs the smaller cases in cute-rs's simulator).
+
 ### Faults it found
 
 The first run had five outputs outside their rule, from two faults in the ports; a third
@@ -131,11 +136,7 @@ turned up while those were being fixed. All three are fixed, and their cases now
 
 ### Not compared
 
-* `prefill_sm100` (the Blackwell prefill) has not run on a device: it needs a B200. Its 43
-  cases are written (`cases_prefill_sm100.py`): FlashInfer's references were made on an sm_120
-  card, since its own kernel does not depend on the GPU, and `fi-check --simulate` runs the
-  port in cute-rs's simulator, where it agrees on the 29 cases small enough to simulate (87
-  outputs). On another GPU `fi-check` reports these cases as not run.
+* `prefill_sm100` on any GPU but a B200: `fi-check` reports its cases as not run.
 * Calls FlashInfer refuses, though the port has them: Float16 inputs or state in `recurrent_kda`,
   a Float16 state in `gated_delta_rule_decode_pretranspose`, and the GDN multi-token cache with
   exactly T steps (9 cases; `compare.py` lists them).

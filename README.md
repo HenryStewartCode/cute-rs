@@ -158,12 +158,12 @@ says how. [docs/testing.md](docs/testing.md) has the methods and the full result
 | What | Compared with | Result |
 | --- | --- | --- |
 | The layout algebra | CuTe DSL 4.8.1, on 41,000 seeded random calls over two seeds ([`cutedsl-check/`](cutedsl-check)) | No call gets a different answer: 36,945 identical character for character, 3,121 refused by both, and the rest refused by one side for a stated reason. Negative strides, scaled-basis strides and runtime sizes show no difference either. [Details](docs/testing.md#checking-the-layout-algebra-against-cute-dsl) |
-| Atoms and partitioning: which thread holds which element | CuTe DSL 4.8.1, on 9,604 cases over five architectures | 8,823 identical and 549 refused by both; none differs. The last differences were the form of a sparse operand, now CuTe DSL's, and a tensor-memory placement that a B200 settled: CuTe DSL's is the one that runs, and cute-rs now takes it. cute-rs refuses 5 that CuTe DSL accepts. TMA atoms (1,112 lines) and descriptor fragments (743) show no difference. [Details](docs/testing.md#checking-atoms-and-partitioning-against-cute-dsl) |
+| Atoms and partitioning: which thread holds which element | CuTe DSL 4.8.1, on 9,604 cases over five architectures | 8,818 identical and 549 refused by both; none differs. The last differences were the form of a sparse operand, now CuTe DSL's, and a tensor-memory placement that a B200 settled: CuTe DSL's is the one that runs, and cute-rs now takes it. cute-rs refuses 5 that CuTe DSL accepts and a B200 rejects. TMA atoms (1,112 lines) and descriptor fragments (743) show no difference. [Details](docs/testing.md#checking-atoms-and-partitioning-against-cute-dsl) |
 | The special instructions the examples emit | CuTe DSL 4.8.1's PTX for the same examples: 56 kernels on five architectures, and the six pipeline classes | 19 kernels agree and 13 differ only in spelling or block order. The other 24 were read one by one and no fault was found. The pipeline classes emit the same instructions. [Details](docs/testing.md#comparing-the-examples-instructions-with-cute-dsls) |
 | The tile schedulers | CuTe DSL 4.8.1, on host configurations and on runs on an Ada GPU and an H100 | The static scheduler agrees on all 1,320 lines after one fix, the grouped scheduler on all 216. The CLC scheduler differs only where cute-rs departs from CuTe DSL on purpose. [Details](docs/testing.md#tile-schedulers) |
 | The numbers the examples compute | CuTe DSL 4.8.1's builds of the same examples, on the same inputs and GPU | On an RTX 2000 Ada, 87 of 94 runs identical bit for bit; on an H100, 194 of 221. The rest differ in rounding for known reasons. Two faults in the ports were found and fixed. On a B200, all 51 runs of four Blackwell examples are identical. [Details](docs/testing.md#comparing-the-examples-outputs-with-cute-dsls) |
 | The FlashInfer ports ([`flashinfer/`](flashinfer)) | FlashInfer itself, on the same inputs, on an SM89 GPU ([`flashinfer-check/`](flashinfer-check)) | All 1,092 outputs agree within the rule stated for each, 584 of them bit for bit. Three faults in the ports were found and fixed. [Details](docs/testing.md#checking-the-flashinfer-ports-against-flashinfer) |
-| The simulator | Real GPUs: each kernel the test suite simulates is also run on the device | On a B200, 19,883 of 20,591 kernel runs give the simulator's bytes exactly; on an H100, 19,312 of 20,206; on an sm_120 card, 18,666 of 19,339. The B200 and sm_120 runs found errors in the simulator, all corrected. [Details](docs/testing.md#checking-the-simulator-against-a-gpu) |
+| The simulator | Real GPUs: each kernel the test suite simulates is also run on the device | On a B200, 20,161 of 21,132 kernel runs give the simulator's bytes exactly; on an H100, 19,312 of 20,206; on an sm_120 card, 18,666 of 19,339. The B200 and sm_120 runs found errors in the simulator, all corrected. [Details](docs/testing.md#checking-the-simulator-against-a-gpu) |
 | The simulator, on kernels nobody wrote | 9,000 seeded random kernels on an RTX 2000 Ada and 12,000 on an H100 | Five faults found in the simulator, all on the Ada, and fixed. Every value that still differs has a known cause. [Details](docs/testing.md#random-kernels). [Nine patterns where the device's result is not the simulator's because of the compiler chain (the driver's compiler or LLVM), six of them against the PTX ISA's text, with reproducers](docs/toolchain-quirks.md) |
 | The simulator's tensor-core model | The `mma.sync`, `wgmma` and `tcgen05` results saved from those runs | One fitted rule, with parameters per GPU, reproduces every `mma.sync` value of the Ada's run and every `mma.sync` and `wgmma` value of the H100's (6.8 million `wgmma` values), and every `tcgen05` value of a B200's (14.7 million). [Details](docs/testing.md#the-tensor-core-model) |
 | The generated PTX | NVIDIA's assembler, `ptxas` | It assembles for every target architecture except SM107, which no released CUDA toolkit assembles yet. |
@@ -186,8 +186,8 @@ the architecture's suite, then the full suite, then the timings, and packs the r
 Speed: on an RTX 2000 Ada the Ampere tensor-core GEMM, and on an H100 the Hopper GEMMs and the
 FMHA, run level with CuTe DSL's builds of the originals or faster, and the H100 GEMM at its
 larger tile level with cuBLAS ([details](docs/testing.md#speed)). On a B200 the tutorial
-tcgen05 GEMMs are level too and the `cute_ext` persistent GEMM is within about 10%; the dense
-GEMM example is slower (see Known gaps).
+tcgen05 GEMMs are within 5% of CuTe DSL's builds and the dense and `cute_ext` persistent GEMMs
+within 6% (see Known gaps).
 
 ### By its own tests only
 
@@ -210,19 +210,18 @@ in the FlashInfer ports had passed them. In particular:
 
 ### Known gaps
 
-* On a B200 the port of the dense tcgen05 GEMM example is 23 to 45% slower than CuTe DSL's
-  build of it (8192 x 8192 x 8192, Float16). The gap is in one CTA's main loop and grows as
-  the tile shrinks. A cause was found in the machine code afterwards (how the one issuing
-  thread is chosen) and changed, but it has not been timed on a B200 since, and the Blackwell
-  device tests have not been rerun with the change (the Hopper ones have, on an H100)
+* On a B200 the port of the dense tcgen05 GEMM example is 2 to 6% slower than CuTe DSL's
+  build of it (8192 x 8192 x 8192, Float16), and the `cute_ext` persistent GEMM 2 to 6%. It
+  was 23 to 45% until the one issuing thread was chosen with `elect.sync`. What is left is
+  not explained
   ([docs/testing.md](docs/testing.md#speed-of-the-blackwell-kernels-on-a-b200)).
 * The Hopper GEMM ports hand a stage back to a peer CTA with a CTA-scope `mbarrier` arrive, as
   CuTe DSL's examples do. By the PTX memory model that is too weak, and the simulator's race
   detector reports it under some schedules, though it is what NVIDIA ships and it ran
   correctly on the device. The cluster-scope arrive is one field away and 12 to 15% slower.
-* A CTA pair's block-scaled MMA with M = 128: the library now lays out B's scale factors
-  where a B200 was seen to read them, and such a GEMM gives the reference in the simulator,
-  but no kernel staged this way has run on a B200 yet.
+* The simulator's rule for how a B200 rounds an FP4 block-scaled MMA (`mxf4`, `mxf4nvf4`) is
+  not exact: some results are one unit in the last place off
+  ([docs/testing.md](docs/testing.md#checking-the-simulator-against-a-gpu)).
 * The JIT disk cache refuses a directory other users can write to, which includes network
   volumes that report mode 777; point `CUTE_RS_CACHE_DIR` at local disk there.
 * With sizes known only at run time, cute-rs writes some layouts in another form than CuTe DSL

@@ -191,12 +191,12 @@ With CuTe DSL 4.8.1 (seed 20261127, 9,604 cases), no case differs:
 
 | | Cases |
 | --- | ---: |
-| same | 8,823 |
+| same | 8,818 |
 | both refuse | 549 |
 | same map | 0 |
 | DSL refuses | 63 |
 | ill-posed | 169 |
-| we refuse | 0 |
+| we refuse | 5 |
 | differ | 0 |
 
 What the differences were, and what is left:
@@ -213,9 +213,11 @@ What the differences were, and what is left:
   wants A and the accumulator at the same lane and faults otherwise, and every A tile starts
   at lane 0, so CuTe DSL's placement is the one that runs. cute-rs now takes it when A is in
   tensor memory, and the three cases are the same.
-* **`tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216 (5, now the same):** cute-rs
-  doubled N's step to 16 there when A was in tensor memory; CuTe DSL and C++ CuTe take a
-  multiple of 8 for the block-scaled kind, and cute-rs now does.
+* **`tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216 (5, we refuse):** CuTe DSL
+  and C++ CuTe take N in steps of 8 there. A B200 does not: with an 8-bit MN-major B it
+  rejects an N that is not a multiple of 16
+  (`docs/testing.md`, the shapes a tcgen05 MMA accepts), so cute-rs
+  refuses these.
 * **ill-posed (169):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 
@@ -257,18 +259,19 @@ cargo run --release -p cute-rs-cutedsl-check -- atoms umma-sweep.tsv
 
 | same | both refuse | DSL refuses | ill-posed | we refuse |
 | ---: | ---: | ---: | ---: | ---: |
-| 4,472 | 8,608 | 96 | 168 | 1,248 |
+| 4,344 | 8,608 | 96 | 168 | 1,376 |
 
 Of "we refuse", 1,056 are forms cute-rs does not model (a CTA pair with A in tensor memory, FP6
 and FP4 A in tensor memory, sparse MMAs with A in tensor memory) and 160 are sparse MMAs of
-other than 128 rows per CTA, which it does not model either; the other 32 are `MmaMXF8F6F4Op` with A
-in tensor memory, an 8-bit MN-major B and N an odd multiple of 8, which CuTe DSL accepts and for
-which C++ CuTe has no instruction (cute-rs keeps the doubled step there). The 168 ill-posed are
+other than 128 rows per CTA, which it does not model either; the other 160 are `MmaMXF8F6F4Op` with
+an 8-bit MN-major B and N an odd multiple of 8 (16 for a pair), which CuTe DSL accepts and a
+B200 rejects with an illegal-instruction error (`docs/testing.md`, the shapes a tcgen05 MMA
+accepts). The 168 ill-posed are
 Int8 MMAs whose N C++ CuTe refuses. Compared with the static assertions of C++ CuTe
 (`include/cute/arch/mma_sm100_umma.hpp`, `include/cute/atom/mma_traits_sm100.hpp`), CuTe DSL and
 C++ CuTe disagree on some forms (A in tensor memory with M = 128, Int8 N, the M of a CTA pair's
-MXF8F6F4 MMA, sparse N); cute-rs follows one of them there. Fixed: with A in shared memory,
-`MmaMXF8F6F4Op` takes N in steps of 8 (16 for a pair) with an 8-bit MN-major B, as both do.
+MXF8F6F4 MMA, sparse N); a B200 was asked on 2026-12-01 (`tests/gpu_tcgen05_n_steps.rs`), and cute-rs follows the
+device.
 
 ### TMA atoms, descriptor fragments and TMEM copies
 
@@ -791,11 +794,12 @@ own Int4 and scale layouts); the UE8M0 NVFP4 variant (`nvfp4_gemm_0.py` fixes UE
 A and B (not ported); the rest of `blackwell/kernel` (attention, grouped, blockwise, conv,
 distributed, MoE).
 
-Written since and not yet run on a B200: 84 cases of the mixed-input GEMM (Int4 A, both majors,
-one and two CTAs), the UE8M0 NVFP4 variant and the three EFC examples. `gen_outputs.py
---compile-only sm_100a` traces and compiles each case with CuTe DSL and stops before the
-launch, so the recorder's side can be checked without the GPU; `cutedsl-check outputs` has
-simulator tests of the ports' side.
+On 2026-12-01, on another B200: the 51 runs above again, all identical, and 95 runs of six more
+groups (the mixed-input GEMM, the UE8M0 NVFP4 variant, the three EFC examples and
+`rmsnorm_cluster`): 83 identical, and 12 that differ by rounding, the `gelu`, `silu`,
+`sigmoid` and `tanh` epilogues of the activation example. `gen_outputs.py --compile-only
+sm_100a` traces and compiles each case with CuTe DSL and stops before the launch, so the
+recorder's side can be checked without the GPU.
 
 Rerun (on the pod, results under `gpu-results/b200-20261130/ports/outputs/`):
 

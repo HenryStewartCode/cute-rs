@@ -67,13 +67,14 @@ fn block_scaled(
         );
     }
     super::mma::check_pair_a_source(name, cta_group, a_src);
-    // A block-scaled MMA takes N in steps of 8 (16 for a pair) whatever B's major mode and
-    // A's source: unlike `.kind::f8f6f4`, an 8-bit MN-major B does not double the step of
-    // `.kind::mxf8f6f4` (the only block-scaled kind with 8-bit operands). CuTe DSL 4.8.1
-    // takes N = 216 with an 8-bit MN-major B and A in shared or tensor memory, and C++ CuTe's
-    // `SM100_MMA_MXF8F6F4_SS` and `SM100_MMA_MXF8F6F4_2x1SM_SS` ask N to be a multiple of 8
-    // (16) whatever B's major mode (C++ CuTe has no MXF8F6F4 form with A in tensor memory).
-    super::mma::check_instruction_shape_steps(name, (m, n), cta_group, false);
+    // A block-scaled MMA takes N in steps of 8 (16 for a pair), and an 8-bit MN-major B
+    // doubles the step, as for `.kind::f8f6f4`: a B200 faults (illegal instruction) on
+    // `.kind::mxf8f6f4` with an MN-major E4M3 B and N = 24 or 40, and runs N = 16 and a
+    // K-major N = 24 (2026-12-01, `tests/gpu_tcgen05_n_steps.rs`). CuTe DSL 4.8.1 and C++
+    // CuTe's `SM100_MMA_MXF8F6F4_SS` take steps of 8 there; cute-rs follows the device. A
+    // pair's step of 32 is the atoms' rule and has not run on a device.
+    let wide_b = b.bits() == 8 && b_major_mode == OperandMajorMode::MN;
+    super::mma::check_instruction_shape_steps(name, (m, n), cta_group, wide_b);
     super::mma::check_a_source(name, a_src, a_major_mode, a);
     UmmaKind {
         kind,
@@ -475,27 +476,32 @@ mod tests {
         assert_eq!(k.ptx(), "tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.block16");
     }
 
-    /// An 8-bit MN-major B takes N in steps of 8 (16 for a pair), with A in shared or tensor
-    /// memory, as CuTe DSL 4.8.1 and C++ CuTe do.
+    /// An 8-bit MN-major B takes N in steps of 16 (32 for a pair), with A in shared or tensor
+    /// memory, as a B200 requires of `.kind::mxf8f6f4` (CuTe DSL 4.8.1 and C++ CuTe take steps
+    /// of 8 and 16); a K-major or wider B keeps steps of 8.
     #[test]
     fn mxf8f6f4_mn_major_b_n_steps() {
         use OperandMajorMode::MN;
         let (s, t) = (OperandSource::SMEM, OperandSource::TMEM);
         let e5 = DType::F8E5M2;
-        let op = |n, cta, src| {
+        let op = |n, cta, src, b_major| {
             std::panic::catch_unwind(|| {
-                MmaMXF8F6F4Op::new(e5, e5, (if cta == CtaGroup::TWO { 256 } else { 128 }, n), cta, src, K, MN)
+                MmaMXF8F6F4Op::new(e5, e5, (if cta == CtaGroup::TWO { 256 } else { 128 }, n), cta, src, K, b_major)
             })
             .is_ok()
         };
-        assert!(op(216, CtaGroup::ONE, s));
-        assert!(op(8, CtaGroup::ONE, s));
-        assert!(op(208, CtaGroup::TWO, s));
-        assert!(!op(200, CtaGroup::TWO, s));
-        assert!(op(216, CtaGroup::ONE, t));
-        assert!(op(8, CtaGroup::ONE, t));
-        assert!(!op(212, CtaGroup::ONE, t));
-        // `.kind::f8f6f4` still doubles it (C++ CuTe's `SM100_MMA_F8F6F4_SS` traits).
+        assert!(op(208, CtaGroup::ONE, s, MN));
+        assert!(!op(216, CtaGroup::ONE, s, MN));
+        assert!(!op(8, CtaGroup::ONE, s, MN));
+        assert!(op(16, CtaGroup::ONE, s, MN));
+        assert!(op(24, CtaGroup::ONE, s, K));
+        assert!(op(224, CtaGroup::TWO, s, MN));
+        assert!(!op(208, CtaGroup::TWO, s, MN));
+        assert!(op(208, CtaGroup::TWO, s, K));
+        assert!(op(208, CtaGroup::ONE, t, MN));
+        assert!(!op(24, CtaGroup::ONE, t, MN));
+        assert!(op(24, CtaGroup::ONE, t, K));
+        // `.kind::f8f6f4` doubles it too (C++ CuTe's `SM100_MMA_F8F6F4_SS` traits).
         let f8 = std::panic::catch_unwind(|| {
             crate::nvgpu::tcgen05::MmaF8F6F4Op::new(e5, e5, DType::F32, (128, 216), CtaGroup::ONE, s, K, MN)
         });
