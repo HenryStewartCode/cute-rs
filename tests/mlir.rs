@@ -514,6 +514,7 @@ fn fast_instructions(name: &str) -> &'static [&'static str] {
         "rcp" => &["rcp.approx.ftz.f32"],
         "div" => &["div.approx.ftz.f32"],
         "pow" => &["lg2.approx.ftz.f32", "ex2.approx.ftz.f32"],
+        "erf" => &["ex2.approx.ftz.f32"],
         _ => &[],
     }
 }

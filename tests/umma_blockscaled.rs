@@ -23,10 +23,14 @@
 use cute::block::block_copy;
 use cute::prelude::*;
 use cute::tcgen05::{
-    self, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op, OperandSource,
-    Repetition, SM103MmaMXF4NVF4Op, SM103MmaMXF4Op, SmemLayoutAtomKind,
+    self, Cp2x64x128b0123Op, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
+    OperandSource, Repetition, SM103MmaMXF4NVF4Op, SM103MmaMXF4Op, SmemLayoutAtomKind,
 };
 use cute::utils::sm100::{make_blockscaled_trivial_tiled_mma, sm103_make_blockscaled_trivial_tiled_mma};
+
+#[cfg(feature = "cuda")]
+#[path = "support/gpu_device.rs"]
+mod gpu_device;
 
 const LANE: usize = 1 << 16;
 
@@ -56,6 +60,9 @@ struct Case {
     /// Pass the scale factors through set_tensor rather than as gemm operand pairs.
     fields: bool,
     target: Arch,
+    /// Stage the scale factors with the library's layouts (`utils::make_smem_layout_sfa/sfb`,
+    /// `make_tmem_layout_sfa/sfb` and `make_s2t_copy`) rather than the ones written out here.
+    lib_sf: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,7 +167,7 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
 ) -> Kernel {
     let atom: MmaAtom = op.into();
     let kb = atom.shape_mnk()[2];
-    let Case { m, n, k, pair, a_kind, b_kind, a_fmt, b_fmt, packed, vec, fields, target, .. } = c;
+    let Case { m, n, k, pair, a_kind, b_kind, a_fmt, b_fmt, packed, vec, fields, target, lib_sf, .. } = c;
     let v = if pair { 2 } else { 1 };
     let (ma, nb) = (m / v, n / v);
     let (kab, kbb) = (row_bytes(a_fmt, packed, k), row_bytes(b_fmt, packed, k));
@@ -174,14 +181,17 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
             param_tensor::<u8>("a", if a_mn { Layout::new((kab, m), (m, 1)) } else { Layout::new((m, kab), (kab, 1)) });
         let gb =
             param_tensor::<u8>("b", if b_mn { Layout::new((kbb, n), (n, 1)) } else { Layout::new((n, kbb), (kbb, 1)) });
-        let gsfa = param_tensor::<u8>("sfa", Layout::col_major(v * kt * 512));
-        let gsfb = param_tensor::<u8>("sfb", Layout::col_major(kt * 512));
-        let gc = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
+        let (sfa_l, sfb_l) =
+            if lib_sf { lib_sf_layouts(&mma, c) } else { (sf_smem_layout(vec, kt), sf_smem_layout(vec, kt)) };
+        let (sfa_bytes, sfb_bytes) = (sfa_l.filter_zeros().cosize(), sfb_l.filter_zeros().cosize());
+        let gsfa = param_tensor::<u8>("sfa", Layout::col_major(v * sfa_bytes));
+        let gsfb = param_tensor::<u8>("sfb", Layout::col_major(sfb_bytes));
+        let gc = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let sa = make_smem_tensor_aligned::<TA>(operand_layout::<TA>(a_kind, ma, k), 1024);
         let sb = make_smem_tensor_aligned::<TB>(operand_layout::<TB>(b_kind, nb, k), 1024);
-        let ssfa = make_smem_tensor_aligned::<u8>(sf_smem_layout(vec, kt), 128);
-        let ssfb = make_smem_tensor_aligned::<u8>(sf_smem_layout(vec, kt), 128);
+        let ssfa = make_smem_tensor_aligned::<u8>(sfa_l.clone(), 128);
+        let ssfb = make_smem_tensor_aligned::<u8>(sfb_l.clone(), 128);
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
@@ -189,17 +199,35 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
         let rank = if pair { block_idx_in_cluster() } else { Int32::from(0) };
         let leader = rank.eq(0);
         let acc_cols = if pair && m == 128 { n / 2 } else { n };
-        let (sfa_col, sfb_col) = (acc_cols, acc_cols + 4 * kt);
-        let cols = (acc_cols + 8 * kt).next_power_of_two().max(32) as i32;
+        // The library's TMEM layouts (their column counts from a tensor at column 0).
+        let (tsfa_l, tsfb_l) = if lib_sf {
+            let tiler = (m, n, k);
+            (
+                utils::make_tmem_layout_sfa(&mma, tiler, vec, &sfa_l),
+                utils::make_tmem_layout_sfb(&mma, tiler, vec, &sfb_l),
+            )
+        } else {
+            (Layout::col_major(1), Layout::col_major(1))
+        };
+        let sf_cols = if lib_sf {
+            let cols = |l: &Layout| cute::memory::compute_tmem_cols_from_layout(l, S::DTYPE);
+            (cols(&tsfa_l), cols(&tsfb_l))
+        } else {
+            (4 * kt, 4 * kt)
+        };
+        let (sfa_col, sfb_col) = (acc_cols, acc_cols + sf_cols.0);
+        let cols = (acc_cols + sf_cols.0 + sf_cols.1).next_power_of_two().max(32) as i32;
         if_(warp.eq(0), || alloc_tmem(cols, &slot, pair.then_some(true), Arch::Sm100a));
         // Operands (this CTA's rows) and scale factors (SFA of this CTA's rows, SFB of all N).
         let (sa8, sb8) = (sa.recast::<u8>(), sb.recast::<u8>());
         fill(&ga, &sa8, rank * ma as i32, ma, kab, a_mn);
         fill(&gb, &sb8, rank * nb as i32, nb, kbb, b_mn);
-        let raw_a = make_tensor(ssfa.ptr(), Layout::col_major(kt * 512));
-        let raw_b = make_tensor(ssfb.ptr(), Layout::col_major(kt * 512));
-        for_range(0, (kt * 4) as i32, 1, |j| {
-            raw_a.store(j * 128 + t, gsfa.load(rank * (kt * 512) as i32 + j * 128 + t));
+        let raw_a = make_tensor(ssfa.ptr(), Layout::col_major(sfa_bytes));
+        let raw_b = make_tensor(ssfb.ptr(), Layout::col_major(sfb_bytes));
+        for_range(0, (sfa_bytes / 128) as i32, 1, |j| {
+            raw_a.store(j * 128 + t, gsfa.load(rank * sfa_bytes as i32 + j * 128 + t));
+        });
+        for_range(0, (sfb_bytes / 128) as i32, 1, |j| {
             raw_b.store(j * 128 + t, gsfb.load(j * 128 + t));
         });
         fence_view_async_shared();
@@ -214,7 +242,30 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
         let tmem = retrieve_tmem_ptr::<f32>(16, &slot);
         let tmem8 = retrieve_tmem_ptr::<u8>(16, &slot);
         let tmem_sf = retrieve_tmem_ptr::<S>(16, &slot);
+        let t_sfa = make_tensor(tmem_sf.clone() + (4 * sfa_col) as i32, tsfa_l.clone());
+        let t_sfb = make_tensor(tmem_sf.clone() + (4 * sfb_col) as i32, tsfb_l.clone());
         let copy_sf = || {
+            if lib_sf {
+                // As the CuTe DSL examples stage them: one S2T copy per operand. A pair's M = 128
+                // B factors take the .64x128b.warpx2::01_23 copy (one half of N to sub-partitions
+                // 0 and 1, the other to 2 and 3), everything else the 4x broadcast.
+                let s2t = |s: &Tensor<u8>, t: &Tensor<S>, atom: CopyAtom<S>| {
+                    let s = s.recast::<S>();
+                    let (sc, tc) = (s.with_layout(s.layout().filter_zeros()), t.with_layout(t.layout().filter_zeros()));
+                    let tiled = tcgen05::make_s2t_copy(&atom, &tc);
+                    let thr = tiled.get_slice(0);
+                    let src = thr.partition_s(&tcgen05::append_s2t_broadcast_mode(atom.op(), &sc));
+                    let src = tcgen05::get_s2t_smem_desc_tensor(&tiled, &src);
+                    copy(&tiled, &src, &thr.partition_d(&tc));
+                };
+                s2t(&ssfa, &t_sfa, make_copy_atom::<S>(Cp4x32x128bOp::new(group)));
+                if pair && m == 128 {
+                    s2t(&ssfb, &t_sfb, make_copy_atom::<S>(Cp2x64x128b0123Op::new(group)));
+                } else {
+                    s2t(&ssfb, &t_sfb, make_copy_atom::<S>(Cp4x32x128bOp::new(group)));
+                }
+                return;
+            }
             let catom = make_copy_atom::<u8>(Cp4x32x128bOp::new(group));
             // One 128-row block of four factors at a time (three blocks do not tile).
             for (s, col) in [(&ssfa, sfa_col), (&ssfb, sfb_col)] {
@@ -243,8 +294,14 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
                 // The factors of k-block j: the stream of a row's factors from factor j * nsf.
                 let s0 = j * nsf;
                 let off = (16 * (s0 / 4) + s0 % 4) as i32;
-                let sfa = make_tensor(tmem_sf.clone() + (4 * sfa_col) as i32 + off, Layout::col_major(1));
-                let sfb = make_tensor(tmem_sf.clone() + (4 * sfb_col) as i32 + off, Layout::col_major(1));
+                let (sfa, sfb) = if lib_sf {
+                    (t_sfa.slice((.., .., j)), t_sfb.slice((.., .., j)))
+                } else {
+                    (
+                        make_tensor(tmem_sf.clone() + (4 * sfa_col) as i32 + off, Layout::col_major(1)),
+                        make_tensor(tmem_sf.clone() + (4 * sfb_col) as i32 + off, Layout::col_major(1)),
+                    )
+                };
                 let (aj, bj) = (fa.slice((.., .., j)), fb.slice((.., .., j)));
                 if fields {
                     mma.set_tensor(Field::SFA, &sfa);
@@ -318,10 +375,47 @@ fn scales(n: usize, seed: u64, e4m3: bool) -> Vec<(f32, u8)> {
         .collect()
 }
 
-/// The host operands: arguments and the reference.
+/// One stage of the library's shared-memory scale-factor layouts for the case.
+fn lib_sf_layouts(mma: &TiledMma, c: Case) -> (Layout, Layout) {
+    let tiler = (c.m, c.n, c.k);
+    (
+        utils::make_smem_layout_sfa(mma, tiler, c.vec, 1).select(&[0, 1, 2]),
+        utils::make_smem_layout_sfb(mma, tiler, c.vec, 1).select(&[0, 1, 2]),
+    )
+}
+
+/// The bytes of the one-stage `((MN, (VS, NSF)), MMA_MN, MMA_K)` scale-factor layout `l` for
+/// `rows` rows, factor `s` of row `r` coded `code(r, s)` (padding rows are 0).
+fn lib_sf_image(l: &Layout, rows: usize, vec: usize, code: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+    let (r, km, s1) = (l.mode(0).mode(0).size(), l.mode(0).mode(1).size(), l.mode(1).size());
+    let mut img = vec![0u8; l.filter_zeros().cosize()];
+    for idx in 0..l.size() {
+        let (i0, rest) = (idx % (r * km), idx / (r * km));
+        let row = i0 % r + r * (rest % s1);
+        let kel = i0 / r + km * (rest / s1);
+        if row < rows {
+            img[l.call(idx)] = code(row, kel / vec);
+        }
+    }
+    img
+}
+
+/// The host operands: arguments and the reference, on the simulator.
 fn run<TA: Numeric, TB: Numeric, S: Numeric>(name: &str, op: impl Into<MmaAtom>, c: Case) {
     let atom: MmaAtom = op.into();
     let kb = atom.shape_mnk()[2];
+    let kernel = bs_kernel::<TA, TB, S>(name, atom.clone(), c, Fault::None);
+    let instructions = (c.k / kb) as u64;
+    run_on(&kernel, &atom, c, &|cfg, args| {
+        let report = kernel.simulate(cfg, args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(report.tcgen05_mma_instructions, instructions, "{name}");
+    });
+}
+
+/// The operands of `c`, `kernel` (of `atom`) launched by `launch`, and the result checked
+/// against the reference.
+fn run_on(kernel: &Kernel, atom: &MmaAtom, c: Case, launch: &dyn Fn(LaunchConfig, &mut [KernelArg])) {
+    let name = kernel.name();
     let Case { m, n, k, pair, a_fmt, b_fmt, packed, sf_e4m3, vec, a_kind, b_kind, .. } = c;
     let s_per_row = k / vec;
     let kt = s_per_row / 4;
@@ -337,19 +431,27 @@ fn run<TA: Numeric, TB: Numeric, S: Numeric>(name: &str, op: impl Into<MmaAtom>,
     // SFA: each CTA's rows in its 128-row block; SFB: all N rows (at most 128).
     let v = if pair { 2 } else { 1 };
     let ma = m / v;
-    let mut sfa = vec![0u8; v * kt * 512];
-    for r in 0..m {
-        for s in 0..s_per_row {
-            sfa[(r / ma) * kt * 512 + sf_smem_offset(r % ma, s)] = sa[r * s_per_row + s].1;
+    let (sfa, sfb) = if c.lib_sf {
+        let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
+        let (la, lb) = lib_sf_layouts(&mma, c);
+        let sfa: Vec<u8> =
+            (0..v).flat_map(|cta| lib_sf_image(&la, ma, vec, |r, s| sa[(cta * ma + r) * s_per_row + s].1)).collect();
+        (sfa, lib_sf_image(&lb, n, vec, |r, s| sb[r * s_per_row + s].1))
+    } else {
+        let mut sfa = vec![0u8; v * kt * 512];
+        for r in 0..m {
+            for s in 0..s_per_row {
+                sfa[(r / ma) * kt * 512 + sf_smem_offset(r % ma, s)] = sa[r * s_per_row + s].1;
+            }
         }
-    }
-    let mut sfb = vec![0u8; kt * 512];
-    for r in 0..n {
-        for s in 0..s_per_row {
-            sfb[sf_smem_offset(r, s)] = sb[r * s_per_row + s].1;
+        let mut sfb = vec![0u8; kt * 512];
+        for r in 0..n {
+            for s in 0..s_per_row {
+                sfb[sf_smem_offset(r, s)] = sb[r * s_per_row + s].1;
+            }
         }
-    }
-    let kernel = bs_kernel::<TA, TB, S>(name, atom, c, Fault::None);
+        (sfa, sfb)
+    };
     let mut args = vec![
         KernelArg::buffer(&a_img),
         KernelArg::buffer(&b_img),
@@ -362,13 +464,13 @@ fn run<TA: Numeric, TB: Numeric, S: Numeric>(name: &str, op: impl Into<MmaAtom>,
     } else {
         LaunchConfig::new([1, 1, 1], [128, 1, 1])
     };
-    let report = kernel.simulate(cfg, &mut args).unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert_eq!(report.tcgen05_mma_instructions, (k / kb) as u64, "{name}");
+    launch(cfg, &mut args);
     let got = args[4].to_vec::<f32>();
     // A pair's M = 128 MMA (Layout B) reads the factors of B's columns `n/2..n` from the
     // sub-partitions 2 and 3 at the places of columns `0..n/2`; staged by the broadcast copy,
-    // those hold the first half's, so the second half of N takes them (as a B200 does).
-    let sb_col = |col: usize| if pair && m == 128 { col % (n / 2) } else { col };
+    // those hold the first half's, so the second half of N takes them (as a B200 does). The
+    // library's layouts put each half where it is read.
+    let sb_col = |col: usize| if pair && m == 128 && !c.lib_sf { col % (n / 2) } else { col };
     for r in 0..m {
         for col in 0..n {
             let want: f32 = (0..k)
@@ -401,6 +503,7 @@ fn case(m: usize, n: usize, k: usize, fmts: (Fmt, Fmt), packed: bool, vec: usize
         vec,
         fields: false,
         target: Arch::Sm100a,
+        lib_sf: false,
     }
 }
 
@@ -453,6 +556,75 @@ fn a_pairs_m128_mma_reads_b_factors_per_half_of_n() {
     let (two, s) = (CtaGroup::TWO, OperandSource::SMEM);
     let c = Case { pair: true, sf_e4m3: true, ..case(128, 128, 256, (Fmt::E2M1, Fmt::E2M1), true, 16) };
     run::<F4E2M1FN, F4E2M1FN, F8E4M3FN>("bs_pair_nvf4", MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 128), two, s), c);
+}
+
+/// The scale factors staged by the library: `utils::make_smem_layout_sfa/sfb` and
+/// `make_tmem_layout_sfa/sfb`, copied with `make_s2t_copy`. For a pair's M = 128 MMA,
+/// `make_tmem_layout_sfb` puts the factors of B's columns `n/2..n` in sub-partitions 2 and 3
+/// at the places of `0..n/2` (where a B200 read them on 2026-11-30), so random factors that
+/// differ between the two halves of N give the reference. Simulated only: the B200 cases are
+/// `pair_m128_library_scale_factors_on_a_b200`.
+fn library_sf_cases() -> Vec<(&'static str, MmaAtom, Case, [DType; 3])> {
+    use OperandMajorMode::K;
+    let (one, two, s) = (CtaGroup::ONE, CtaGroup::TWO, OperandSource::SMEM);
+    let fp4 = (Fmt::E2M1, Fmt::E2M1);
+    let lib = |c: Case| Case { lib_sf: true, ..c };
+    let nvf4 = |m, n, g| MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), g, s).into();
+    let f4 = [DType::F4E2M1FN, DType::F4E2M1FN, DType::F8E4M3FN];
+    let pair_nvf4 = |n| lib(Case { pair: true, sf_e4m3: true, ..case(128, n, 256, fp4, true, 16) });
+    vec![
+        ("lib_pair_m128_nvf4_n128", nvf4(128, 128, two), pair_nvf4(128), f4),
+        ("lib_pair_m128_nvf4_n256", nvf4(128, 256, two), pair_nvf4(256), f4),
+        ("lib_pair_m128_nvf4_n64", nvf4(128, 64, two), pair_nvf4(64), f4),
+        (
+            "lib_pair_m128_mxf8f6f4",
+            MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (128, 128), two, s, K, K).into(),
+            lib(Case { pair: true, ..case(128, 128, 256, (Fmt::E4M3, Fmt::E4M3), false, 32) }),
+            [DType::F8E4M3FN, DType::F8E4M3FN, DType::F8E8M0FNU],
+        ),
+        // One CTA and a pair's M = 256, laid out as before.
+        ("lib_one_nvf4", nvf4(128, 128, one), lib(Case { sf_e4m3: true, ..case(128, 128, 256, fp4, true, 16) }), f4),
+        ("lib_pair_m256_nvf4", nvf4(256, 128, two), lib(Case { m: 256, ..pair_nvf4(128) }), f4),
+    ]
+}
+
+/// Build the kernel of a library case for its operand types.
+fn library_sf_kernel(name: &str, atom: &MmaAtom, c: Case, types: [DType; 3]) -> Kernel {
+    match types {
+        [DType::F4E2M1FN, _, _] => bs_kernel::<F4E2M1FN, F4E2M1FN, F8E4M3FN>(name, atom.clone(), c, Fault::None),
+        _ => bs_kernel::<F8E4M3FN, F8E4M3FN, F8E8M0FNU>(name, atom.clone(), c, Fault::None),
+    }
+}
+
+#[test]
+fn library_scale_factor_layouts_give_the_reference_for_a_pairs_m128() {
+    for (name, atom, c, types) in library_sf_cases() {
+        let kernel = library_sf_kernel(name, &atom, c, types);
+        let instructions = (c.k / atom.shape_mnk()[2]) as u64;
+        run_on(&kernel, &atom, c, &|cfg, args| {
+            let report = kernel.simulate(cfg, args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(report.tcgen05_mma_instructions, instructions, "{name}");
+        });
+    }
+}
+
+/// The same kernels on a B200 (sm_100a), for the next rental:
+///
+/// ```text
+/// CUTE_RS_EXPECT_SM=100 cargo test --release --features cuda --test umma_blockscaled \
+///     pair_m128_library_scale_factors_on_a_b200 -- --ignored --nocapture
+/// ```
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "needs an sm_100 GPU"]
+fn pair_m128_library_scale_factors_on_a_b200() {
+    let Some(dev) = gpu_device::device(10, "pair_m128_library_scale_factors_on_a_b200") else { return };
+    for (name, atom, c, types) in library_sf_cases() {
+        let kernel = library_sf_kernel(name, &atom, c, types);
+        let loaded = dev.load(&kernel);
+        run_on(&kernel, &atom, c, &|cfg, args| _ = loaded.launch(cfg, args));
+        eprintln!("{name}: the reference");
+    }
 }
 
 /// The K = 96 forms: three or six factors per MMA (the IDs and the second group of four
@@ -809,15 +981,58 @@ fn sm100_scale_factor_smem_and_tmem_layouts() {
         assert_eq!(l.mode(3).static_stride().flat_leaves(), vec![stage.size()], "{l}");
         assert_eq!(stage.cosize(), stage.size(), "{l}");
     }
-    // A pair's SFB is not laid out yet.
+    // A pair's M = 256: each CTA all of N, laid out as for one CTA.
     let pair = make_tiled_mma(
         MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 256, 64), CtaGroup::TWO, s),
         Layout::col_major((1, 1, 1)),
     );
-    let sfb = utils::make_smem_layout_sfb(&pair, (256, 256, 256), 16, 1);
-    let one_stage = sfb.select(&[0, 1, 2]);
+    let sfb = utils::make_smem_layout_sfb(&pair, (256, 256, 256), 16, 1).select(&[0, 1, 2]);
+    assert_eq!(sfb, utils::make_smem_layout_sfb(&mma, tiler, 16, 1).select(&[0, 1, 2]));
+    assert_eq!(
+        utils::make_tmem_layout_sfb(&pair, (256, 256, 256), 16, &sfb),
+        utils::make_tmem_layout_sfb(&mma, tiler, 16, &sfb)
+    );
+}
+
+/// A pair's M = 128 B factors (the 2x2 data path): column `i` of half `h` of N in lane `i %
+/// 32 + 64 h` (and its copy 32 lanes on), TMEM column `i / 32` of the k-block's, as a B200
+/// reads them; in shared memory where a `.64x128b.warpx2::01_23` copy takes each lane's 16
+/// bytes from (lanes 0 to 31 in the first 512 bytes of 1024, 64 to 95 in the second).
+#[test]
+fn pair_m128_sfb_layouts_put_each_half_of_n_where_it_is_read() {
+    use OperandMajorMode::K;
+    let (two, s) = (CtaGroup::TWO, OperandSource::SMEM);
+    let nvf4 = |n| MmaAtom::from(MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, n), two, s));
+    let mxf8 = MmaAtom::from(MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (128, 128), two, s, K, K));
+    for (atom, n, k, vec) in
+        [(nvf4(128), 128, 256, 16), (nvf4(64), 64, 256, 16), (nvf4(256), 256, 128, 16), (mxf8, 128, 256, 32)]
+    {
+        let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
+        let kb_k = atom.shape_mnk()[2];
+        let (nsf, kbs, half) = (kb_k / vec, k / kb_k, n / 2);
+        let smem = utils::make_smem_layout_sfb(&mma, (128, n, k), vec, 2);
+        let stage = smem.select(&[0, 1, 2]);
+        assert_eq!(smem.mode(3).static_stride().flat_leaves(), vec![stage.filter_zeros().cosize()], "{smem}");
+        let tmem = utils::make_tmem_layout_sfb(&mma, (128, n, k), vec, &stage);
+        for i in 0..n {
+            let (h, ii) = (i / half, i % half);
+            for kb in 0..kbs {
+                for f in 0..nsf {
+                    let sf = kb * nsf + f;
+                    let (lane, col, byte) = (ii % 32 + 64 * h, sf / 4 * (n / 64) + ii / 32, sf % 4);
+                    let t = sf_at(&tmem, i, vec * f + 3, 0, kb);
+                    assert_eq!(t, (lane << 18) + 4 * col + byte, "N = {n}: tmem column {i} factor {sf}");
+                    assert_eq!(sf_at(&tmem, i + n, vec * f, 0, kb), t + (32 << 18), "the copy of column {i}");
+                    let want = 1024 * (col / 4) + 512 * h + 16 * (ii % 32) + 4 * (col % 4) + byte;
+                    assert_eq!(sf_at(&stage, i, vec * f, 0, kb), want, "N = {n}: smem column {i} factor {sf}");
+                }
+            }
+        }
+    }
+    // The copy writes four TMEM columns at a time: a tile whose factors take two is refused.
+    let mma = make_tiled_mma(nvf4(128), Layout::col_major((1, 1, 1)));
     let e = panic_text(std::panic::AssertUnwindSafe(|| {
-        utils::make_tmem_layout_sfb(&pair, (256, 256, 256), 16, &one_stage);
+        utils::make_smem_layout_sfb(&mma, (128, 128, 64), 16, 1);
     }));
-    assert!(e.contains("2x2"), "{e}");
+    assert!(e.contains("2x2") && e.contains("columns"), "{e}");
 }

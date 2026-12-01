@@ -158,7 +158,7 @@ says how. [docs/testing.md](docs/testing.md) has the methods and the full result
 | What | Compared with | Result |
 | --- | --- | --- |
 | The layout algebra | CuTe DSL 4.8.1, on 41,000 seeded random calls over two seeds ([`cutedsl-check/`](cutedsl-check)) | No call gets a different answer: 36,945 identical character for character, 3,121 refused by both, and the rest refused by one side for a stated reason. Negative strides, scaled-basis strides and runtime sizes show no difference either. [Details](docs/testing.md#checking-the-layout-algebra-against-cute-dsl) |
-| Atoms and partitioning: which thread holds which element | CuTe DSL 4.8.1, on 9,604 cases over five architectures | 8,773 identical and 549 refused by both. No difference moves an element to another thread. 41 differ, an API difference kept on purpose. Three more were a tensor-memory placement that a B200 settled: CuTe DSL's is the one that runs, and cute-rs now takes it. cute-rs refuses 5 that CuTe DSL accepts. TMA atoms (1,112 lines) and descriptor fragments (743) show no difference. [Details](docs/testing.md#checking-atoms-and-partitioning-against-cute-dsl) |
+| Atoms and partitioning: which thread holds which element | CuTe DSL 4.8.1, on 9,604 cases over five architectures | 8,823 identical and 549 refused by both; none differs. The last differences were the form of a sparse operand, now CuTe DSL's, and a tensor-memory placement that a B200 settled: CuTe DSL's is the one that runs, and cute-rs now takes it. cute-rs refuses 5 that CuTe DSL accepts. TMA atoms (1,112 lines) and descriptor fragments (743) show no difference. [Details](docs/testing.md#checking-atoms-and-partitioning-against-cute-dsl) |
 | The special instructions the examples emit | CuTe DSL 4.8.1's PTX for the same examples: 56 kernels on five architectures, and the six pipeline classes | 19 kernels agree and 13 differ only in spelling or block order. The other 24 were read one by one and no fault was found. The pipeline classes emit the same instructions. [Details](docs/testing.md#comparing-the-examples-instructions-with-cute-dsls) |
 | The tile schedulers | CuTe DSL 4.8.1, on host configurations and on runs on an Ada GPU and an H100 | The static scheduler agrees on all 1,320 lines after one fix, the grouped scheduler on all 216. The CLC scheduler differs only where cute-rs departs from CuTe DSL on purpose. [Details](docs/testing.md#tile-schedulers) |
 | The numbers the examples compute | CuTe DSL 4.8.1's builds of the same examples, on the same inputs and GPU | On an RTX 2000 Ada, 87 of 94 runs identical bit for bit; on an H100, 194 of 221. The rest differ in rounding for known reasons. Two faults in the ports were found and fixed. On a B200, all 51 runs of four Blackwell examples are identical. [Details](docs/testing.md#comparing-the-examples-outputs-with-cute-dsls) |
@@ -185,8 +185,8 @@ the architecture's suite, then the full suite, then the timings, and packs the r
 
 Speed: on an RTX 2000 Ada the Ampere tensor-core GEMM, and on an H100 the Hopper GEMMs and the
 FMHA, run level with CuTe DSL's builds of the originals, and the H100 GEMM at its larger tile
-level with cuBLAS ([details](docs/testing.md#speed)). One exception is the FP8 GELU GEMM with
-the erf activation (see Known gaps). On a B200 the tutorial
+level with cuBLAS ([details](docs/testing.md#speed)). One exception, when measured, was the
+FP8 GELU GEMM with the erf activation (see Known gaps). On a B200 the tutorial
 tcgen05 GEMMs are level too and the `cute_ext` persistent GEMM is within about 10%; the dense
 GEMM example is slower (see Known gaps).
 
@@ -200,10 +200,10 @@ in the FlashInfer ports had passed them. In particular:
 * Whether a feature behaves as CuTe DSL's does has been judged from CuTe DSL's documentation
   and examples, not by running the two side by side, everywhere except the comparisons in the
   table above.
-* `hopper_fp8_gelu_persistent_gemm` with the erf GELU is about five times slower on an H100
-  than CuTe DSL's build of the original. The cause is the library's `math::erf`, a precise
-  erf that costs several times what CUDA's `erff` does. With the polynomial GELU the two are
-  level.
+* `hopper_fp8_gelu_persistent_gemm` with the erf GELU was about five times slower on an H100
+  than CuTe DSL's build of the original, because of the library's `math::erf`. That function
+  has been rewritten at about a quarter of the cost, but the kernel has not been timed on an
+  H100 since. With the polynomial GELU the two builds are level.
 * Multicast memory (`MulticastGroup`) has run on one pair of NVLink-connected H100s
   ([details](docs/testing.md#multicast-memory-on-two-h100s)). Groups of more than two GPUs
   and the FP8 forms have not run, and CuTe DSL's original all-reduce was not run beside the
@@ -223,9 +223,9 @@ in the FlashInfer ports had passed them. In particular:
   CuTe DSL's examples do. By the PTX memory model that is too weak, and the simulator's race
   detector reports it under some schedules, though it is what NVIDIA ships and it ran
   correctly on the device. The cluster-scope arrive is one field away and 12 to 15% slower.
-* A CTA pair's block-scaled MMA with M = 128: a B200 showed where it reads B's scale
-  factors and the simulator follows it, but `make_tmem_layout_sfb` does not lay out that
-  2x2 data path yet.
+* A CTA pair's block-scaled MMA with M = 128: the library now lays out B's scale factors
+  where a B200 was seen to read them, and such a GEMM gives the reference in the simulator,
+  but no kernel staged this way has run on a B200 yet.
 * The JIT disk cache refuses a directory other users can write to, which includes network
   volumes that report mode 777; point `CUTE_RS_CACHE_DIR` at local disk there.
 * With sizes known only at run time, cute-rs writes some layouts in another form than CuTe DSL
@@ -265,13 +265,14 @@ differently, is exactly the kind of report that is wanted.
 
 ## Examples
 
-There are 61 examples in [`examples/`](examples); [docs/examples.md](docs/examples.md)
-describes all but the three `tinyllm_*` ones. A few places to start:
+There are 59 examples in [`examples/`](examples); [docs/examples.md](docs/examples.md)
+describes them all. A few places to start:
 
 | Example | What it shows |
 |---|---|
 | [`missing_wait`](examples/missing_wait.rs) | The simulator finding a `cp.async` copy that is read without `cp_async_wait_group`. |
 | [`prove_gemm`](examples/prove_gemm.rs) | A symbolic run: a small GEMM shown right for every input, and a faulty one refuted. |
+| [`prove_blackwell_gemm`](examples/prove_blackwell_gemm.rs) | The same for Blackwell tcgen05 GEMMs, one of them on a CTA pair. |
 | [`elementwise_add`](examples/elementwise_add.rs) | CuTe DSL's first tutorial: a naive kernel, then a tiled one with vector copies. |
 | [`sgemm`](examples/sgemm.rs) | CuTe's `sgemm_2`: a GEMM with tiled copies into shared memory and no tensor cores. |
 | [`tensorop_gemm`](examples/tensorop_gemm.rs) | An SM80 tensor-core GEMM: `mma.sync`, a `cp.async` pipeline and `ldmatrix`. |

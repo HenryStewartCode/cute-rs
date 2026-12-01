@@ -28,8 +28,8 @@
 //!   msun and, for some Float32 functions, newlib carry it. Each file keeps,
 //!   word for word, the Sun notices of the files it ports and says which
 //!   functions come from which file; `exp2`'s reduction, the Payne-Hanek
-//!   reduction, the extra-precision steps, `rsqrt`, `round`, `ipowi` and
-//!   `fpowi` are cute-rs's own. No libdevice or CUDA toolkit file is
+//!   reduction, the extra-precision steps, Float32 `erf`, `rsqrt`, `round`,
+//!   `ipowi` and `fpowi` are cute-rs's own. No libdevice or CUDA toolkit file is
 //!   needed, no hardware approximation is used, and
 //!   because every operation is exactly rounded the GPU computes the
 //!   simulator's bits (`tests/gpu.rs` checks every function and type on
@@ -53,7 +53,8 @@
 //!   `div.approx.ftz.f32`, `tanh` is `tanh.approx.f32`, `pow(x, y)` is
 //!   `ex2(y * lg2(x))`, and `sqrt`, `rsqrt`, `rcp` and `div` are
 //!   `sqrt.approx.ftz.f32`, `rsqrt.approx.ftz.f32`, `rcp.approx.ftz.f32`
-//!   and `div.approx.ftz.f32`. The other functions (which have no
+//!   and `div.approx.ftz.f32`, and `erf` takes its one exponential from
+//!   `ex2.approx.ftz.f32`. The other functions (which have no
 //!   hardware approximation, nor a fast form in libdevice), and every
 //!   Float64 function, compute as in precise mode, bit for bit. Each
 //!   function documents its fast-mode error bound, derived from the PTX
@@ -85,7 +86,8 @@
 //! `tests/math.rs` sweeps 2^14 by default and asserts these bounds).
 //! Where msun's formulas lose more than an ulp (the hyperbolic functions,
 //! their inverses, `erfc` and `atan2`), the expansions carry the rounding
-//! errors of the critical steps in extra precision. libdevice's documented bounds
+//! errors of the critical steps in extra precision. Float32 `erf`'s bound
+//! is from all 2^32 arguments (`tests/erf_f32.rs`). libdevice's documented bounds
 //! (CUDA 13) are for comparison.
 //!
 //! | function | Float32 | Float64 | libdevice (f32 / f64) |
@@ -97,7 +99,7 @@
 //! | `atan2` | 1.5 | 1.5 | 3 / 2 |
 //! | `sinh`, `cosh`, `tanh` | 1 | 1 | 3, 2, 2 / 2, 1, 1 |
 //! | `asinh`, `acosh`, `atanh` | 1 | 1 | 3, 4, 3 / 3, 3, 2 |
-//! | `erf` | 1 | 1 | 2 / 2 |
+//! | `erf` | 1.15 | 1 | 2 / 2 |
 //! | `erfc` | 2.5 | 2.5 | 4 / 5 |
 //! | `pow`, `cbrt` | 1 | 1 | 4, 1 / 2, 1 |
 //! | `fpowi` | 1 | 1 | |
@@ -386,6 +388,9 @@ mod fast {
     pub(super) fn div(x: Float32, y: Float32) -> Float32 {
         inst(FloatFn::Div, &[x, y], FloatMode::Approx, true, false)
     }
+    pub(super) fn erf(x: Float32) -> Float32 {
+        super::erf::erf_f32(x, true)
+    }
 }
 
 macro_rules! unary_fn {
@@ -545,10 +550,15 @@ unary_fn!(
     None
 );
 unary_fn!(
-    /// The error function. At most 1 ulp; fastmath does not change it.
+    /// The error function. Precise: at most 1.15 ulp on Float32 (two
+    /// polynomials and one exponential, built from exactly rounded
+    /// operations; the largest error found over all 2^32 arguments is 1.143
+    /// ulp, near 1.017) and 1 ulp on Float64 (msun's algorithm). Fast:
+    /// Float32 takes its exponential from `ex2.approx.ftz.f32`, within 1.7
+    /// ulp if that is within the PTX ISA's 2 ulp.
     erf,
     erf,
-    None
+    Some(fast::erf)
 );
 unary_fn!(
     /// The complementary error function `1 - erf(x)`, accurate in its tail.

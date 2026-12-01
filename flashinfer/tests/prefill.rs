@@ -328,3 +328,57 @@ fn head_dim_planning_and_names() {
     let qs = q.spec(&q.plan(44));
     assert_eq!(kernel(&qs).name(), qs.name());
 }
+
+/// A kernel built around `body_with`, reading K and V in FlashInfer's other cache layout, HND
+/// (`[pages, num_kv_heads, page_size, head_dim]`), through a `KvLayout::Custom`: the same
+/// results as the reference over the NHD cache, whole and split.
+#[test]
+fn custom_kv_layout_hnd() {
+    let mut p = Problem::new(&[9, 13], &[37, 13], 4, 2, 4, true, 5);
+    let (want_o, want_lse) = p.reference();
+    let (ps, h, d) = (p.page_size, p.num_kv_heads, HEAD_DIM);
+    let hnd = |nhd: &[F16]| {
+        let mut out = nhd.to_vec();
+        for (r, row) in nhd.chunks(h * d).enumerate() {
+            for head in 0..h {
+                let at = ((r / ps * h + head) * ps + r % ps) * d;
+                out[at..at + d].copy_from_slice(&row[head * d..(head + 1) * d]);
+            }
+        }
+        out
+    };
+    (p.k_cache, p.v_cache) = (hnd(&p.k_cache), hnd(&p.v_cache));
+    let vector = |v: KvVector| {
+        let (ps, vecs) = (ps as i32, (v.head_dim / 8) as i32);
+        ((v.row / ps * v.num_kv_heads + v.kv_head) * ps + v.row % ps) * vecs + v.vec
+    };
+    for (max_grid, min_chunk) in [(h, 1), (1000, 1)] {
+        let plan = p.plan_with_min_chunk(max_grid, min_chunk);
+        let spec = p.spec(&plan);
+        let k = Kernel::builder("prefill_hnd").block_dim(spec.tile.block()).build(|| {
+            let prm = Params::declare_dt::<F16>("", false);
+            let smem = make_smem_tensor_aligned::<F16>(Layout::col_major(spec.tile.smem_elems_hd(d)), 16);
+            let at = CtaCoords {
+                lane: thread_idx().x,
+                wq: thread_idx().y,
+                wkv: thread_idx().z,
+                kv_head: block_idx().y,
+                cta: block_idx().x,
+            };
+            body_with::<F16>(&spec, d, false, &prm, &smem, at, KvLayout::Custom { vector: &vector, step: 8 });
+        });
+        let mut args = p.args(&plan);
+        k.simulate(p.launch(&plan), &mut args).unwrap_or_else(|e| panic!("{e}"));
+        if plan.split {
+            let mut margs = merge_args(&p, &args);
+            flashinfer::decode::merge_kernel_shape(d, false)
+                .simulate(p.merge_launch(), &mut margs)
+                .unwrap_or_else(|e| panic!("merge: {e}"));
+            args[p::O] = margs[flashinfer::decode::mp::O].clone();
+            args[p::LSE] = margs[flashinfer::decode::mp::LSE].clone();
+        }
+        let o: Vec<f32> = args[p::O].to_vec::<F16>().into_iter().map(|x| x.to_f32()).collect();
+        let (eo, el) = (max_error(&o, &want_o), max_error(args[p::LSE].as_f32(), &want_lse));
+        assert!(eo < 2e-3 && el < 1e-3, "split {}: |o| {eo:.2e}, |lse| {el:.2e}", plan.split);
+    }
+}

@@ -8,7 +8,8 @@ not to cute-rs or the simulator. This page gives, for each, the instructions, th
 the value the PTX ISA defines, the value the device gave, the machine code where it was
 saved, where it was seen, and how sure the evidence is. They are observations of particular
 instruction sequences; only where the ISA's text leaves one result possible is a pattern
-called a fault, and that is said for each.
+called a fault, and that is said for each. A tenth, from the B200 run of 2026-11-30, is a
+candidate only (seen once, not reduced; [10](#10-candidate-sm_100a-cvtrzis32f32-of-a-clamped-value-in-a-branch)).
 
 The PTX files are in [`scripts/toolchain-quirks/`](../scripts/toolchain-quirks/), with a
 table of inputs and values; the runner is `tests/gpu_toolchain_quirks.rs`:
@@ -68,9 +69,10 @@ sm_90), so the driver and `ptxas` compile them for sm_100 here:
 As on the H100, every runnable pattern shows with the JIT and at `-O3` and none at `-O0`.
 Patterns 7 and 9, found with sm_90 code, also show when the same PTX is compiled for sm_100,
 so they are not particular to the sm_90 code path. The random kernels for sm_100a found one
-more case that is not in the runner yet: a `cvt.rzi.s32.f32` of a clamped value inside a
-branch gave -76 for 43.4375 through the driver's JIT (generated kernel `rk_4_909`, in
-`gpu-results/b200-20261130/sim/rk/rk-909/`); whether `ptxas -O0` shows it was not tried.
+more case, now in the runner as candidate [10](#10-candidate-sm_100a-cvtrzis32f32-of-a-clamped-value-in-a-branch)
+(seen once, not reduced): a `cvt.rzi.s32.f32` of a clamped value inside a branch gave -76
+for 43.4375 through the driver's JIT; whether `ptxas -O0` shows it was not tried on that
+rental.
 
 ## Where and with what
 
@@ -412,6 +414,47 @@ control-bit rules NVIDIA does not publish, or the same cubin on another sm_90 GP
 are in `gpu-results/h100-20261130/sim/bfe/bfe.tgz`. **Generated only (reduced, not
 stand-alone); H100 only; compiler-made, cause not known.**
 
+## 10. Candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch
+
+**Seen once, not reduced.** [`rk_4_909.ptx`](../scripts/toolchain-quirks/rk_4_909.ptx)
+(sm_100a), a generated kernel (seed 4, index 909, `CUTE_RS_RANDOM_ARCH=sm_100a`), in the
+random-kernel run on the B200 of 2026-11-30 and again when that kernel was run alone there
+(`gpu-results/b200-20261130/sim/rk/rk-909/`, with its saved buffers). The file is the PTX of
+the kernel made on that pod with the run's toolchain and options; the run loaded it with the
+driver's JIT. It has not been through `ptxas` at any level, and nothing here has been run
+since. The instructions around the results that differ:
+
+```
+@%p6 bra    $L__BB0_5;
+...
+max.f32     %r55, %r45, 0fCF000000;    // %r45: a value computed from the inputs
+min.f32     %r56, %r55, 0f4EFFFFFF;
+cvt.rzi.s32.f32 %r58, %r56;            // %r58 also holds an input on the other path
+st.global.b32 [%rd15+48], %r58;
+bra.uni     $L__BB0_6;
+$L__BB0_5:
+...
+$L__BB0_6:
+st.global.b32 [%rd15+52], %r58;
+```
+
+Each thread `t` writes these at elements `14 t + 12` and `14 t + 13` of argument 7 (Int32).
+In thread 3 `%r45` is 43.4375 (0x422dc000): defined 43, device -76 (0xffffffb4) in both
+elements. 221 elements of argument 7 differ from the simulator's, all of them these two of
+some thread; the triage of the run traces 106 roots to the conversion. Several of the
+device's values are values the simulator gives another thread (thread 7's elements hold
+0x7fffff80, thread 4's defined value), which points at the wrong register or the wrong
+thread's value rather than at the conversion itself; that is a reading of the saved buffers,
+not checked. The other differences of the kernel are not this pattern: 192 elements of
+argument 7 at `14 t + 8` that the device never wrote (LLVM dropped the store of an unclamped
+conversion of an out-of-range value, which LLVM makes poison) and 150 one-ulp differences of
+approximate instructions in argument 6.
+
+The runner checks the first 20 of the 221 elements and reports all three ways of loading the
+file. What would settle it: whether `ptxas -O0` gives the defined values (then, as for 1 to
+9, the optimising compiler makes it), and a reduction of the kernel. **Generated only, not
+reduced; B200 only; through the driver's JIT only.**
+
 ## Summary
 
 | # | Pattern | Evidence | Fault by the ISA's text? |
@@ -425,6 +468,7 @@ stand-alone); H100 only; compiler-made, cause not known.**
 | 7 | sm_90: `cvt.rzi.s16` result in a signed use | generated only (reduced); H100 only; the SASS compares 32 bits | yes, of the compiler |
 | 8 | `abs.f32` of a NaN, then `cvt.f64.f32` | stand-alone; H100 only; the `abs` folded into `F2F` as `\|x\|` | no: the ISA leaves the NaN unspecified |
 | 9 | sm_90: `bfe.u32` of a constant | generated only (reduced); H100 only; only optimised code | yes, but compiler or hardware is not known |
+| 10 | candidate, sm_100a: `cvt.rzi.s32.f32` of a clamped value in a branch | generated only, seen once, not reduced; B200 only; driver JIT only | not judged yet |
 
 On the H100 every pattern the runner runs shows with the driver's JIT and with `ptxas -O3`,
 and none with `ptxas -O0` ([above](#on-an-h100-80gb-hbm3-2026-11-30)).

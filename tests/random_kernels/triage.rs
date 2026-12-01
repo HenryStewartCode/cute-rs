@@ -779,7 +779,21 @@ pub fn wgmma_samples(dir: &Path) -> String {
 /// [`wgmma_samples`]: the types, the kernel, M, N, K, the instruction's K, whether the first MMA
 /// adds C, how the values were drawn, then A `(M, K)`, B `(N, K)`, C and D `(M, N)` from the
 /// device and from the simulator, row-major hexadecimal bits (C and D of the accumulator type).
+///
+/// A kernel of the extended families ([`super::tcgen05::generate_ext`]; the run and this
+/// call both with `CUTE_RS_RANDOM_TCGEN05_FORMS=all`) has the same fields and, before `A=`,
+/// `kind=` (the `.kind`), `atmem=` (A in tensor memory), `pair=` (a CTA pair), `amn=` and
+/// `bmn=` (MN-major operands) and, for a block-scaled kind, `sf=` (the factors' type),
+/// `vec=` (K elements per factor), `SFA=` `(M, K / vec)` and `SFB=` `(N, K / vec)` (factor
+/// codes, row-major). A and B are always one code per element (FP6 and FP4 unpacked from the
+/// padded image or from their packed bytes), so a line holds every operand, factor and
+/// result of the kernel.
 pub fn tcgen05_samples(dir: &Path) -> String {
+    tcgen05_samples_of(dir, &generate)
+}
+
+/// [`tcgen05_samples`] with the kernels of `generate` (seed, index).
+pub fn tcgen05_samples_of(dir: &Path, generate: &dyn Fn(u64, u64) -> Case) -> String {
     let mut out = String::new();
     for (stem, seed, index) in saved_kernels(dir) {
         let case = generate(seed, index);
@@ -792,24 +806,71 @@ pub fn tcgen05_samples(dir: &Path) -> String {
             continue;
         };
         let mut args = case.args.clone();
-        let regenerated = [ARG_A, ARG_B, ARG_C].iter().zip([&a, &b, &c]).all(|(&i, saved)| match &args[i] {
+        // A block-scaled kernel's factors are compared and printed too.
+        let mut saved = vec![(ARG_A, a.clone()), (ARG_B, b.clone()), (ARG_C, c.clone())];
+        if tile.ext.is_some_and(|e| e.scale.is_some()) {
+            use super::tcgen05::{ARG_SFA, ARG_SFB};
+            let (Some(sfa), Some(sfb)) = (read(ARG_SFA, "in"), read(ARG_SFB, "in")) else { continue };
+            saved.extend([(ARG_SFA, sfa), (ARG_SFB, sfb)]);
+        }
+        let regenerated = saved.iter().all(|(i, saved)| match &args[*i] {
             cute::sim::KernelArg::Bytes { data, .. } => data == saved,
             _ => false,
         });
         if !regenerated {
             continue;
         }
-        let sim = match case.kernel.simulate(case.cfg, &mut args) {
-            Ok(_) => match &args[ARG_D] {
+        // The saved simulator buffer when the simulator now refuses the kernel or panics on it
+        // (as on FP6 and FP4 operands under the `Blackwell` model).
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case.kernel.simulate(case.cfg, &mut args)));
+        let sim = match run {
+            Ok(Ok(_)) => match &args[ARG_D] {
                 cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
                 _ => Vec::new(),
             },
-            Err(_) => read(ARG_D, "sim").unwrap_or_default(),
+            _ => read(ARG_D, "sim").unwrap_or_default(),
         };
         let hex = |bytes: &[u8], ty: DType| -> String {
             let n = bytes.len() / ty.bytes();
             (0..n).map(|i| format!("{:x}", element(bytes, ty, i).unwrap_or(0))).collect::<Vec<_>>().join(",")
         };
+        let list = |v: &[u64]| v.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(",");
+        if let Some(ext) = tile.ext {
+            use super::tcgen05::{codes, encoding};
+            let mut fields = format!(
+                "kind={} atmem={} pair={} amn={} bmn={}",
+                ext.kind, ext.a_tmem as u8, ext.pair as u8, ext.a_mn as u8, ext.b_mn as u8
+            );
+            if let Some((sf, vec)) = ext.scale {
+                let bytes = |x: &[u8]| list(&x.iter().map(|&b| u64::from(b)).collect::<Vec<_>>());
+                fields.push_str(&format!(
+                    " sf={} vec={vec} SFA={} SFB={}",
+                    sf.name(),
+                    bytes(&saved[3].1),
+                    bytes(&saved[4].1)
+                ));
+            }
+            let (ea, eb) = (encoding(tile.a, ext.packed()), encoding(tile.b, ext.packed()));
+            out.push_str(&format!(
+                "TCGEN05 {} {} {} rk_{seed}_{index} m={} n={} k={} kinst={} accumulate={} values={} {fields} A={} B={} \
+                 C={} GPU={} SIM={}\n",
+                tile.a.name(),
+                tile.b.name(),
+                tile.acc.name(),
+                tile.m,
+                tile.n,
+                tile.k,
+                tile.k_inst,
+                tile.accumulate as u8,
+                tile.values.replace(' ', "_"),
+                list(&codes(ea, &a, tile.m * tile.k)),
+                list(&codes(eb, &b, tile.n * tile.k)),
+                hex(&c, DType::U32),
+                hex(&gpu, DType::U32),
+                hex(&sim, DType::U32),
+            ));
+            continue;
+        }
         out.push_str(&format!(
             "TCGEN05 {} {} {} rk_{seed}_{index} m={} n={} k={} kinst={} accumulate={} values={} A={} B={} C={} GPU={} \
              SIM={}\n",

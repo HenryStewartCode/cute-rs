@@ -89,6 +89,8 @@ mod inst;
 mod async_copy;
 // The shadow store of a symbolic run.
 pub(super) mod sym;
+// The FMA contraction mode.
+mod contract;
 pub(in crate::sim) use distributed::McGroup;
 pub use distributed::ld_reduce_word;
 
@@ -1102,6 +1104,9 @@ pub(super) struct Machine<'a> {
     multicast: Vec<distributed::McGroup>,
     /// The shadow store of a symbolic run ([`crate::sim::symbolic`]); `None` otherwise.
     sym: Option<Box<sym::SymState>>,
+    /// With [`SimOptions::fp_contract`], the additions computed as fused multiply-adds, by
+    /// result; empty otherwise.
+    fused: HashMap<ValueId, contract::Fused>,
 }
 
 fn f32b(x: f32) -> u64 {
@@ -1724,6 +1729,7 @@ impl<'a> Machine<'a> {
             tmaps: tensormap::State::new(ir),
             multicast: Vec::new(),
             sym: None,
+            fused: if opts.fp_contract { contract::fused_adds(ir) } else { HashMap::new() },
         }
     }
 

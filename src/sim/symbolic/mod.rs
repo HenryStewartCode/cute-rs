@@ -33,7 +33,7 @@
 //! two operands of one addition or multiplication (and the two factors of a multiply-add)
 //! put in a canonical order, which IEEE 754 arithmetic allows (`a + b` and `b + a` round
 //! the same way; only the payload of a NaN result may differ). Associativity is not used: `(a + b) + c` and `a + (b + c)` are different
-//! terms. A tensor-core MMA element (`mma.sync`, `wgmma`) is one node holding the
+//! terms. A tensor-core MMA element (`mma.sync`, `wgmma`, `tcgen05.mma`) is one node holding the
 //! accumulator's term and the products in the order of K, because the hardware's summation
 //! order and internal precision are not specified. Conversions between floating-point
 //! types (a Float16 input widened, an accumulator narrowed at the end, TFloat32 operands
@@ -101,9 +101,10 @@ impl Kernel {
     /// are only used to run it. See the [module documentation](crate::sim::symbolic) for
     /// what the returned [`Proof`] establishes and what it does not.
     ///
-    /// Errors: the simulator's own error if the run fails ([`ProveError::Simulation`]), or
-    /// [`ProveError::DataDependent`] if a branch, loop bound, address, mask or barrier
-    /// depends on the inputs.
+    /// Errors: the simulator's own error if the run fails ([`ProveError::Simulation`]),
+    /// [`ProveError::Unsupported`] if it runs an instruction outside the method (a
+    /// block-scaled or sparse `tcgen05.mma`, say), or [`ProveError::DataDependent`] if a
+    /// branch, loop bound, address, mask or barrier depends on the inputs.
     pub fn prove(&self, cfg: LaunchConfig, inputs: &[KernelArg], opts: &SimOptions) -> Result<Proof, ProveError> {
         self.prove_with(cfg, inputs, opts, &ProveOptions::default())
     }
@@ -196,6 +197,14 @@ impl Kernel {
         module.simulate_with(cfg, &mut args, opts).map_err(ProveError::Simulation)?;
         let state = module.sym.take().expect("the symbolic run's state");
         let finished = state.finish(ir, &args);
+        if !finished.unsupported.is_empty() {
+            let found = finished
+                .unsupported
+                .iter()
+                .map(|(l, why)| format!("{}:{}:{}: {why}", l.file(), l.line(), l.column()))
+                .collect();
+            return Err(ProveError::Unsupported(found));
+        }
         if !finished.violations.is_empty() {
             let found = finished.violations.iter().map(|v| DataDependence::new(&finished.terms, v)).collect();
             return Err(ProveError::DataDependent(found));
@@ -233,6 +242,9 @@ pub enum ProveError {
     DataDependent(Vec<DataDependence>),
     /// Under two schedules ([`Kernel::prove_all_orders`]) a buffer ends differently.
     ScheduleDependent(String),
+    /// The kernel runs instructions outside what a symbolic run models (block-scaled and
+    /// sparse `tcgen05.mma`, among others): each with its source location and why.
+    Unsupported(Vec<String>),
     /// The options do not fit the kernel.
     Invalid(String),
 }
@@ -267,6 +279,13 @@ impl fmt::Display for ProveError {
                 Ok(())
             }
             ProveError::ScheduleDependent(m) | ProveError::Invalid(m) => write!(f, "not proved: {m}"),
+            ProveError::Unsupported(found) => {
+                write!(f, "not proved: the kernel runs instructions outside what a symbolic run models:")?;
+                for d in found {
+                    write!(f, "\n  {d}")?;
+                }
+                Ok(())
+            }
         }
     }
 }

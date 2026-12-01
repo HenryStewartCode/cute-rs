@@ -21,7 +21,12 @@
 //!   `CUTE_RS_RANDOM_TCGEN05_SAMPLES=<directory>` for the tcgen05 MMA kernels;
 //! * `CUTE_RS_RANDOM_ARCH`: `sm_89` (the default), `sm_90`, `sm_90a`, whose kernels are
 //!   more than half warpgroup MMAs and FP8 `mma.sync`s on sparse operands, or `sm_100a`, whose
-//!   kernels are 60 in 100 tcgen05 MMAs.
+//!   kernels are 60 in 100 tcgen05 MMAs;
+//! * `CUTE_RS_RANDOM_TCGEN05_FORMS=all` (sm_100a only): 60 in 100 of those tcgen05 kernels
+//!   are of the extended families instead (block-scaled kinds, FP6 and FP4 operands, A in
+//!   tensor memory, CTA pairs: [`rk::tcgen05::generate_ext`]); the rest of a seed's kernels
+//!   stay the ones it gives without the variable. The triage and the sample dumps of such a
+//!   run need the variable too.
 //!
 //! The simulator's tensor cores are an RTX 2000 Ada's unless `CUTE_RS_SIM_MMA` names another
 //! model (`hopper` for an H100's results, `blackwell` for a B200's, `sequential`), which the
@@ -82,7 +87,24 @@ fn random_kernels() {
             }
         }
         let before = case.probe.map(|_| case.args.clone());
-        let result = case.kernel.simulate(case.cfg, &mut case.args);
+        // A panic of the simulator is one failure, not the end of the run (on a device run the
+        // batch's other kernels still go to the GPU).
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            case.kernel.simulate(case.cfg, &mut case.args)
+        })) {
+            Ok(r) => r,
+            Err(p) => {
+                let why =
+                    p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
+                failures.push(format!(
+                    "{} (seed {seed}, index {index}): the simulator panicked: {}\n{}",
+                    case.kernel.name(),
+                    why.unwrap_or_default(),
+                    case.listing()
+                ));
+                continue;
+            }
+        };
         match (result, case.probe) {
             (Ok(_), None) => {}
             (Ok(_), Some(probe)) => accepted_probes.push(format!("{} ({probe})", case.kernel.name())),
@@ -208,6 +230,137 @@ fn tcgen05_kernels_compute_their_tiles() {
         checked += 1;
     }
     assert!(checked >= 15, "only {checked} kernels of small integers");
+}
+
+/// The extended tcgen05 kernels (`CUTE_RS_RANDOM_TCGEN05_FORMS=all`) compute `D = C + (A sfa)
+/// (B sfb)^T` of their row-major buffers: on small integers (and powers of two near 1 as
+/// scale factors), where every sum is exact, the simulator's D is the exact one, for each
+/// family: block-scaled, FP6/FP4, A in tensor memory and CTA pairs. Without the variable a
+/// seed's kernels are the ones it gave before.
+#[test]
+fn tcgen05_extended_kernels_compute_their_tiles() {
+    use cute::prelude::DType;
+    use rk::tcgen05::{ARG_A, ARG_B, ARG_C, ARG_D, ARG_SFA, ARG_SFB, codes, encoding};
+    let mut checked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut generated = 0;
+    for index in 0..600 {
+        let plain = rk::families::generate_with(1, index, cute::prelude::Arch::Sm100a, false);
+        let mut case = rk::families::generate_with(1, index, cute::prelude::Arch::Sm100a, true);
+        let Some(tile) = case.umma else { continue };
+        let Some(ext) = tile.ext else {
+            assert_eq!(case.kernel.dump(), plain.kernel.dump(), "{}", case.kernel.name());
+            continue;
+        };
+        generated += 1;
+        case.kernel
+            .simulate(case.cfg, &mut case.args)
+            .unwrap_or_else(|e| panic!("{}: {e}\n{tile:?}", case.kernel.name()));
+        if tile.values != "small integers" {
+            continue;
+        }
+        let bytes = |arg: usize| -> &Vec<u8> {
+            let cute::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
+            data
+        };
+        let value = |ty: DType, code: u64| cute::host::decode_f64(ty, code);
+        let a = codes(encoding(tile.a, ext.packed()), bytes(ARG_A), tile.m * tile.k);
+        let b = codes(encoding(tile.b, ext.packed()), bytes(ARG_B), tile.n * tile.k);
+        let acc = |arg: usize, i: usize| {
+            let w = &bytes(arg)[4 * i..4 * i + 4];
+            let bits = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as u64;
+            let bits = if tile.acc.bits() == 16 { bits & 0xffff } else { bits };
+            value(tile.acc, bits)
+        };
+        let (sf, vec) = ext.scale.unwrap_or((DType::F32, tile.k));
+        let s_row = tile.k / vec;
+        let scale = |arg: usize, row: usize, s: usize| {
+            if ext.scale.is_none() { 1.0 } else { value(sf, u64::from(bytes(arg)[row * s_row + s])) }
+        };
+        for r in 0..tile.m {
+            for col in 0..tile.n {
+                let c = if tile.accumulate { acc(ARG_C, r * tile.n + col) } else { 0.0 };
+                let dot: f64 = (0..tile.k)
+                    .map(|k| {
+                        value(tile.a, a[r * tile.k + k])
+                            * scale(ARG_SFA, r, k / vec)
+                            * value(tile.b, b[col * tile.k + k])
+                            * scale(ARG_SFB, col, k / vec)
+                    })
+                    .sum();
+                assert_eq!(acc(ARG_D, r * tile.n + col), c + dot, "{} D({r}, {col}) {tile:?}", case.kernel.name());
+            }
+        }
+        let family = if ext.pair {
+            "pair"
+        } else if ext.a_tmem {
+            "A in tensor memory"
+        } else if ext.scale.is_some() {
+            "block-scaled"
+        } else {
+            "FP6/FP4"
+        };
+        *checked.entry(family.into()).or_default() += 1;
+        *checked.entry(ext.kind.into()).or_default() += 1;
+    }
+    eprintln!("{generated} extended kernels, checked on small integers: {checked:?}");
+    for family in ["pair", "A in tensor memory", "block-scaled", "FP6/FP4", "mxf8f6f4", "mxf4", "mxf4nvf4"] {
+        assert!(
+            checked.get(family).is_some_and(|&n| n >= 2),
+            "too few {family} kernels of small integers: {checked:?}"
+        );
+    }
+}
+
+/// The sample lines of a saved run of extended tcgen05 kernels hold every operand, scale factor
+/// and result: buffers saved as `CUTE_RS_CROSSCHECK_DUMP` names them (the simulator's D standing
+/// in for the device's), one kernel of each kind and form, read back by
+/// [`triage::tcgen05_samples_of`].
+#[test]
+fn tcgen05_samples_carry_the_extended_operands() {
+    use cute::prelude::Arch;
+    let dir = std::env::temp_dir().join(format!("cute-rs-tcgen05-samples-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let generate = |seed: u64, index: u64| rk::families::generate_with(seed, index, Arch::Sm100a, true);
+    let mut forms = std::collections::BTreeSet::new();
+    for index in 0..300 {
+        let case = generate(1, index);
+        let Some(ext) = case.umma.and_then(|t| t.ext) else { continue };
+        if !forms.insert((ext.kind, ext.pair, ext.a_tmem, ext.scale.map(|s| s.0.name()))) {
+            continue;
+        }
+        let mut args = case.args.clone();
+        case.kernel.simulate(case.cfg, &mut args).unwrap_or_else(|e| panic!("{}: {e}", case.kernel.name()));
+        for (i, (before, after)) in case.args.iter().zip(&args).enumerate() {
+            let (cute::sim::KernelArg::Bytes { data: b, .. }, cute::sim::KernelArg::Bytes { data: a, .. }) =
+                (before, after)
+            else {
+                unreachable!()
+            };
+            for (what, data) in [("in", b), ("gpu", a), ("sim", a)] {
+                std::fs::write(dir.join(format!("0_0_rk_1_{index}.arg{i}.{what}.bin")), data).unwrap();
+            }
+        }
+    }
+    let text = triage::tcgen05_samples_of(&dir, &generate);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(text.lines().count(), forms.len(), "{forms:?}");
+    assert!(forms.len() >= 8, "{forms:?}");
+    for line in text.lines() {
+        let f: BTreeMap<&str, &str> = line.split(' ').filter_map(|w| w.split_once('=')).collect();
+        let num = |k: &str| f[k].parse::<usize>().unwrap();
+        let count = |k: &str| f[k].split(',').count();
+        let (m, n, k) = (num("m"), num("n"), num("k"));
+        assert_eq!((count("A"), count("B")), (m * k, n * k), "{line:.200}");
+        assert_eq!((count("C"), count("GPU"), count("SIM")), (m * n, m * n, m * n), "{line:.200}");
+        assert_eq!(f["GPU"], f["SIM"]);
+        for key in ["kind", "atmem", "pair", "amn", "bmn"] {
+            assert!(f.contains_key(key), "{key}: {line:.200}");
+        }
+        if let Some(vec) = f.get("vec") {
+            let vec: usize = vec.parse().unwrap();
+            assert_eq!((count("SFA"), count("SFB")), (m * k / vec, n * k / vec), "{line:.200}");
+        }
+    }
 }
 
 /// The warpgroup MMA kernels compute `D = C + A B^T` of their row-major buffers: on small

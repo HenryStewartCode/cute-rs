@@ -1,5 +1,7 @@
-//! `erf` and `erfc`, ported from FreeBSD msun: the Float64 versions from
-//! `s_erf.c`, the Float32 versions from `s_erff.c`. The tail of `erfc` takes
+//! `erf` and `erfc`. Float64 `erf` and both `erfc`s are ported from FreeBSD
+//! msun: the Float64 versions from `s_erf.c`, the Float32 versions from
+//! `s_erff.c`. Float32 `erf` is cute-rs's own ([`erf_f32`]): two polynomials
+//! and one exponential, without divisions. The tail of `erfc` takes
 //! one exponential of a two-part exponent instead of msun's product of two,
 //! and one intermediate sum is compensated: msun's `erfc` is up to 3.2 ulp
 //! off, this within the documented 2.5 (2.36 is the largest error found, in
@@ -23,7 +25,8 @@
 
 use super::exp::exp_split;
 use super::real::*;
-use crate::value::{Boolean, Value, fma};
+use crate::ir::FloatFn;
+use crate::value::{Boolean, Float32, Value, fma};
 
 struct ErfK {
     erx: f64,
@@ -181,8 +184,13 @@ fn parts<T: Real>(x: Value<T>, boundary: i32) -> Parts<T> {
     Parts { y, p_q, r: scale(e / xt, k) }
 }
 
-/// The error function.
+/// The error function: [`erf_f32`] on Float32, msun's `s_erf.c` on Float64.
 pub(crate) fn erf<T: Real>(x: Value<T>) -> Value<T> {
+    if T::DOUBLE { erf_msun(x) } else { super::retype(erf_f32(super::retype(x), false)) }
+}
+
+/// msun's `erf`, with its ranges selected instead of branched on.
+fn erf_msun<T: Real>(x: Value<T>) -> Value<T> {
     let k = &ERF[T::DOUBLE as usize];
     let (w_084, w_tiny, w_sub, w_125, w_big, w_035) = pick::<T, _>([
         (0x3f580000, 0x38800000, 0x04000000, 0x3fa00000, 0x40800000, 0x4036db8c),
@@ -234,4 +242,67 @@ pub(crate) fn erfc<T: Real>(x: Value<T>) -> Value<T> {
     let r_far = sel(hx.gt(0), c::<T>(0.0), c::<T>(2.0));
     let r = sel(ix.lt(w_084), r_small, sel(ix.lt(w_125), r_mid, sel(ix.lt(w_huge), r_tail, r_far)));
     canonical(sel(is_nan(x), nan::<T>(), r))
+}
+
+/// [`erf_f32`] for `|x| < ERF_SPLIT`: `Q(z) ~ erf(x)/x - 1`, `z = x^2`.
+const ERF_SMALL: [u32; 7] = [0x3e0375d4, 0xbec0939f, 0x3de71673, 0xbcdbfb8d, 0x3ba9f912, 0xba51a8af, 0x38a3b8fe];
+/// [`erf_f32`] for `|x| >= ERF_SPLIT`: `L(t) ~ log2(erfc(t))`, `t = |x|`.
+const ERF_TAIL: [u32; 7] = [0xba05c352, 0xbfd01ff5, 0xbf6bb73d, 0xbe183826, 0x3d00da9a, 0xbb8af7b7, 0x398c5d6e];
+/// `P(f) ~ 2^f` for `|f| <= 1/2`.
+const ERF_EXP2: [u32; 7] = [0x3f800000, 0x3f317218, 0x3e75fdee, 0x3d6357be, 0x3c1d96f0, 0x3aaf8418, 0x3920b5a4];
+/// The boundary between the two polynomials.
+const ERF_SPLIT: f32 = 1.0;
+/// Where the tail stops: `L(3.95) < -25`, so `1 - 2^L` rounds to 1 here.
+/// (The result is 1 from 3.9197164; the correctly rounded `erf` is 1 from
+/// 3.9192059.)
+const ERF_CLAMP: f32 = 3.95;
+
+/// `c[0] + x * (c[1] + ...)` with one fma per step.
+fn horner_fma(x: Float32, coeffs: &[u32]) -> Float32 {
+    let (last, rest) = coeffs.split_last().expect("a polynomial has coefficients");
+    rest.iter().rev().fold(Value::constant(f32::from_bits(*last)), |acc, &k| fma(acc, x, f32::from_bits(k)))
+}
+
+/// Float32 `erf`, branch-free, without divisions:
+///
+/// * `|x| < 1`: `erf(x) = x + x * Q(x^2)`, `Q` of degree 6, the last step
+///   one fma;
+/// * `|x| >= 1`: `erf(|x|) = 1 - 2^L(t)`, `t = min(|x|, 3.95)`, where `L`
+///   (degree 6) fits `log2(erfc(t))` with its error weighted by `erfc(t)`,
+///   so that it is small in `erf`'s ulps; the sign of `x` is then put back.
+///
+/// The coefficients are minimax fits (Lawson's iteration on a fine grid,
+/// each coefficient rounded to Float32 in turn and the rest refitted).
+/// Precise mode computes `2^L` itself: `L = n + f` with `n` an integer
+/// (`L + 1.5 * 2^23` rounds it) and `|f| <= 1/2` exact, `P(f)` of degree 6
+/// (within 2^-28.3 of `2^f`), and `2^n` added to the exponent bits. Every
+/// operation is exactly rounded, so the GPU gives the simulator's bits.
+/// Measured over all 2^32 arguments against the f64 `erf` of the host's
+/// libm (`tests/erf_f32.rs`, ignored test `erf_f32_exhaustive`): at most
+/// 1.143 ulp (near 1.017), 257 positive arguments above 1 ulp, all just
+/// above 1; exact for zeros, infinities and NaN.
+///
+/// With `fast`, `2^L` is `ex2.approx.ftz.f32`: if it is within 2 ulp of the
+/// correctly rounded `2^L` (the PTX ISA's bound), the result is within 1.63
+/// ulp (the same sweep with `2^L` moved by -2 to 2 ulp).
+pub(crate) fn erf_f32(x: Float32, fast: bool) -> Float32 {
+    let sign = x.bitcast::<u32>() & 0x8000_0000u32;
+    let ax = fabs(x);
+    // |x| < 1, and NaN (the comparison below is false for it).
+    let z = x * x;
+    let small = fma(ax, horner_fma(z, &ERF_SMALL), ax);
+    // |x| >= 1 (infinity included: the clamp makes it 1).
+    let l = horner_fma(ax.min(ERF_CLAMP), &ERF_TAIL);
+    let e = if fast {
+        super::approx_ftz(FloatFn::Ex2, l)
+    } else {
+        // n = rint(l) is the low bits of s; -26 <= n <= -2 here.
+        let s = l + 12_582_912.0f32;
+        let n = s - 12_582_912.0f32;
+        let p = horner_fma(l - n, &ERF_EXP2);
+        (p.bitcast::<u32>() + (s.bitcast::<u32>() << 23u32)).bitcast::<f32>()
+    };
+    let tail = c::<f32>(1.0) - e;
+    let r = sel(ax.ge(ERF_SPLIT), tail, small);
+    canonical((r.bitcast::<u32>() | sign).bitcast::<f32>())
 }

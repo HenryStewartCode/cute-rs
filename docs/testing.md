@@ -491,32 +491,36 @@ as static integers agree throughout.
 
 ### Checking atoms and partitioning against CuTe DSL
 
-Of 9,604 cases of which thread holds which element, 8,773 are the same and 549 refused by
+Of 9,604 cases of which thread holds which element, 8,823 are the same and 549 refused by
 both. No difference moves an element to another thread.
 
 | | Cases |
 | --- | ---: |
-| same | 8,773 |
+| same | 8,823 |
 | both refuse | 549 |
-| same map | 4 |
+| same map | 0 |
 | DSL refuses | 63 |
 | ill-posed | 169 |
-| we refuse | 5 |
-| differ | 41 |
+| we refuse | 0 |
+| differ | 0 |
 
-What remains:
+What the differences were, and what is left:
 
-* **differ (41) and same map (4):** the sparse A operand of tcgen05, which CuTe DSL counts in
-  logical elements of a sparse type, `(128,32)` for K = 32, and cute-rs takes as a plain tensor
-  of the stored type, `(M, K/2)`. This API difference is left on purpose.
+* **The sparse A operand of tcgen05 (45, now the same):** CuTe DSL counts A in logical
+  elements of a sparse type, `(128,32)` for K = 32, where cute-rs partitioned compressed A as
+  a plain tensor of the stored type, `(M, K/2)`. The tcgen05 sparse atoms now partition A in
+  logical K as CuTe DSL does; the PTX of the sparse kernels is unchanged. What cute-rs still
+  lacks is a sparse-typed tensor to make a descriptor from (CuTe DSL's `make_fragment_A` of
+  one), which no recorded case uses.
 * **Settled on a B200 (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor
   memory, over more than one MMA tile. cute-rs put the second tile in lanes 16 to 31 (C++
   CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the columns after the first. The device
   wants A and the accumulator at the same lane and faults otherwise, and every A tile starts
   at lane 0, so CuTe DSL's placement is the one that runs. cute-rs now takes it when A is in
   tensor memory, and the three cases are the same.
-* **we refuse (5):** `tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216. cute-rs
-  wants N to be a multiple of 16; CuTe DSL and C++ CuTe take a multiple of 8.
+* **`tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216 (5, now the same):** cute-rs
+  doubled N's step to 16 there when A was in tensor memory; CuTe DSL and C++ CuTe take a
+  multiple of 8 for the block-scaled kind, and cute-rs now does.
 * **ill-posed (169):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 
@@ -750,6 +754,20 @@ and +3.0e-8 with the device compiler's fused multiply-adds, so the device return
 multiple of x where the simulator returns -0. The saved inputs and outputs confirm it
 (`cutedsl-check/README.md`).
 
+The simulator can also fuse as the toolchain does (`SimOptions::fp_contract`, or
+`CUTE_RS_SIM_FP_CONTRACT=on`; off by default, and nothing changes with it off). It is LLVM's
+NVPTX backend that fuses, when it lowers the kernel to PTX: the PTX already holds `fma.rn`
+wherever a multiplication feeds an addition in the same block, and the mode follows LLVM's
+rule for which product of two is taken. With it on, the two polynomial-GELU cases are the
+H100's bit for bit, and the three counts above are 43 of 46, 32 of 44 and 15 of 18, against 42,
+32 and 13 with it off on the same day's code. What still differs then is the approximate
+functions, one atomic sum, and three erf-GELU groups: their recordings were made with the
+earlier `math::erf`, so they compare a device running one algorithm with a simulator running
+another until they are recorded again on an H100. The mode's limits: a block is a region of
+the kernel's IR, which LLVM's unrolling and hoisting can change; whatever `ptxas` fuses across
+blocks afterwards is not imitated; and the rule was read from LLVM 21, while the H100 builds
+used LLVM 22.
+
 #### On a B200
 
 On 2026-11-30 four Blackwell examples were compared the same way on a B200, in Float16 with
@@ -912,7 +930,10 @@ either accumulator, TF32, FP8 and 8-bit integers, M = 64 and 128). Of 3,000 kern
 14,667,264 of their values and all 80,192 `mma.sync` values of the run. A B200's `mma.sync`
 follows the H100's rule, not the Ada's: over the sm_89 and sm_90 generators' kernels no value
 differs under the Hopper model, and 172 and 118 do under the Ada's. Not generated: the
-block-scaled kinds, FP6 and FP4, A in tensor memory and CTA pairs.
+block-scaled kinds, FP6 and FP4, A in tensor memory and CTA pairs. A generator for those
+forms has been written since (`CUTE_RS_RANDOM_TCGEN05_FORMS=all`) and runs clean in the
+simulator, but has not run on a device, so the model has no rule for them: FP6 and FP4
+operands keep the order of K under the Blackwell model, and a block-scaled sum is sequential.
 
 `SimOptions::mma_model` (or `CUTE_RS_SIM_MMA`) chooses the model: `Ada` (the default, since
 the tests that name a device name that one), `Hopper`, `Blackwell`, or `Sequential`, what the
@@ -1117,10 +1138,13 @@ launches, two alternating rounds):
 | Grouped GEMM, tile 128 x 128 | 2.11 ms | 2.27 ms |
 | Grouped GEMM, tile 128 x 256, cluster 2 x 1 | 1.56 ms | 1.52 ms |
 
-The erf GELU is about five times slower, and that is the library's `math::erf`: a precise erf
-that evaluates every branch and selects, with four divisions and an `exp` per element, about
-115 lines of PTX where CUDA's `erff` is about 20. A faster erf of `erff`'s accuracy has not
-been written.
+The erf GELU was about five times slower, and that was the library's `math::erf`: msun's
+algorithm with every branch evaluated and selected, five divisions and an `exp` per element,
+128 lines of PTX where CUDA's `erff` is about 20. The Float32 `math::erf` has been rewritten
+since (an odd polynomial below 1 and `1 - 2^L(x)` above, no division): 35 lines, or 25 in
+its fast mode, and at most 1.143 ulp from the true value over all 2^32 inputs (the sweep is
+the ignored test in `tests/erf_f32.rs`). The table's two erf rows were measured before that;
+the kernel has not been timed on an H100 since.
 
 The first H100 run (2026-11-26), before these changes and with CuTe DSL not timed, measured
 at 8192 x 8192 x 8192, Float16 operands and result, Float32 accumulator, timed as on the B200;
@@ -1274,9 +1298,11 @@ Three things the first run left open were settled on this one, each by a probe k
   ([above](#checking-atoms-and-partitioning-against-cute-dsl)).
 * **The scatter4 store**, corrected after the first run, agrees.
 
-Not probed: which N steps the hardware takes where CuTe DSL and C++ CuTe disagree (the
-descriptor is a register operand, so it needs hand-written PTX for each form), and the scale
-factors of the `.ws` layouts.
+Not probed: which N steps the hardware takes where CuTe DSL and C++ CuTe disagree. The
+descriptor is a register operand, so it needs hand-written PTX for each form; that probe is
+written (`tests/gpu_tcgen05_n_steps.rs`, seven disputed shapes and seven reference ones) and
+waits for a B200. The `.ws` scale-factor layouts turned out to have no instruction to
+probe: neither cute-rs nor C++ CuTe has a weight-stationary block-scaled MMA.
 
 ### Results on an H100
 

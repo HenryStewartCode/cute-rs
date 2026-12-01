@@ -19,9 +19,12 @@ proof.is_sum_of_products("c", |e| {
 ```
 
 `cargo run --example prove_gemm` prints a proof for a small GEMM and the refutation of one
-that skips its last k-block. `tests/symbolic.rs` proves an element-wise kernel, a `cp.async`
+that skips its last k-block; `cargo run --release --example prove_blackwell_gemm` does the
+same for the Blackwell tutorial GEMM and the dense GEMM on a CTA pair, and refutes a launch
+that passes half of K. `tests/symbolic.rs` proves an element-wise kernel, a `cp.async`
 copy and a TMA copy exactly, and the Ampere (`mma.sync`) and Hopper (`wgmma`) GEMMs of
-`examples/` as sums of products.
+`examples/` as sums of products; `tests/symbolic_blackwell.rs` proves the Blackwell
+(`tcgen05.mma`) GEMMs of `examples/` and single-tile kernels of each dense kind.
 
 ## How it works
 
@@ -39,7 +42,9 @@ values are only used to run the kernel; the statements below do not depend on th
 control flow, which memory is touched or which threads take part have no term: branch conditions (`if_`, `while_carry`), loop
 bounds and steps, every address and index, predicates of predicated loads, stores and
 copies, warp masks, shuffle sources, barrier ids and thread counts, mbarrier operands,
-descriptors and coordinates of TMA copies and warpgroup MMAs, integer divisors and shift
+descriptors and coordinates of TMA copies and warpgroup MMAs, the operands of `tcgen05`
+instructions (tensor-memory addresses, shared-memory and instruction descriptors,
+enable-input-d, the disable-output-lane mask), integer divisors and shift
 amounts, assumed properties (`assume`), values promised warp-uniform, the conditions of
 device assertions, and the condition of a select one of whose operands a masked load left
 undefined. When all of them hold, every value of the inputs makes the kernel take
@@ -54,6 +59,10 @@ If one of these operands has a term, the kernel is outside what this method prov
 block and thread, what the value decides, its term, and the input elements it mentions.
 No proof is returned. A value that comes from an instruction the run does not model is
 treated as possibly input-dependent and reported the same way, naming that instruction.
+
+Some instructions are refused outright (block-scaled and sparse `tcgen05.mma`, among
+others; see below): when the run meets one, `prove` returns `ProveError::Unsupported`
+naming each such instruction's source location and why, and no proof.
 
 A simulation error is returned as it is (`ProveError::Simulation`), with the message
 `simulate_with` gives: a kernel with a missing wait fails exactly as it does under the
@@ -76,8 +85,9 @@ specification given as `Expr`s over input elements:
   payload a NaN result carries; associativity is not used, so `(a + b) + c` and
   `a + (b + c)` differ), conversions between floating-point
   types (widening, narrowing, the tensor core's TFloat32 truncation) as conversion nodes,
-  and each element of an `mma.sync` or `wgmma` as one node holding its accumulator and its
-  products in the order of K. An exact match fixes the rounding as well, as the IR and the
+  and each element of an `mma.sync`, `wgmma` or `tcgen05.mma` as one node holding its
+  accumulator and its products in the order of K (the node does not fix the order or the
+  precision in which the instruction sums them, which the PTX ISA does not specify). An exact match fixes the rounding as well, as the IR and the
   simulator define each operation: it is the check for copies and element-wise kernels.
 * `is_sum_of_products` reads the final term as a polynomial over the real numbers:
   every addition, multiplication, multiply-add and MMA sum is taken as exact and in any
@@ -112,7 +122,21 @@ Exact transfer functions (the result's term is built from the operands' terms):
 * floating-point addition, subtraction, multiplication, negation, multiply-add and
   conversions between floating-point types;
 * dense `mma.sync` and `wgmma.mma_async` (A from shared memory or registers, B from
-  shared memory), element by element through the fragment and descriptor layouts.
+  shared memory), element by element through the fragment and descriptor layouts;
+* dense `tcgen05.mma` of `.kind::f16` (Float16, BFloat16), `.kind::tf32`, `.kind::f8f6f4`
+  with 8-bit operands (E4M3, E5M2) and `.kind::i8`: one CTA (M = 64 and 128) and CTA pairs
+  (M = 128 and 256), A and B from shared memory or A from tensor memory, issued by a warp
+  (`gemm`) or by a thread (`cute::prims`), with the negate bits of a runtime instruction
+  descriptor and the disable-output-lane mask. Each element of D is one MMA node of D's
+  term (when accumulating, else 0) and the K products of its row of A and column of B,
+  read through the same descriptors, data-path layouts and pair halves as the simulator's
+  concrete model, and written to a shadow of tensor memory (a term per byte of each
+  32-bit cell) at the issue, where the concrete model writes the bits;
+* `tcgen05.st` and `tcgen05.ld` (without `.red` or `.spcompress`; with `.unpack::16b` and
+  `.pack::16b`), and `tcgen05.cp` from shared memory (every shape, a CTA pair's copy to
+  both CTAs), moving terms between registers, shared memory and tensor memory through the
+  same cell maps as the concrete model; the TMEM address `tcgen05.alloc` stores is
+  input-free.
 
 Opaque but deterministic (a term naming the operation, its types and modifiers, equal only
 to the same operation on equal terms): the other unary and binary operations, comparisons,
@@ -125,11 +149,19 @@ them).
 Not modelled (their results are unknown values, which make a proof of a value that uses
 them fail and a decision that uses them be reported): votes, `match` and `redux.sync` over
 input-dependent operands, block-scaled and sparse `mma.sync`, extended-
-precision carry chains on input values, all `tcgen05` instructions and tensor memory,
+precision carry chains on input values, `tcgen05.ld` with `.red` or `.spcompress`, and
+`tcgen05.ld` and `st` of sub-byte elements,
 `multimem`, external device functions without a traced body, cluster launch control
 responses, `ldmatrix` with unpacking, sub-byte TMA elements, TMA reduce stores, and
 `cp.async.bulk` with a byte mask. A write the run does not model leaves its bytes unknown.
 `Proof::unmodelled` lists the instructions that produced unknown values.
+
+Refused (`ProveError::Unsupported`): block-scaled `tcgen05.mma` (each product is also
+multiplied by two scale factors decoded from tensor memory, and the terms have no node for
+that decoding: as a sum of products the statement would need each decoded factor as an
+atom of its own), sparse `tcgen05.mma` (A's K positions are chosen by metadata in tensor
+memory, which the run does not follow), FP6 and FP4 operands, the weight-stationary `.ws`
+forms, `.ashift`, scale-input-d and collector-buffer reuse.
 
 ## What is not established
 
@@ -150,7 +182,9 @@ responses, `ldmatrix` with unpacking, sub-byte TMA elements, TMA reduce stores, 
   (whether compiled code keeps the rounding of each operation of the IR, rather than
   contracting a multiplication and an addition into one multiply-add, say, is outside a
   proof), and a mistake in a transfer function, or in the simulator, would carry into a
-  proof.
+  proof. With `SimOptions::fp_contract` on, the run follows the simulator's model of that
+  contraction: an addition it fuses is a multiply-add in the terms, and `equals` compares
+  against that.
 
 ## Cost
 
@@ -164,6 +198,7 @@ MMA element is one node). Against a plain simulation of the same launch (release
 |---|---|---|
 | `tensorop_gemm`, 128x128x64 | 11 ms | 85 ms |
 | `hopper_gemm` (Float16 C), 128x128x256 | 0.33 s | 0.64 s |
+| `blackwell_fp16_gemm` (`fp16_gemm_0`), 128x256x128 | 50 ms | 0.44 s |
 | `elementwise_add` tiled, 300x512 | 12 ms | 0.21 s |
 
 The element-wise kernel does little arithmetic per element, so setting up the input terms

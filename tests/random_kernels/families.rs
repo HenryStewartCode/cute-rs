@@ -44,7 +44,9 @@ impl Case {
 /// were not in the sm_89 runs; an sm_89 run is unchanged. For sm_90a, 55 kernels in 100 are
 /// warpgroup MMAs ([`super::wgmma`]) and 20 FP8 `mma.sync`s on sparse operands; the others are
 /// the sm_90 run's kernels of the same seed and index. For sm_100a, 60 kernels in 100 are
-/// tcgen05 MMAs ([`super::tcgen05`]); the others are the sm_90 run's kernels.
+/// tcgen05 MMAs ([`super::tcgen05`]); the others are the sm_90 run's kernels. With
+/// `CUTE_RS_RANDOM_TCGEN05_FORMS=all` ([`extended_tcgen05`]) 60 in 100 of those are of the
+/// extended families.
 pub fn target() -> Arch {
     match std::env::var("CUTE_RS_RANDOM_ARCH").as_deref() {
         Ok("sm_90" | "90") => Arch::Sm90,
@@ -60,8 +62,26 @@ pub fn generate(seed: u64, index: u64) -> Case {
     generate_for(seed, index, target())
 }
 
+/// Whether the sm_100a run also generates the tcgen05 forms of [`super::tcgen05::generate_ext`]:
+/// `CUTE_RS_RANDOM_TCGEN05_FORMS=all` (the default, `dense`, generates the kernels of the
+/// first sm_100a runs).
+pub fn extended_tcgen05() -> bool {
+    match std::env::var("CUTE_RS_RANDOM_TCGEN05_FORMS").as_deref() {
+        Ok("all") => true,
+        Ok("" | "dense") | Err(_) => false,
+        Ok(other) => panic!("CUTE_RS_RANDOM_TCGEN05_FORMS={other}: it is `dense` (the default) or `all`"),
+    }
+}
+
 /// Kernel `index` of the run with seed `seed`, for `arch`.
 pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
+    generate_with(seed, index, arch, extended_tcgen05())
+}
+
+/// Kernel `index` of the run with seed `seed`, for `arch`; for sm_100a with `extended`, 60 in
+/// 100 of the tcgen05 kernels are of the extended families (a draw of their own, so the others
+/// are the kernels the same seed and index give without it).
+pub fn generate_with(seed: u64, index: u64, arch: Arch, extended: bool) -> Case {
     let name = format!("rk_{seed}_{index}");
     if arch == Arch::Sm90a {
         // A draw of its own, so that the other kernels are the sm_90 run's.
@@ -75,7 +95,11 @@ pub fn generate_for(seed: u64, index: u64, arch: Arch) -> Case {
     if arch == Arch::Sm100a {
         let mut rng = Rng::for_kernel(seed ^ 0x1001_1001_1001_1001, index);
         if rng.below(100) < 60 {
-            return tcgen05_case(&name, &mut rng);
+            let mut ext = Rng::for_kernel(seed ^ 0x1002_1002_1002_1002, index);
+            if extended && ext.below(100) < 60 {
+                return tcgen05_case(&name, &mut ext, true);
+            }
+            return tcgen05_case(&name, &mut rng, false);
         }
     }
     let mut rng = Rng::for_kernel(seed, index);
@@ -187,12 +211,14 @@ fn wgmma_case(name: &str, rng: &mut Rng) -> Case {
     }
 }
 
-/// A tcgen05 MMA kernel (sm_100a): its result buffer is compared as a whole.
-fn tcgen05_case(name: &str, rng: &mut Rng) -> Case {
-    let (kernel, cfg, args, tile) = super::tcgen05::generate(name, rng);
+/// A tcgen05 MMA kernel (sm_100a), of the extended families with `extended`: its result
+/// buffer is compared as a whole.
+fn tcgen05_case(name: &str, rng: &mut Rng, extended: bool) -> Case {
+    let (kernel, cfg, args, tile) =
+        if extended { super::tcgen05::generate_ext(name, rng) } else { super::tcgen05::generate(name, rng) };
     let lines = vec![format!("{tile:?}")];
     Case {
-        family: "tcgen05",
+        family: if extended { "tcgen05 (extended)" } else { "tcgen05" },
         kernel,
         cfg,
         args,
@@ -204,7 +230,7 @@ fn tcgen05_case(name: &str, rng: &mut Rng) -> Case {
         }],
         places: HashMap::new(),
         constants: HashMap::new(),
-        threads: 128,
+        threads: if tile.ext.is_some_and(|e| e.pair) { 256 } else { 128 },
         lines,
         probe: None,
         tile: None,

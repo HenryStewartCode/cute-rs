@@ -732,7 +732,7 @@ impl<'a> Machine<'a> {
                     continue;
                 }
                 // A GPU's tensor-core rule (SimOptions::mma_model), or the order of K.
-                if let Some(rule) = super::float::umma_rule(self.opts.mma_model, kk) {
+                if let Some(rule) = super::float::umma_rule(self.opts.mma_model, kk, (kind.a, kind.b)) {
                     use super::float::operand_bits;
                     let ab = (operand_bits(kind.a, 0.0).0, operand_bits(kind.b, 0.0).0);
                     let x: Vec<u64> = ar.iter().map(|&x| operand_bits(kind.a, x).1).collect();

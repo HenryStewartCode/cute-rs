@@ -406,32 +406,33 @@ fn build<KV: KvElem>(spec: &KernelSpec, head_dim: usize, bf16: bool) -> Kernel {
 }
 
 /// The prefill kernel's parameters, declared in the order of [`p`] (shared with the POD
-/// kernel, which declares two sets, under name prefixes).
-pub(crate) struct Params {
-    pub q: Ptr<F16>,
-    pub k_cache: Ptr<F16>,
-    pub v_cache: Ptr<F16>,
-    pub qo_indptr: Ptr<i32>,
-    pub kv_indptr: Ptr<i32>,
-    pub kv_indices: Ptr<i32>,
-    pub kv_last_page_len: Ptr<i32>,
-    pub request_indices: Ptr<i32>,
-    pub qo_tile_indices: Ptr<i32>,
-    pub kv_tile_indices: Ptr<i32>,
-    pub o_indptr: Ptr<i32>,
-    pub o: Ptr<F16>,
-    pub lse: Ptr<f32>,
-    pub tmp_o: Ptr<f32>,
-    pub tmp_lse: Ptr<f32>,
-    pub num_kv_heads: Int32,
-    pub sm_scale_log2: Float32,
-    pub kv_chunk_size: Int32,
-    pub logits_pre_scale: Float32,
-    pub window_left: Int32,
-    pub alibi_slopes: Ptr<f32>,
-    pub custom_mask: Ptr<u8>,
-    pub mask_indptr: Ptr<i32>,
-    pub v_scale: Float32,
+/// kernel, which declares two sets, under name prefixes). Declared inside a kernel builder
+/// with [`Params::declare_dt`] and passed to [`body_with`].
+pub struct Params {
+    pub(crate) q: Ptr<F16>,
+    pub(crate) k_cache: Ptr<F16>,
+    pub(crate) v_cache: Ptr<F16>,
+    pub(crate) qo_indptr: Ptr<i32>,
+    pub(crate) kv_indptr: Ptr<i32>,
+    pub(crate) kv_indices: Ptr<i32>,
+    pub(crate) kv_last_page_len: Ptr<i32>,
+    pub(crate) request_indices: Ptr<i32>,
+    pub(crate) qo_tile_indices: Ptr<i32>,
+    pub(crate) kv_tile_indices: Ptr<i32>,
+    pub(crate) o_indptr: Ptr<i32>,
+    pub(crate) o: Ptr<F16>,
+    pub(crate) lse: Ptr<f32>,
+    pub(crate) tmp_o: Ptr<f32>,
+    pub(crate) tmp_lse: Ptr<f32>,
+    pub(crate) num_kv_heads: Int32,
+    pub(crate) sm_scale_log2: Float32,
+    pub(crate) kv_chunk_size: Int32,
+    pub(crate) logits_pre_scale: Float32,
+    pub(crate) window_left: Int32,
+    pub(crate) alibi_slopes: Ptr<f32>,
+    pub(crate) custom_mask: Ptr<u8>,
+    pub(crate) mask_indptr: Ptr<i32>,
+    pub(crate) v_scale: Float32,
 }
 
 impl Params {
@@ -441,9 +442,10 @@ impl Params {
         Self::declare_dt::<KV>(prefix, false)
     }
 
-    /// [`Params::declare`] with BFloat16 `q`, `k_cache`, `v_cache` and `o` when `bf16`
-    /// (viewed as Float16 words).
-    pub(crate) fn declare_dt<KV: KvElem>(prefix: &str, bf16: bool) -> Params {
+    /// Declare the parameters of [`p`], each named `prefix` + its name, with BFloat16 `q`,
+    /// `k_cache`, `v_cache` and `o` when `bf16` (viewed as Float16 words); K and V are
+    /// declared as `KV` otherwise.
+    pub fn declare_dt<KV: KvElem>(prefix: &str, bf16: bool) -> Params {
         let n = |s: &str| format!("{prefix}{s}");
         let half = |name: &str| -> Ptr<F16> {
             if bf16 { recast_ptr::<F16, BF16>(&param_ptr::<BF16>(&n(name)), None) } else { param_ptr::<F16>(&n(name)) }
@@ -510,9 +512,10 @@ impl Params {
 
 /// Where a CTA's work is: the thread's lane and warp coordinates (`threadIdx` of the
 /// prefill kernel's `(32, NUM_WARPS_Q, NUM_WARPS_KV)` block), the plan entry `cta` and
-/// the KV head.
+/// the KV head. A kernel built around [`body_with`] chooses where each comes from (the
+/// prefill kernel's own are `threadIdx` and `blockIdx`).
 #[derive(Clone, Copy)]
-pub(crate) struct CtaCoords {
+pub struct CtaCoords {
     pub lane: Int32,
     pub wq: Int32,
     pub wkv: Int32,
@@ -548,6 +551,57 @@ pub(crate) fn body_dt<KV: KvElem>(
     prm: &Params,
     smem: &Tensor<F16>,
     at: CtaCoords,
+) {
+    body_with::<KV>(spec, head_dim, bf16, prm, smem, at, KvLayout::Nhd)
+}
+
+/// Where the rows of a K/V cache are: FlashInfer's NHD, or a layout of the caller's.
+#[derive(Clone, Copy, Default)]
+pub enum KvLayout<'a> {
+    /// FlashInfer's NHD: head `h` of cache row `r` is `head_dim` contiguous elements at
+    /// `(r * num_kv_heads + h) * head_dim`.
+    #[default]
+    Nhd,
+    /// Another layout, given by where each of the first eight 16-byte vectors of a head's
+    /// row is. `vector` returns the index (in 16-byte vectors from the start of `k_cache`,
+    /// and likewise of `v_cache`) of the [`KvVector`] it is given. `step` is the distance in
+    /// vectors from any vector of a head's row to the one 8 further along it, the same for
+    /// every row and head (8 in NHD). It is called while the kernel is built, so its
+    /// arithmetic on the [`KvVector`]'s values becomes part of the kernel.
+    Custom { vector: &'a dyn Fn(KvVector) -> Int32, step: usize },
+}
+
+/// A 16-byte vector of a K/V cache row, as given to a [`KvLayout::Custom`].
+#[derive(Clone, Copy)]
+pub struct KvVector {
+    /// The cache row: `page * page_size + slot`, the page read through `kv_indices`, or the
+    /// token's index for a ragged cache.
+    pub row: Int32,
+    pub kv_head: Int32,
+    /// Which of the head's first eight vectors (0 to 7).
+    pub vec: Int32,
+    /// The kernel's `num_kv_heads` parameter.
+    pub num_kv_heads: Int32,
+    /// The head dimension the kernel is built for, in elements.
+    pub head_dim: usize,
+}
+
+/// The prefill kernel's work for one CTA, as [`kernel_shape`] builds it, for a kernel the
+/// caller builds itself: its own name, extra parameters declared after the prefill
+/// kernel's, its own choice of CTA (for example a loop over the plan's CTAs), and K and V
+/// read in the layout `kv`. `prm` is declared with [`Params::declare_dt`] (with the same
+/// `bf16`), `smem` is a 16-byte-aligned shared buffer of [`TileConfig::smem_elems_hd`]
+/// Float16 elements, and every thread of the CTA calls it, with the block of
+/// [`TileConfig::block`] threads. With [`KvLayout::Nhd`] the code is [`kernel_shape`]'s.
+/// A CTA that follows another on the same shared buffer must synchronise first.
+pub fn body_with<KV: KvElem>(
+    spec: &KernelSpec,
+    head_dim: usize,
+    bf16: bool,
+    prm: &Params,
+    smem: &Tensor<F16>,
+    at: CtaCoords,
+    kv: KvLayout,
 ) {
     let KernelSpec { tile, group, page_size, causal, partition, variant } = *spec;
     assert!(!(variant.logits_soft_cap && variant.alibi), "soft-cap with ALiBi is not supported");
@@ -756,6 +810,12 @@ pub(crate) fn body_dt<KV: KvElem>(
         // The global vector of each of this thread's rows of tile `iter`, read through the
         // page table or (ragged) at the request's token offset (tokens past the chunk read
         // its last token, a valid address), and whether the row is in the chunk.
+        // In another layout, the caller's `vector` places the row's vector `lane % 8`, and the
+        // vector 8 further along is `step` vectors on.
+        let half_step = match kv {
+            KvLayout::Nhd => 8,
+            KvLayout::Custom { step, .. } => step,
+        };
         let tile_rows = |iter: Int32| -> Vec<(Int32, Boolean)> {
             (0..kv_rows)
                 .map(|i| {
@@ -763,7 +823,12 @@ pub(crate) fn body_dt<KV: KvElem>(
                     let t = chunk_start + in_chunk.min(chunk_size - 1);
                     let row =
                         if ragged { page_begin + t } else { kv_indices.load_at(page_begin + t / ps) * ps + t % ps };
-                    let gvec = (row * num_kv_heads + kv_head) * kvecs as i32 + lane % 8;
+                    let gvec = match kv {
+                        KvLayout::Nhd => (row * num_kv_heads + kv_head) * kvecs as i32 + lane % 8,
+                        KvLayout::Custom { vector, .. } => {
+                            vector(KvVector { row, kv_head, vec: lane % 8, num_kv_heads, head_dim })
+                        }
+                    };
                     (gvec, in_chunk.lt(chunk_size))
                 })
                 .collect()
@@ -772,7 +837,7 @@ pub(crate) fn body_dt<KV: KvElem>(
             for (i, (gvec, pred)) in rows.iter().enumerate() {
                 for half in 0..kvecs / 8 {
                     let svec = kv_wr_base + base + (16 * kvecs * i + 8 * half) as i32;
-                    load_vec(src, *gvec + (8 * half) as i32, svec, *pred);
+                    load_vec(src, *gvec + (half_step * half) as i32, svec, *pred);
                 }
             }
         };

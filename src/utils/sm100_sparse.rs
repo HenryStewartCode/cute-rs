@@ -100,19 +100,18 @@ pub fn make_sparse_gmem_layout_e(problem_shape_mnkl: (usize, usize, usize, usize
 }
 
 /// The logical (uncompressed) partition shape `((MMA_M, MMA_K), REST_M,
-/// REST_K)` of an `(m, k)` A tile of a sparse tiled MMA, whose
-/// [`partition_shape_a`](TiledMma::partition_shape_a) counts compressed K.
+/// REST_K)` of an `(m, k)` A tile of a sparse tiled MMA
+/// ([`partition_shape_a`](TiledMma::partition_shape_a), which counts logical K).
 fn logical_a_partition(tiled_mma: &TiledMma, (m, k): (usize, usize), what: &str) -> Shape {
     assert!(
         tiled_mma.atom().is_sparse(),
         "cute: {what}: the tiled MMA {:?} is not a sparse MMA",
         tiled_mma.atom().op()
     );
-    let s = tiled_mma.partition_shape_a((m, k / 2));
+    let s = tiled_mma.partition_shape_a((m, k));
     let s = s.as_static().unwrap_or_else(|| panic!("cute: {what}: the partition shape {s} is not static"));
     assert!(s.rank() == 3 && s.mode(0).rank() == 2, "cute: {what}: the partition shape {s} is not ((M, K), M', K')");
-    let first = Tree::tuple([s.mode(0).mode(0).clone(), IntTuple::from(2 * s.mode(0).mode(1).size())]);
-    Shape::from(&Tree::tuple([first, s.mode(1).clone(), s.mode(2).clone()]))
+    Shape::from(&s)
 }
 
 fn with_stages(shape: &Shape, num_stages: usize) -> Shape {
@@ -190,7 +189,10 @@ pub fn make_sparse_tmem_layout_e(tmem_shape: impl Into<Shape>, a_raw_dtype: DTyp
 /// `num_stages` appended. cute-rs counts compressed A in stored elements
 /// (CuTe DSL in logical ones through a sparse pointer): the result is
 /// `((MMA_M, MMA_K / sparsity), REST_M, REST_K, STAGES) ->` stored element,
-/// the dense atom on the compressed tile, which holds the same bytes.
+/// the dense atom on the compressed tile, which holds the same bytes. (The
+/// partitions of A, [`partition_shape_a`](TiledMma::partition_shape_a) and
+/// `partition_a`, count logical K as CuTe DSL's do; only this layout and the
+/// descriptors made from it count stored elements.)
 #[track_caller]
 pub fn make_sparse_smem_layout_a(
     tiled_mma: &TiledMma,
@@ -210,8 +212,12 @@ pub fn make_sparse_smem_layout_a(
     );
     let major = if kind.trans_a { OperandMajorMode::MN } else { OperandMajorMode::K };
     let (m, _, k) = mma_tiler_mnk;
-    let shape = tiled_mma.partition_shape_a((m, k / sparsity));
-    let s = shape.as_static().unwrap_or_else(|| panic!("cute: {what}: the partition shape {shape} is not static"));
+    // A's partition in logical K, its MMA mode's K then counted in stored elements.
+    let logical = tiled_mma.partition_shape_a((m, k));
+    let l = logical.as_static().unwrap_or_else(|| panic!("cute: {what}: the partition shape {logical} is not static"));
+    let first = Tree::tuple([l.mode(0).mode(0).clone(), IntTuple::from(l.mode(0).mode(1).size() / sparsity)]);
+    let shape = Shape::from(&Tree::tuple([first, l.mode(1).clone(), l.mode(2).clone()]));
+    let s = shape.as_static().expect("a static shape");
     let ext = (s.mode(0).mode(0).size() * s.mode(1).size(), s.mode(0).mode(1).size() * s.mode(2).size());
     // The atom of the logical tile with the sparsity is the dense atom of the compressed one.
     let kind_atom = super::sm100::get_smem_layout_atom_ab(major, a_raw_dtype, (ext.0, ext.1 * sparsity), sparsity);

@@ -25,7 +25,8 @@
 //! simulator the data are the physical type's.
 //!
 //! cute-rs's sparse MMAs (`tcgen05.MmaF16BF16SparseOp`, `MmaFP8SparseOp`)
-//! take compressed A as a plain tensor of the physical type, half of K;
+//! partition A in logical K, as CuTe DSL's do, but take compressed A for
+//! their descriptors as a plain tensor of the physical type, half of K;
 //! the metadata layouts of [`utils::sm100`](crate::utils::sm100) count
 //! logical metadata elements and are recast to Uint8 for the copies.
 

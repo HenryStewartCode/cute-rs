@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! FlashInfer's MLA paged attention ([`flashinfer::mla`]): simulated on small decode,
-//! prefill and split problems, then lowered to PTX if a toolchain is found. With
+//! prefill and split problems with each KV pipeline ([`SmemConfig`]), then lowered to PTX if
+//! a toolchain is found. With
 //! `--features cuda` and `GPU=1` it runs on the GPU instead: correctness checks against
-//! the f64 reference, then CUDA-graph timings on the shapes of FlashInfer's
+//! the f64 reference with every KV pipeline that fits the GPU, then CUDA-graph timings on the shapes of FlashInfer's
 //! `benchmarks/bench_deepseek_mla.py` (decode, page size 1; the same shapes as
 //! `examples/mla_flashinfer_bench.py`).
 //!
@@ -39,7 +40,8 @@ fn gpu_main() -> Result<(), Box<dyn Error>> {
     let ctx = CudaContext::new(0)?;
     let tc = Toolchain::discover().ok_or("no mlir-opt found; set CUTE_MLIR_OPT")?;
     let ks = Kernels::new(&ctx, tc)?;
-    println!("device: {}, {} SMs", ctx.name(), ks.num_sm);
+    let configs = ks.smem_configs();
+    println!("device: {}, {} SMs, KV pipelines {configs:?}", ctx.name(), ks.num_sm);
     // Correctness: the simulator's cases, then realistic decode and prefill sizes.
     let mut cases = sim_cases();
     cases.extend([
@@ -56,21 +58,24 @@ fn gpu_main() -> Result<(), Box<dyn Error>> {
     }
     for (qo, kv, ps, h, causal) in cases {
         let p = Problem::new(&qo, &kv, ps, h, causal, 11);
-        let (plan, eo, el, _) = run(&ks, &p, true, None)?;
-        println!(
-            "check qo {qo:?} kv {:?}{} page {ps} heads {h} causal {causal}: {} works, split {}, max |o - ref| = \
-             {eo:.2e}, max |lse - ref| = {el:.2e}",
-            &kv[..kv.len().min(4)],
-            if kv.len() > 4 { " .." } else { "" },
-            plan.num_works(),
-            plan.split()
-        );
-        if !(eo < 2e-3 && el < 1e-3) {
-            return Err("out of tolerance".into());
+        for &smem in &configs {
+            let (plan, eo, el, _) = run(&ks, &p, smem, true, None)?;
+            println!(
+                "check kv{} qo {qo:?} kv {:?}{} page {ps} heads {h} causal {causal}: {} works, split {}, max |o - ref| \
+                 = {eo:.2e}, max |lse - ref| = {el:.2e}",
+                smem.tile_kv,
+                &kv[..kv.len().min(4)],
+                if kv.len() > 4 { " .." } else { "" },
+                plan.num_works(),
+                plan.split()
+            );
+            if !(eo < 2e-3 && el < 1e-3) {
+                return Err("out of tolerance".into());
+            }
         }
     }
     // Timings: bench_deepseek_mla.py's decode shapes (page size 1, one query per request).
-    println!("batch  seq_len  heads  works  split   gpu(us)    GB/s  TFLOPS");
+    println!("   kv  batch  seq_len  heads  works  split   gpu(us)    GB/s  TFLOPS");
     let mut shapes = vec![];
     for seq_len in [1024usize, 2048, 8192] {
         for batch in [64usize, 128, 768] {
@@ -86,17 +91,20 @@ fn gpu_main() -> Result<(), Box<dyn Error>> {
     for (batch, seq_len, heads) in shapes {
         let p = Problem::bench(batch, seq_len, heads);
         let reps = if batch * seq_len <= 128 * 2048 { 50 } else { 10 };
-        let (plan, _, _, t) = run(&ks, &p, false, Some(reps))?;
-        let t = t.unwrap();
-        let io = 2 * (p.q_nope.len() + p.q_pe.len() + p.ckv.len() + p.kpe.len() + p.q_nope.len());
-        let flops = 2 * batch * heads * (2 * HEAD_DIM_CKV + HEAD_DIM_KPE) * seq_len;
-        println!(
-            "{batch:5}  {seq_len:7}  {heads:5}  {:5}  {:5}  {t:8.1}  {:6.1}  {:6.2}",
-            plan.num_works(),
-            plan.split(),
-            io as f64 / (t * 1e-6) / 1e9,
-            flops as f64 / (t * 1e-6) / 1e12
-        );
+        for &smem in &configs {
+            let (plan, _, _, t) = run(&ks, &p, smem, false, Some(reps))?;
+            let t = t.unwrap();
+            let io = 2 * (p.q_nope.len() + p.q_pe.len() + p.ckv.len() + p.kpe.len() + p.q_nope.len());
+            let flops = 2 * batch * heads * (2 * HEAD_DIM_CKV + HEAD_DIM_KPE) * seq_len;
+            println!(
+                "{:5}  {batch:5}  {seq_len:7}  {heads:5}  {:5}  {:5}  {t:8.1}  {:6.1}  {:6.2}",
+                smem.tile_kv,
+                plan.num_works(),
+                plan.split(),
+                io as f64 / (t * 1e-6) / 1e9,
+                flops as f64 / (t * 1e-6) / 1e12
+            );
+        }
     }
     Ok(())
 }
@@ -109,40 +117,49 @@ fn main() {
     }
     for (qo, kv, ps, h, causal) in sim_cases() {
         let p = Problem::new(&qo, &kv, ps, h, causal, 7);
-        let (plan, eo, el) = simulate(&p, 8);
-        println!(
-            "qo {qo:?} kv {kv:?} page {ps} heads {h} causal {causal}: cluster {} x {}, {} works, split {}: \
-             max |o - ref| = {eo:.2e}, max |lse - ref| = {el:.2e}",
-            plan.cluster_size,
-            plan.num_clusters,
-            plan.num_works(),
-            plan.split()
-        );
-        assert!(eo < 2e-3 && el < 1e-3, "out of tolerance");
+        for smem in SmemConfig::ALL {
+            let (plan, eo, el) = simulate_with(&p, 8, smem);
+            println!(
+                "kv{} qo {qo:?} kv {kv:?} page {ps} heads {h} causal {causal}: cluster {} x {}, {} works, split {}: \
+                 max |o - ref| = {eo:.2e}, max |lse - ref| = {el:.2e}",
+                smem.tile_kv,
+                plan.cluster_size,
+                plan.num_clusters,
+                plan.num_works(),
+                plan.split()
+            );
+            assert!(eo < 2e-3 && el < 1e-3, "out of tolerance");
+        }
     }
     match Toolchain::discover() {
         Some(tc) => {
-            let spec = KernelSpec { num_heads: 128, page_size: 1, causal: false };
-            let k = kernel(&spec);
-            let ptx = k
-                .compile_with(&tc, &CompileOptions::new().gpu_arch(Arch::Sm89))
-                .unwrap_or_else(|e| panic!("{e}"))
-                .ptx()
-                .to_string();
-            // `PTX_DIR=dir` also writes the PTX there, for `ptxas -v` or SASS.
-            if let Some(dir) = std::env::var_os("PTX_DIR") {
-                std::fs::write(std::path::Path::new(&dir).join(format!("{}.ptx", k.name())), &ptx)
-                    .unwrap_or_else(|e| panic!("{e}"));
+            for smem in SmemConfig::ALL {
+                let spec = KernelSpec { num_heads: 128, page_size: 1, causal: false, smem };
+                let k = kernel(&spec);
+                let ptx = k
+                    // The 64-token pipeline's 216.5 KB of shared memory needs SM90.
+                    .compile_with(
+                        &tc,
+                        &CompileOptions::new().gpu_arch(if smem.tile_kv == 64 { Arch::Sm90 } else { Arch::Sm89 }),
+                    )
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .ptx()
+                    .to_string();
+                // `PTX_DIR=dir` also writes the PTX there, for `ptxas -v` or SASS.
+                if let Some(dir) = std::env::var_os("PTX_DIR") {
+                    std::fs::write(std::path::Path::new(&dir).join(format!("{}.ptx", k.name())), &ptx)
+                        .unwrap_or_else(|e| panic!("{e}"));
+                }
+                println!(
+                    "PTX {}: {} bytes, {} cp.async, {} ldmatrix, {} mma, {} ex2.approx",
+                    k.name(),
+                    ptx.len(),
+                    ptx.matches("cp.async.cg").count(),
+                    ptx.matches("ldmatrix").count(),
+                    ptx.matches("mma.sync").count(),
+                    ptx.matches("ex2.approx").count()
+                );
             }
-            println!(
-                "PTX {}: {} bytes, {} cp.async, {} ldmatrix, {} mma, {} ex2.approx",
-                k.name(),
-                ptx.len(),
-                ptx.matches("cp.async.cg").count(),
-                ptx.matches("ldmatrix").count(),
-                ptx.matches("mma.sync").count(),
-                ptx.matches("ex2.approx").count()
-            );
         }
         None => println!("no MLIR toolchain; skipped PTX"),
     }

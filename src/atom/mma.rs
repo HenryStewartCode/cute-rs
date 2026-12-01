@@ -573,8 +573,8 @@ impl MmaAtom {
                     op,
                     shape_mnk: [m, n, k],
                     thr_id: Layout::new(v, if v == 1 { 0 } else { 1 }),
-                    // A sparse A is partitioned compressed (half of K).
-                    a: tv(m, kind.a_k()),
+                    // A sparse A is partitioned in logical K (CuTe DSL's sparse atoms).
+                    a: tv(m, k),
                     b: tv(n, k),
                     c: tv(m, n),
                     // The runtime negate bits and disable-output-lane mask;
@@ -718,7 +718,9 @@ impl MmaAtom {
     fn operand(&self, which: Operand) -> (&Layout, usize, usize) {
         let [m, n, k] = self.shape_mnk;
         match which {
-            Operand::A if self.is_sparse() => (&self.a, m, k / 2),
+            // A warp-level sparse A is partitioned compressed (half of K); a tcgen05 one in
+            // logical K, as CuTe DSL's sparse atoms do.
+            Operand::A if self.is_sparse() && !matches!(self.op, MmaOp::Sm100(_)) => (&self.a, m, k / 2),
             Operand::A => (&self.a, m, k),
             Operand::B => (&self.b, n, k),
             Operand::C => (&self.c, m, n),
@@ -881,8 +883,9 @@ impl TiledMma {
     /// matching tiled copies (CuTe's `get_layoutA_TV` and friends).
     fn layout_tv(&self, which: Operand) -> Layout {
         let (i, j) = Self::modes_of(which);
-        // A sparse A tile is compressed: half the K.
-        let halve = if which == Operand::A && self.atom.is_sparse() { 2 } else { 1 };
+        // A warp-level sparse A tile is compressed: half the K.
+        let sm100 = matches!(self.atom.op, MmaOp::Sm100(_));
+        let halve = if which == Operand::A && self.atom.is_sparse() && !sm100 { 2 } else { 1 };
         let reference = Layout::col_major((self.tile_size(i), self.tile_size(j) / halve));
         let frg = self.thrfrg(&reference, which);
         self.layout_tv_of(frg, which)
@@ -950,6 +953,20 @@ impl TiledMma {
                  TMA load with internal_type Uint8 writes it",
                 T::DTYPE
             );
+            // A sparse A's partitions count logical K (CuTe DSL's form), but a Tensor holds stored
+            // elements: the descriptors are built from compressed A, `(MMA_M, K / 2)` stored
+            // elements per MMA (`make_sparse_smem_layout_a`'s layout).
+            if kind.sparse && which == Operand::A {
+                let tile = p.layout().mode(0);
+                assert!(
+                    !(tile.rank() == 2 && tile.mode(1).size() == kind.k() && tile.mode(0).size() == mn),
+                    "cute: {what}: the MMA tile {tile} counts A in logical K ({} per MMA, as partition_a of a \
+                     sparse atom does), but the tensor holds stored elements: make the fragment from compressed A, \
+                     {} stored elements of K per MMA (utils::sm100::make_sparse_smem_layout_a's layout)",
+                    kind.k(),
+                    kind.a_k()
+                );
+            }
             let halve_k = kind.sparse && which == Operand::B;
             return crate::nvgpu::tcgen05::mma::make_umma_desc_fragment(
                 p,

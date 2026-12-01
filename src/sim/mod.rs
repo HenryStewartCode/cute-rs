@@ -507,6 +507,34 @@ pub struct SimOptions {
     /// `sequential`), so that a whole test suite, the cross-check's replay of a saved run and
     /// its triage can be simulated as one GPU computes.
     pub mma_model: MmaModel,
+    /// Compute the additions and subtractions that the toolchain fuses with a multiplication
+    /// as one fused multiply-add (`fma.rn`, one rounding), as compiled code does. Off by
+    /// default: each `+`, `-` and `*` of the kernel's IR is then rounded on its own, as the IR
+    /// writes it, which is what code compiled with
+    /// [`CompileOptions::fp_contract`](crate::CompileOptions::fp_contract)`(false)` computes.
+    /// On (or with the environment variable `CUTE_RS_SIM_FP_CONTRACT=on`), the simulator
+    /// fuses where LLVM's NVPTX backend fuses when contraction is on (cute-rs's default and
+    /// CuTe DSL's): a contractable Float16, BFloat16, Float32 or Float64 addition or
+    /// subtraction one of whose operands is a contractable multiplication of the same
+    /// region of the IR (see `src/sim/exec/contract.rs` for the rule and what it does not
+    /// see: LLVM's own changes to the block structure, and what `ptxas` may fuse besides).
+    pub fp_contract: bool,
+}
+
+impl SimOptions {
+    /// Whether `CUTE_RS_SIM_FP_CONTRACT` asks for [`SimOptions::fp_contract`].
+    ///
+    /// # Panics
+    ///
+    /// If the variable holds anything other than `on`, `off`, `1`, `0` or nothing.
+    pub fn fp_contract_from_env() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("CUTE_RS_SIM_FP_CONTRACT").as_deref() {
+            Err(_) | Ok("" | "off" | "0") => false,
+            Ok("on" | "1") => true,
+            Ok(other) => panic!("CUTE_RS_SIM_FP_CONTRACT={other}: give on or off"),
+        })
+    }
 }
 
 /// How `mma.sync` and `wgmma` sum their products ([`SimOptions::mma_model`]). The tensor cores do not
@@ -550,7 +578,8 @@ pub enum MmaModel {
     /// Float16 or BFloat16, 8 of TF32, 32 of FP8), cut 25 bits below the largest; the
     /// Float32 sum is cut toward zero (all 23 bits of fraction kept), a Float16 sum rounded to
     /// nearest even, and +0 when it rounds to zero; Int8 kinds are exact. The block-scaled
-    /// kinds are not fitted and keep the simulator's order. There is no `wgmma` on sm_100.
+    /// kinds and `.kind::f8f6f4` with an FP6 or FP4 operand are not fitted and keep the
+    /// simulator's order. There is no `wgmma` on sm_100.
     Blackwell,
     /// No GPU's: each product, exact, is added to the Float32 sum in the order of K with
     /// one rounding to nearest even (the Float16 result is rounded from it at the end), and
@@ -652,6 +681,7 @@ impl Default for SimOptions {
             clc_launch_seed: None,
             collector_source_check: true,
             mma_model: MmaModel::from_env(),
+            fp_contract: SimOptions::fp_contract_from_env(),
         }
     }
 }

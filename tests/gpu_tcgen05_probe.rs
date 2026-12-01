@@ -10,6 +10,10 @@
 //!   slot it was read from.
 //! * `d_lane_offset`: an M = 64 one-CTA MMA whose D address has lane 16, to see which lanes
 //!   the device writes.
+//! * `ws_block_scale_form` (written 2026-11-30, not yet run on a device): whether the driver's
+//!   JIT and `ptxas` take a `.ws` (weight-stationary) block-scaled `tcgen05.mma` at all; no
+//!   such form is known, so the scale factors of the `.ws` layouts have nothing to probe
+//!   unless one of them does ([`cute_rs_has_no_ws_block_scaled_mma`] says why).
 //!
 //! ```text
 //! CUTE_RS_PROBE_OUT=dir cargo test --release --features cuda --test gpu_tcgen05_probe -- --ignored --nocapture
@@ -565,5 +569,143 @@ fn the_simulator_takes_an_m64_a_in_tmem_where_a_b200_does() {
                 assert_eq!(f32::from_bits(got[lane * n]), want as f32, "lane {lane}");
             }
         }
+    }
+}
+
+/// The `.ws` (weight-stationary) forms with block scaling, whose scale-factor placement the
+/// `sf_placement` probe would otherwise have to cover for Layouts E (M = 64) and G (M = 32).
+/// No such form is known: the PTX ISA's `tcgen05.mma.ws` takes `.kind::f16`, `tf32`, `f8f6f4`
+/// and `i8` only (as cute-rs models it, `prims::tcgen05_mma_ws`), CUTLASS C++ 4.8.1 has no
+/// weight-stationary block-scaled MMA, and the block-scaled instruction descriptor holds M as
+/// `M >> 7` in two bits, so it cannot say M = 64 or 32. The simulator's `.ws` branches of the
+/// scale-factor code (`sf_b_rows`, `sf_used` in src/sim/exec/umma.rs) are therefore never
+/// reached: no kernel cute-rs builds has a `.ws` block-scaled MMA. This test checks that
+/// cute-rs refuses one and that the descriptor cannot encode those M; [`ws_block_scale_form`]
+/// asks a B200's JIT and `ptxas` whether they assemble the instruction at all.
+#[test]
+fn cute_rs_has_no_ws_block_scaled_mma() {
+    use cute::prims::*;
+    for m in [32, 64] {
+        let f = Tcgen05MxInstrDescFields { m, n: 64, ..Default::default() };
+        assert!(Tcgen05MxInstrDesc::build(&f).is_err(), "M = {m} fits the block-scaled descriptor");
+    }
+    let idesc = Tcgen05MxInstrDesc::build(&Tcgen05MxInstrDescFields { m: 128, n: 64, ..Default::default() }).unwrap();
+    for kind in [Tcgen05MmaKind::MXF8F6F4, Tcgen05MmaKind::MXF4, Tcgen05MmaKind::MXF4NVF4] {
+        let built = std::panic::catch_unwind(|| {
+            Kernel::builder("ws_block_scale").block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
+                tcgen05_mma_ws(
+                    kind,
+                    Int32::from(0),
+                    Uint64::from(0u64),
+                    Uint64::from(0u64),
+                    idesc,
+                    false,
+                    Default::default(),
+                );
+            })
+        });
+        let e = built.err().map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default());
+        assert!(e.as_deref().is_some_and(|e| e.contains("block-scaled")), "{kind:?}: {e:?}");
+    }
+}
+
+/// The hand-written `.ws` block-scaled MMAs [`ws_block_scale_form`] tries: `(name, PTX)`.
+fn ws_block_scale_templates() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "kind::mxf8f6f4.block_scale",
+            "{\n.reg .pred p;\nsetp.ne.b32 p, $4, 0;\ntcgen05.mma.ws.cta_group::1.kind::mxf8f6f4.block_scale [$0], $1, $2, \
+             $3, [$5], [$6], p;\n}",
+        ),
+        (
+            "kind::mxf4nvf4.block_scale.scale_vec::4X",
+            "{\n.reg .pred p;\nsetp.ne.b32 p, $4, 0;\ntcgen05.mma.ws.cta_group::1.kind::mxf4nvf4.block_scale.scale_vec::\
+             4X [$0], $1, $2, $3, [$5], [$6], p;\n}",
+        ),
+    ]
+}
+
+/// A kernel that holds one of [`ws_block_scale_templates`] (never launched: only compiled and
+/// loaded). The descriptor is a block-scaled one of M = 128, N = 64.
+fn ws_block_scale_kernel(name: &str, template: &'static str) -> Kernel {
+    let name = format!("ws_block_scale_{}", name.replace(['.', ':'], "_"));
+    Kernel::builder(name).block_dim([32, 1, 1]).target(Arch::Sm100a).build(move || {
+        let x = param_tensor::<u32>("x", Layout::col_major(4));
+        let (d, sfa, sfb) = (x.load(0), x.load(1), x.load(2));
+        let desc = x.load(3).to::<u64>();
+        let idesc = 0x0880_0000u32 | (64 >> 3) << 17;
+        if_(elect_one(), || {
+            inline_ptx_effect(
+                template,
+                &[
+                    d.into(),
+                    desc.into(),
+                    desc.into(),
+                    Uint32::from(idesc).into(),
+                    Uint32::from(0u32).into(),
+                    sfa.into(),
+                    sfb.into(),
+                ],
+            )
+        });
+    })
+}
+
+/// Each hand-written `.ws` block-scaled MMA reaches the PTX (local `mlir-opt`; not assembled).
+#[test]
+fn ws_block_scale_ptx_is_made() {
+    let Some(tc) = Toolchain::discover() else {
+        return eprintln!("no mlir-opt found (set CUTE_MLIR_OPT): the PTX was not made");
+    };
+    let options = CompileOptions::new().gpu_arch(Arch::Sm100a);
+    for (name, template) in ws_block_scale_templates() {
+        let ptx = ws_block_scale_kernel(name, template).compile_with(&tc, &options).unwrap();
+        assert!(ptx.ptx().contains(&format!("tcgen05.mma.ws.cta_group::1.{name} ")), "{name}");
+    }
+}
+
+/// Whether a B200's driver JIT and `ptxas` (from `PATH` or `/usr/local/cuda/bin`) take a
+/// `.ws` block-scaled `tcgen05.mma`. Nothing is launched. Expected: both refuse it; if either
+/// takes it, the form exists after all, and `sf_placement` needs a `.ws` version (M = 32, 64,
+/// 128 with D in Layouts G, E and D) before the simulator's `.ws` branches can be trusted.
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "a probe for a B200, run by hand"]
+fn ws_block_scale_form() {
+    let Some(dev) = gpu_device::device(10, "ws_block_scale_form") else { return };
+    let options = CompileOptions::new().gpu_arch(Arch::Sm100a);
+    for (name, template) in ws_block_scale_templates() {
+        let kernel = ws_block_scale_kernel(name, template);
+        let compiled = match kernel.compile_with(&dev.tc, &options) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("tcgen05.mma.ws {name}: refused by the toolchain: {e}");
+                continue;
+            }
+        };
+        let jit = match dev.ctx.load(&compiled) {
+            Ok(_) => "the JIT loads it".to_string(),
+            Err(e) => format!("the JIT refuses it: {e}"),
+        };
+        let dir = std::env::temp_dir().join(format!("cute-rs-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("k.ptx");
+        std::fs::write(&src, compiled.ptx()).unwrap();
+        let ptxas = ["ptxas", "/usr/local/cuda/bin/ptxas"]
+            .iter()
+            .find_map(|exe| {
+                std::process::Command::new(exe)
+                    .args(["-arch=sm_100a", src.to_str().unwrap(), "-o", dir.join("k.cubin").to_str().unwrap()])
+                    .output()
+                    .ok()
+            })
+            .map_or("no ptxas".to_string(), |o| {
+                if o.status.success() {
+                    "ptxas assembles it".into()
+                } else {
+                    format!("ptxas refuses it: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or(""))
+                }
+            });
+        println!("tcgen05.mma.ws {name}: {jit}; {ptxas}");
     }
 }

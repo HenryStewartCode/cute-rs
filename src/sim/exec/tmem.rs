@@ -138,6 +138,12 @@ impl BlockTmem {
     pub(super) fn cell_mut(&mut self, lane: usize, col: usize) -> &mut Cell {
         &mut self.cells()[lane * TMEM_COLUMNS + col]
     }
+
+    /// The bits of cell (`lane`, `col`), 0 if the CTA's TMEM was never touched (for a
+    /// symbolic run, which reads them without changing anything).
+    pub(super) fn bits(&self, lane: usize, col: usize) -> u32 {
+        self.cells.get(lane * TMEM_COLUMNS + col).map_or(0, |c| c.bits)
+    }
 }
 
 /// A TMEM cell (lane, column) a load read, with its last writer then.

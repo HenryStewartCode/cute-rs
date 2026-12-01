@@ -187,33 +187,35 @@ python cutedsl-check/reference/gen_atoms.py atoms.tsv
 cargo run --release -p cute-rs-cutedsl-check -- atoms atoms.tsv --show 3
 ```
 
-With CuTe DSL 4.8.1 (seed 20261127, 9,604 cases). This check does not pass clean:
+With CuTe DSL 4.8.1 (seed 20261127, 9,604 cases), no case differs:
 
 | | Cases |
 | --- | ---: |
-| same | 8,773 |
+| same | 8,823 |
 | both refuse | 549 |
-| same map | 4 |
+| same map | 0 |
 | DSL refuses | 63 |
 | ill-posed | 169 |
-| we refuse | 5 |
-| differ | 41 |
+| we refuse | 0 |
+| differ | 0 |
 
-What remains:
+What the differences were, and what is left:
 
-* **differ (41) and same map (4):** the sparse A operand of the tcgen05 sparse MMAs. CuTe DSL
-  counts A in logical elements of a sparse element type (`(128,32)` for K = 32, two logical
-  elements to a stored one); cute-rs partitions compressed A as a plain tensor of the stored
-  type, `(M, K/2)` (`src/sparse_elem.rs`). Taking CuTe DSL's form would need sparse tensors
-  through the partitions and the shared-memory descriptors, so it is left.
+* **The sparse A operand of tcgen05 (45, now the same):** CuTe DSL counts A in logical
+  elements of a sparse type, `(128,32)` for K = 32, where cute-rs partitioned compressed A as
+  a plain tensor of the stored type, `(M, K/2)`. The tcgen05 sparse atoms now partition A in
+  logical K as CuTe DSL does; the PTX of the sparse kernels is unchanged. What cute-rs still
+  lacks is a sparse-typed tensor to make a descriptor from (CuTe DSL's `make_fragment_A` of
+  one), which no recorded case uses.
 * **Settled on a B200 (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor
   memory, over more than one MMA tile. cute-rs put the second tile in lanes 16 to 31 (C++
   CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the columns after the first. The device
   wants A and the accumulator at the same lane and faults otherwise, and every A tile starts
   at lane 0, so CuTe DSL's placement is the one that runs. cute-rs now takes it when A is in
   tensor memory, and the three cases are the same.
-* **we refuse (5):** `tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216. cute-rs
-  wants N to be a multiple of 16; CuTe DSL and C++ CuTe take a multiple of 8.
+* **`tcgen05.MmaMXF8F6F4Op` with an 8-bit MN-major B and N = 216 (5, now the same):** cute-rs
+  doubled N's step to 16 there when A was in tensor memory; CuTe DSL and C++ CuTe take a
+  multiple of 8 for the block-scaled kind, and cute-rs now does.
 * **ill-posed (169):** six rules in `cutedsl-check/src/ill_posed.rs`, most of them a tiled copy
   that holds too few values for its atom, which C++ CuTe refuses with an assertion.
 

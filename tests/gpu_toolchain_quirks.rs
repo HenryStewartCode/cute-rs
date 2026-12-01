@@ -2,7 +2,7 @@
 
 //! The reproducers of `docs/toolchain-quirks.md`: kernels whose device result differed from
 //! what their PTX (or, for one, their LLVM IR) defines, in the random-kernel runs on an RTX
-//! 2000 Ada and an H100. The PTX files in `scripts/toolchain-quirks/` are the ones that ran,
+//! 2000 Ada, an H100 and (pattern 10, a candidate seen once and not reduced) a B200. The PTX files in `scripts/toolchain-quirks/` are the ones that ran,
 //! unchanged (apart from a comment line on top); this file loads each through cute-rs's CUDA
 //! binding, launches it on the inputs of the run, and prints, per pattern, the defined value,
 //! the device's value and whether this device and toolchain show the pattern. A pattern that
@@ -329,7 +329,50 @@ const GENERATED: &[Generated] = &[
             (366, 1, 0),
         ],
     },
+    Generated {
+        pattern: "10. cvt.rzi.s32.f32 of a clamped value in a branch (sm_100a; seen once, not reduced)",
+        file: "rk_4_909.ptx",
+        ptx: include_str!("../scripts/toolchain-quirks/rk_4_909.ptx"),
+        seed: 4,
+        index: 909,
+        arch: Arch::Sm100a,
+        inputs_fnv: 0x09a2_3411_4376_6123,
+        arg: 7,
+        ty: DType::I32,
+        // The first 20 of the 221 elements of argument 7 that the B200 wrote with another
+        // value than the simulator (elements 14 t + 12 and 14 t + 13 of thread t: the stores
+        // of the converted value at [%rd15+48] and [%rd15+52]).
+        positions: &[
+            (54, 0x2b, 0xffff_ffb4),
+            (55, 0x2b, 0xffff_ffb4),
+            (68, 0x7fff_ff80, 0),
+            (69, 0x7fff_ff80, 0),
+            (82, 0xffff_0000, 0),
+            (83, 0xffff_0000, 0),
+            (96, 0xffff_0010, 0),
+            (97, 0xffff_0010, 0),
+            (110, 0, 0x7fff_ff80),
+            (111, 0, 0x7fff_ff80),
+            (124, 0x8000_0000, 0xffff_fe30),
+            (125, 0x8000_0000, 0xffff_fe30),
+            (180, 0, 0x35),
+            (181, 0, 0x35),
+            (194, 0x64, 0x7fff_ff80),
+            (195, 0x64, 0x7fff_ff80),
+            (208, 0x7fff_ff80, 0xffff_0000),
+            (209, 0x7fff_ff80, 0xffff_0000),
+            (250, 0x2, 0x81),
+            (251, 0x2, 0x81),
+        ],
+    },
 ];
+
+/// The target of a PTX file: its SM and whether it is architecture-specific (`sm_100a`).
+fn ptx_target(ptx: &str) -> (u32, bool) {
+    let target = ptx.lines().find_map(|l| l.strip_prefix(".target sm_")).expect("a .target line");
+    let specific = target.ends_with('a');
+    (target.trim_end_matches('a').parse().expect("an SM number"), specific)
+}
 
 /// Pattern 5 (`fma.rn.bf16x2` of constants) has no saved PTX: it was seen only inside
 /// generated kernels whose PTX was not kept, and the stand-alone kernel with runtime operands
@@ -370,7 +413,7 @@ fn every_ptx_file_is_a_reproducer() {
         assert_eq!((case.defined.len(), case.recorded.len()), (case.rows.len(), case.rows.len()), "{}", case.pattern);
     }
     for case in GENERATED {
-        assert!(case.ptx.contains(".target sm_90\n") && !case.positions.is_empty(), "{}", case.pattern);
+        assert!(ptx_target(case.ptx).0 >= 90 && !case.positions.is_empty(), "{}", case.pattern);
     }
     assert!(!WITHOUT_PTX.contains(".ptx"));
 }
@@ -398,7 +441,7 @@ fn defined_values_are_the_simulators() {
 #[test]
 fn generated_kernels_are_the_recorded_ones() {
     for case in GENERATED {
-        let mut c = rk::families::generate_for(case.seed, case.index, case.arch);
+        let mut c = rk::families::generate_with(case.seed, case.index, case.arch, false);
         assert_eq!(fnv(&c.args), case.inputs_fnv, "{}: the generator's inputs changed", case.file);
         c.kernel.simulate(c.cfg, &mut c.args).unwrap_or_else(|e| panic!("{}: {e}", case.file));
         for &(i, defined, _) in case.positions {
@@ -547,14 +590,15 @@ fn toolchain_quirks_on_this_device() {
     summary.push((WITHOUT_PTX, vec!["not run".into(); WAYS.len()]));
     for case in GENERATED {
         println!("\n{} ({DIR}/{}, generated kernel rk_{}_{})", case.pattern, case.file, case.seed, case.index);
-        if sm < 90 {
-            println!("  not run: the PTX is for sm_90");
+        let (target, specific) = ptx_target(case.ptx);
+        if sm < target || (specific && sm != target) {
+            println!("  not run: the PTX is for sm_{target}{}", if specific { "a" } else { "" });
             summary.push((case.pattern, vec!["not run".into(); WAYS.len()]));
             continue;
         }
         let mut verdicts = Vec::new();
         for (way, how) in WAYS.iter().enumerate() {
-            let c = rk::families::generate_for(case.seed, case.index, case.arch);
+            let c = rk::families::generate_with(case.seed, case.index, case.arch, false);
             let mut args = c.args.clone();
             let name = case.file.trim_end_matches(".ptx");
             let result = load_way(&ctx, case.ptx, name, sm, way)

@@ -17,11 +17,15 @@
 //! Of every four consecutive K elements of a row of A at most two are
 //! nonzero. A is stored compressed in shared memory, the two kept values
 //! of each group of four in order, so an A tile has half the
-//! instruction's K: cute-rs's sparse atoms partition A in these compressed
-//! coordinates (`partition_shape_a` of an `(M, K / 2)` tile; CuTe DSL
-//! indexes A in logical K through a sparse element pointer, which cute-rs
-//! does not model), and the descriptor fragment is the dense one of the
-//! compressed tile. The metadata, one 4-bit field per group of four (the
+//! instruction's K. The atoms partition A in logical K, as CuTe DSL's do
+//! (`tv_A` is `(128, K)` for K = 32 or 64: `partition_shape_a` of an `(M,
+//! K)` tile has one k-block per MMA); CuTe DSL addresses that logical K
+//! through a sparse element pointer, which a cute-rs [`Tensor`](crate::Tensor)
+//! does not have, so the descriptor fragment is made from compressed A in
+//! stored elements, `(MMA_M, K / 2)` per MMA
+//! ([`make_sparse_smem_layout_a`](crate::utils::sm100::make_sparse_smem_layout_a)'s
+//! layout), the dense descriptor of the compressed tile; `make_fragment_a`
+//! of a logical-K partition of a plain tensor panics. The metadata, one 4-bit field per group of four (the
 //! position of the first kept value in bits 0-1, of the second in bits
 //! 2-3, the first lower), lives in tensor memory in the layout of
 //! [`make_sparse_tmem_layout_e`](crate::utils::sm100::make_sparse_tmem_layout_e)

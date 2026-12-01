@@ -1,8 +1,10 @@
 # Toolchain reproducers
 
 The PTX here is cute-rs's own, as it ran in the random-kernel runs of 2026-11-29 on an
-RTX 2000 Ada (sm_89) and an H100 PCIe (sm_90), unchanged apart from a first comment line
-that says where it comes from. [docs/toolchain-quirks.md](../../docs/toolchain-quirks.md)
+RTX 2000 Ada (sm_89) and an H100 PCIe (sm_90), and (`rk_4_909.ptx`) of 2026-11-30 on a B200
+(sm_100a), unchanged apart from a first comment line that says where it comes from.
+`rk_4_909.ptx` has been loaded only through the driver's JIT; it has not been through
+`ptxas`, and the runner has not run it yet. [docs/toolchain-quirks.md](../../docs/toolchain-quirks.md)
 describes each pattern and how sure the evidence is. The runner is
 `tests/gpu_toolchain_quirks.rs`:
 
@@ -30,7 +32,8 @@ values are bit patterns in hexadecimal.
 | 7 | `rk_4_2911.ptx` | sm_90 | the generator's, seed 4, kernel 2911 (sm_89 instructions) | argument 5 (Bool), 14 elements (listed in the runner) | all 14 the other way (H100) |
 | 8 | `abs_f32_to_f64.ptx` | sm_90 | f32 `7fa00001` / `ffa00001` / `7fc00001` / `ffc01234` / `7fffffff` | some NaN (unspecified by the ISA); the simulator gives `7fffffffe0000000` | `7ffc000020000000` / `fffc000020000000` / `7ff8000020000000` / `fff8024680000000` / `7fffffffe0000000` (H100) |
 | 9 | `rk_11_1741.ptx` | sm_90 | the generator's, seed 11, kernel 1741 (sm_90 instructions) | argument 10 (u32), 30 elements `3t` (the `bfe.u32` results) | all 30 the other way (H100, built for sm_90a) |
+| 10 | `rk_4_909.ptx` | sm_100a | the generator's, seed 4, kernel 909 (`CUTE_RS_RANDOM_ARCH=sm_100a`) | argument 7 (i32), the first 20 of 221 differing elements `14t + 12`, `14t + 13` (listed in the runner) | those 20 as listed (B200, driver JIT); a candidate, seen once, not reduced |
 
-For 7 and 9 the runner rebuilds the inputs with the generator in `tests/random_kernels/`,
+For 7, 9 and 10 the runner rebuilds the inputs with the generator in `tests/random_kernels/`,
 and a test without a GPU checks that they hash to the recorded run's inputs and that the
 simulator gives the defined values.

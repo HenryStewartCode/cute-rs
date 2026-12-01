@@ -338,6 +338,33 @@ fn run_f8f6f4<C: Numeric + Copy + Default>(fa: Fmt, fb: Fmt, tile: Tile, to_f: f
     }
 }
 
+/// Under the Blackwell tensor-core model (`MmaModel::Blackwell`, fitted on Float16, BFloat16,
+/// TF32 and FP8 operands only), an `.kind::f8f6f4` MMA with FP6 and FP4 operands keeps the
+/// simulator's order of K: it runs (it used to panic) and gives the default model's result.
+#[test]
+fn f8f6f4_fp4_fp6_under_the_blackwell_model_keeps_the_order_of_k() {
+    use SmemLayoutAtomKind::*;
+    let tile = Tile { m: 64, n: 64, k: 64, a: K_SW64, b: K_SW32 };
+    let op = MmaF8F6F4Op::new(
+        DType::F4E2M1FN,
+        DType::F6E3M2FN,
+        DType::F32,
+        (64, 64),
+        CtaGroup::ONE,
+        OperandSource::SMEM,
+        OperandMajorMode::K,
+        OperandMajorMode::K,
+    );
+    let kernel = tile_kernel::<u8, u8, f32>("umma_fp4_fp6_blackwell", op, tile, Arch::Sm100a);
+    let (av, bv) = (small_halves(64 * 64, 5), small_halves(64 * 64, 7));
+    let (a_img, b_img) = (Fmt::E2M1.image(&av), Fmt::E3M2.image(&bv));
+    let mut args = vec![KernelArg::buffer(&a_img), KernelArg::buffer(&b_img), KernelArg::buffer(&vec![0f32; 64 * 64])];
+    let opts = SimOptions { mma_model: cute::sim::MmaModel::Blackwell, ..SimOptions::default() };
+    kernel.simulate_with(LaunchConfig::new([1, 1, 1], [128, 1, 1]), &mut args, &opts).unwrap();
+    let want = reference(|r, kk| av[r * 64 + kk], |c, kk| bv[c * 64 + kk], (64, 64, 64, 32), |x| x);
+    assert_eq!(args[2].to_vec::<f32>(), want);
+}
+
 fn f16_round(x: f32) -> f32 {
     F16::from_f32(x).to_f32()
 }

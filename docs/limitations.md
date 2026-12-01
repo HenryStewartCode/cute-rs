@@ -11,8 +11,12 @@
   * Open after the first run and settled by the second: a CTA pair's block-scaled MMA with
     M = 128 (the PTX ISA's Layout B, as `MmaMXF4NVF4Op::new(.., (128, 128), CtaGroup::TWO, ..)`
     uses) reads B's scale factors by the column within its half of N, from the sub-partition
-    that holds the accumulator's element. The simulator reads them so. `make_tmem_layout_sfb`
-    still refuses a pair: that layout is not built yet.
+    that holds the accumulator's element. The simulator reads them so, and
+    `make_tmem_layout_sfb` and `make_smem_layout_sfb` lay the factors out so (C++ CuTe's 2x2
+    atom), for N of 64, 128 or 256 and factor counts that fill whole groups of four columns.
+    A GEMM staged this way gives the reference in the simulator; it has not run on a B200.
+    For N of 64 and 128 the shared-memory layout interleaves k-blocks within rows, so a TMA
+    load from the global layout is not a single box there.
   * Corrected in the simulator, and checked against the device's saved outputs:
     `ldmatrix`'s 4-bit unpacking zero-extends (it had the value two bits higher);
     `fma` with `oob` gives zero only for the out-of-bounds NaN `0x7fff` that TMA's NaN fill
@@ -489,11 +493,15 @@
   iterations and the kernel uses the skipped registers (reporting it would
   reject the usual pattern of computing on every register and storing
   under the same predicate).
-* The simulator computes each multiplication and addition as the PTX writes it. The device's
-  compiler fuses a multiplication and the addition after it into one FMA where it can, so a
-  result may differ from the simulator's in its last bit, and by more where a clip or a
-  comparison follows: a polynomial that is -6.0e-8 as written and +3.0e-8 fused is clipped to
-  0 by one and not by the other ([testing.md](testing.md#on-an-h100)).
+* The simulator computes each multiplication and addition as the kernel writes them. LLVM's
+  NVPTX backend fuses a multiplication with an addition in the same block into one FMA when it
+  makes the PTX, so a device's result may differ from the simulator's in its last bit, and by
+  more where a clip or a comparison follows: a polynomial that is -6.0e-8 as written and
+  +3.0e-8 fused is clipped to 0 by one and not by the other
+  ([testing.md](testing.md#on-an-h100)). `SimOptions::fp_contract`
+  (`CUTE_RS_SIM_FP_CONTRACT=on`) makes the simulator fuse by LLVM's rule; it is off by
+  default, follows the kernel's regions and not LLVM's later rewrites of them, and does not
+  imitate anything `ptxas` fuses afterwards.
 * The hardware approximations (`Value::exp2`, `log2`, `sin`, `cos`, `rsqrt`
   and `rcp`, and `cute::math`'s fast mode and `approx=`) are not bit for
   bit: the simulator computes the function they approximate, and

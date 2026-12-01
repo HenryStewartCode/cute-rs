@@ -1015,8 +1015,14 @@ pub(super) fn tensor_core_dot(rule: BlockSum, ab: (DType, DType), acc_ty: DType,
 /// is one block (16 products of Float16 or BFloat16, 8 of TF32, 32 of FP8), cut 25 bits
 /// below the largest, the Float32 sum cut toward zero with all 23 bits of fraction; a
 /// Float16 sum is rounded to nearest even and is +0 when it rounds to zero.
-pub(super) fn umma_rule(model: crate::sim::MmaModel, k: usize) -> Option<BlockSum> {
-    (model == crate::sim::MmaModel::Blackwell).then_some(BlockSum {
+///
+/// The rule was fitted on Float16, BFloat16, TF32 and FP8 operands only (`ab`, the types of A
+/// and B). With an FP6 or FP4 operand (`.kind::f8f6f4`) nothing is known of the device's
+/// rule, so this gives `None` and the MMA keeps the simulator's order of K, as under the
+/// other models.
+pub(super) fn umma_rule(model: crate::sim::MmaModel, k: usize, ab: (DType, DType)) -> Option<BlockSum> {
+    let fitted = |t: DType| matches!(t, DType::F16 | DType::BF16 | DType::TF32 | DType::F32) || t.bits() == 8;
+    (model == crate::sim::MmaModel::Blackwell && fitted(ab.0) && fitted(ab.1)).then_some(BlockSum {
         block: k,
         align: 25,
         frac: 23,

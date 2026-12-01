@@ -25,8 +25,8 @@
 //! * **Kernel**: grid `(cluster, num_clusters)`, block `(32, 4, 2)` (two warpgroups of four
 //!   warps), one cooperative launch. Each CTA loops over its cluster's work items:
 //!   * Q (64 packed rows of 512 + 64) is staged once in shared memory with 16-byte
-//!     `cp.async`; KV streams in tiles of 16 tokens (warpgroup 0 copies, through the page
-//!     table, zero-filling past `kv_len`), from the last tile down to the first.
+//!     `cp.async`; KV streams in tiles of 16 tokens (or 32 or 64, see below; through the
+//!     page table, zero-filling past `kv_len`), from the last tile down to the first.
 //!   * Shared memory uses FlashInfer's 128-byte permuted layout (vector `j` of row `i` at
 //!     `i * stride + (j ^ (i % 8))`).
 //!   * Warp `y` of both warpgroups computes the scores of rows `16 y ..` against the tile
@@ -39,12 +39,21 @@
 //!   * The output is staged through shared memory for 16-byte stores, to `o`/`lse` or, for
 //!     a split tile, to the f16 partial buffer.
 //!   * After a grid-wide barrier, each CTA merges the rows the plan gave it (FlashInfer's
-//!     `DevicePersistentMergeStates`), eight columns per thread.
+//!     `DevicePersistentMergeStates`), eight columns per thread ([`kernel_unmerged`] leaves
+//!     the merge to the caller).
 //!
-//! On a GPU with 100 KB of shared memory per SM (SM89; FlashInfer's `DISPATCH_SMEM_CONFIG`
-//! for `>= 92672` bytes) FlashInfer uses 1 stage, 16-token KV tiles and no QK sharding
-//! between the warpgroups; this port implements that configuration only (90 KB of shared
-//! memory, one CTA per SM).
+//! The KV pipeline follows FlashInfer's `DISPATCH_SMEM_CONFIG`, by the shared memory per SM
+//! ([`SmemConfig`]):
+//! * `>= 92672` bytes (SM89's 100 KB): 1 stage of 16-token KV tiles, no QK sharding (90 KB).
+//! * `>= 147968` (SM80's 164 KB): 2 stages of 32-token tiles, QK sharded (144.5 KB).
+//! * `>= 221696` (SM90's 228 KB): 2 stages of 64-token tiles, QK sharded (216.5 KB).
+//!
+//! With QK sharding each warpgroup computes the scores of its half of the tile's tokens; the
+//! row maxima are exchanged through shared memory, `P` is written to shared memory (over the
+//! PE part of the tile's rows, which `Q K^T` no longer needs, as FlashInfer's `kpe_p_smem`)
+//! and read back with `ldmatrix`, so that each warpgroup multiplies the whole `P` by its half
+//! of the output columns; the row sums are added across the warpgroups at the end. KV tiles
+//! then load with all eight warps, two stages in flight.
 //!
 //! Differences from FlashInfer:
 //! * `num_heads` and `page_size` are build-time constants of a kernel (FlashInfer divides
@@ -66,9 +75,17 @@
 //!   `mla.cuh` uses the floor, which drops a visible key when a partial query ends a
 //!   cluster on a KV-tile boundary (FlashInfer's Python rejects those workloads).
 //! * LSE is always written (base 2).
+//! * A work item's tiles are counted from `kv_start` (`ceil((end - kv_start) / tile)`, and
+//!   tile `t` needs no mask while `kv_start + (t + 1) * tile <= ` the unmasked end);
+//!   FlashInfer subtracts `kv_start / tile` from `end / tile`, which agrees when `kv_start` is
+//!   a multiple of the tile (always so in its plans) and leaves keys past the chunk unmasked
+//!   when it is not (with [`kernel_unmerged`], a caller's own chunks need only be multiples of
+//!   16).
+//! * With QK sharding, FlashInfer synchronises the CTA before writing `P`; the row-maximum
+//!   exchange just before already orders every read of the tile's PE part before it, so the
+//!   port leaves that barrier out.
 //!
-//! Not covered: the 2-stage / 32- and 64-token KV-tile / QK-shard configurations of
-//! larger-shared-memory GPUs, FP8 KV, bf16, non-contiguous strides, the SM90 (`fa3`)
+//! Not covered: FP8 KV, bf16, non-contiguous strides, the SM90 (`fa3`)
 //! backend, CUDA-graph re-planning into fixed buffers.
 //!
 //! `examples/mla.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`, on
@@ -83,7 +100,8 @@ pub const HEAD_DIM_CKV: usize = 512;
 pub const HEAD_DIM_KPE: usize = 64;
 /// Packed query rows per CTA.
 pub const CTA_TILE_Q: usize = 64;
-/// KV tokens per tile (FlashInfer's choice for 100 KB of shared memory per SM).
+/// KV tokens per tile of [`SmemConfig::KV16`] (FlashInfer's choice for 100 KB of shared memory
+/// per SM).
 pub const CTA_TILE_KV: usize = 16;
 /// Threads per CTA: `(32, 4, 2)`.
 pub const NUM_THREADS: usize = 256;
@@ -97,15 +115,73 @@ const BOUND: usize = 1 << 30;
 /// 16-byte vectors per shared-memory row: a query's (or token's) no-PE part, then its PE
 /// part.
 const VR: usize = VC + VP;
-/// Shared memory, in 16-byte vectors: the Q tile and the KV tile (the output tile aliases
-/// the Q tile, as FlashInfer's union). FlashInfer keeps the PE parts in arrays of their
-/// own; here they extend the rows, so that the 36 steps of `Q K^T` are one loop.
+/// Shared memory, in 16-byte vectors: the Q tile and then the KV stages (the output tile
+/// aliases the Q tile, as FlashInfer's union). FlashInfer keeps the PE parts in arrays of
+/// their own; here they extend the rows, so that the 36 steps of `Q K^T` are one loop.
 const S_Q: usize = 0;
 const S_K: usize = S_Q + CTA_TILE_Q * VR;
-const S_END: usize = S_K + CTA_TILE_KV * VR;
 /// i32 fields per work item and per merge CTA in [`Plan::work`] and [`Plan::merge`].
 pub const WORK_FIELDS: usize = 8;
 pub const MERGE_FIELDS: usize = 8;
+
+/// The KV pipeline: FlashInfer's `DISPATCH_SMEM_CONFIG` choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SmemConfig {
+    /// KV tiles in flight.
+    pub stages: usize,
+    /// Tokens per KV tile.
+    pub tile_kv: usize,
+    /// Whether the two warpgroups split the tile's tokens for `Q K^T` (else both compute all
+    /// of it).
+    pub qk_shard: bool,
+}
+
+impl SmemConfig {
+    /// 1 stage of 16 tokens (FlashInfer's choice for `>= 92672` bytes of shared memory per SM).
+    pub const KV16: SmemConfig = SmemConfig { stages: 1, tile_kv: 16, qk_shard: false };
+    /// 2 stages of 32 tokens, QK sharded (`>= 147968` bytes: SM80).
+    pub const KV32: SmemConfig = SmemConfig { stages: 2, tile_kv: 32, qk_shard: true };
+    /// 2 stages of 64 tokens, QK sharded (`>= 221696` bytes: SM90).
+    pub const KV64: SmemConfig = SmemConfig { stages: 2, tile_kv: 64, qk_shard: true };
+    /// The three, smallest first.
+    pub const ALL: [SmemConfig; 3] = [Self::KV16, Self::KV32, Self::KV64];
+
+    /// FlashInfer's choice for a GPU with `smem_per_sm` bytes of shared memory per SM
+    /// (`cudaDevAttrMaxSharedMemoryPerMultiprocessor`), or `None` below 92672.
+    pub fn for_smem_per_sm(smem_per_sm: usize) -> Option<SmemConfig> {
+        Self::ALL.into_iter().rev().find(|c| smem_per_sm >= c.dispatch_bytes())
+    }
+
+    /// The `smem_limit_per_sm` from which FlashInfer picks this configuration.
+    pub fn dispatch_bytes(&self) -> usize {
+        match self.tile_kv {
+            16 => 92672,
+            32 => 147968,
+            _ => 221696,
+        }
+    }
+
+    /// Dynamic shared memory the kernel needs, in bytes: the Q tile, the KV stages and, with
+    /// QK sharding, the warpgroups' row maxima (and at the end row sums).
+    pub fn shared_bytes(&self) -> usize {
+        (CTA_TILE_Q + self.stages * self.tile_kv) * VR * 16 + if self.qk_shard { 2 * CTA_TILE_Q * 4 } else { 0 }
+    }
+
+    /// The suffix of kernel names: none for [`Self::KV16`], else `_kv{tile_kv}`.
+    pub fn suffix(&self) -> String {
+        if *self == Self::KV16 { String::new() } else { format!("_kv{}", self.tile_kv) }
+    }
+
+    fn validate(&self) {
+        assert!(Self::ALL.contains(self), "MLA: unsupported KV pipeline {self:?}");
+    }
+}
+
+impl Default for SmemConfig {
+    fn default() -> SmemConfig {
+        Self::KV16
+    }
+}
 
 /// What a kernel is built for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,15 +189,17 @@ pub struct KernelSpec {
     pub num_heads: usize,
     pub page_size: usize,
     pub causal: bool,
+    pub smem: SmemConfig,
 }
 
 impl KernelSpec {
     pub fn name(&self) -> String {
         format!(
-            "flashinfer_mla_paged_h{}_p{}{}",
+            "flashinfer_mla_paged_h{}_p{}{}{}",
             self.num_heads,
             self.page_size,
-            if self.causal { "_causal" } else { "" }
+            if self.causal { "_causal" } else { "" },
+            self.smem.suffix()
         )
     }
 }
@@ -150,10 +228,39 @@ pub mod p {
 /// [num_sm, 8]`, `o [n, H, 512]`, `lse [n, H]`, `partial_o [rows, 512]` (f16),
 /// `partial_lse [rows]`, `barrier [1]` (zeroed once) and the scalar `sm_scale_log2`.
 pub fn kernel(spec: &KernelSpec) -> Kernel {
-    let KernelSpec { num_heads, page_size, causal } = *spec;
+    build(spec, spec.name(), true)
+}
+
+/// [`kernel`] without the fused merge (FlashInfer's `DevicePersistentMergeStates`), and so
+/// without the grid-wide barrier before it, for a caller that merges the partial states
+/// itself: every work item should then have a partial row (`partial_indptr >= 0` in [`Plan::work`]), and the caller combines each
+/// output row's partial rows from `partial_o` and `partial_lse` (base-2 LSE). The launch need
+/// not be cooperative: it takes any grid of `(1, clusters)` blocks, with `work_indptr` that
+/// long, so it can be recorded in a CUDA graph. The parameters are [`p`]'s; `merge`, `o`,
+/// `lse` and `barrier` are not read or written. The kernel is named `name`, and needs
+/// [`SmemConfig::shared_bytes`] of dynamic shared memory. A row's result depends on its own
+/// query and keys and on `spec.smem`, not on the other rows of its tile.
+pub fn kernel_unmerged(spec: &KernelSpec, name: &str) -> Kernel {
+    build(spec, name.to_string(), false)
+}
+
+fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
+    let KernelSpec { num_heads, page_size, causal, smem: cfg } = *spec;
+    cfg.validate();
+    let SmemConfig { stages, tile_kv, qk_shard } = cfg;
     let (h, ps) = (num_heads as i32, page_size as i32);
     let (vc, vp, vr) = (VC as i32, VP as i32, VR as i32);
-    Kernel::builder(spec.name()).block_dim([32, 4, 2]).build(|| {
+    let tkv = tile_kv as i32;
+    // 16-token MMA tiles of the KV tile, and those of one warpgroup's scores.
+    let num_mma_kv = tile_kv / 16;
+    let mma_kv_wg = if qk_shard { num_mma_kv / 2 } else { num_mma_kv };
+    let stage_vecs = (tile_kv * VR) as i32;
+    let s_end = S_K + stages * tile_kv * VR;
+    // With QK sharding `P` (`tile_kv / 8` vectors per row) overwrites the PE parts of the
+    // tile's rows, `p_rows` of its rows per KV row.
+    let p_vecs = tile_kv / 8;
+    let p_rows = VP / p_vecs;
+    Kernel::builder(name).block_dim([32, 4, 2]).build(|| {
         let q_nope = param_ptr::<F16>("q_nope");
         let q_pe = param_ptr::<F16>("q_pe");
         let ckv = param_ptr::<F16>("ckv");
@@ -174,9 +281,12 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
         let (bx, by) = (block_idx().x, block_idx().y);
         let (gdx, gdy) = (grid_dim().x, grid_dim().y);
 
-        let smem = make_smem_tensor_aligned::<F16>(Layout::col_major(S_END * 8), 16);
-        let sv = make_tensor(&smem.ptr(), Layout::col_major((8, S_END)));
-        let s_pairs = make_tensor(&smem.ptr(), Layout::col_major((2, S_END * 4)));
+        let smem = make_smem_tensor_aligned::<F16>(Layout::col_major(s_end * 8), 16);
+        let sv = make_tensor(&smem.ptr(), Layout::col_major((8, s_end)));
+        let s_pairs = make_tensor(&smem.ptr(), Layout::col_major((2, s_end * 4)));
+        // QK sharding: each warpgroup's row maxima (FlashInfer's `m_wg`) and, at the end, row
+        // sums (`d_wg`), `[warpgroup][row]`.
+        let s_md = qk_shard.then(|| make_smem_tensor_aligned::<f32>(Layout::col_major(2 * CTA_TILE_Q), 16));
         let vecs = |ptr: &Ptr<F16>| make_tensor(ptr, Layout::col_major((8, BOUND / 8)));
         let (qn_g, qp_g, ckv_g, kpe_g, o_g, po_g) =
             (vecs(&q_nope), vecs(&q_pe), vecs(&ckv), vecs(&kpe), vecs(&o), vecs(&partial_o));
@@ -252,33 +362,46 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
                     load_vec(&qp_g, row * vp + lane % 8, dst + vc, qi.lt(q_len));
                 });
 
-                // ---- KV tile `t` (16 tokens from `kv_start + 16 t`): warpgroup 0, one row
-                // per 8 lanes, tokens past `kv_len` zero-filled.
+                // ---- KV tile `t` (`tile_kv` tokens from `kv_start + tile_kv * t`) into stage
+                // `t % stages`, one row per 8 lanes, tokens past `kv_len` zero-filled: with one
+                // 16-token MMA tile, warpgroup 0 copies its 16 rows; else every warp copies
+                // rows `32 i + 16 z + 4 y + lane / 8`.
                 let iter_base = kv_indptr * ps + kv_start;
                 let bound = kv_indptr * ps + kv_len;
-                let wr_row = y * 4 + lane / 8;
-                let wr_x = (lane % 8) ^ (wr_row % 8);
-                // The page of this thread's row of tile `t` (read one tile ahead, so the
+                let wr_rows: Vec<Int32> = if num_mma_kv == 1 {
+                    vec![y * 4 + lane / 8]
+                } else {
+                    (0..num_mma_kv / 2).map(|i| z * 16 + y * 4 + lane / 8 + (32 * i) as i32).collect()
+                };
+                let wr_x = (lane % 8) ^ ((y * 4 + lane / 8) % 8);
+                let stage_of = |t: Int32| if stages == 1 { Int32::from(0) } else { (t % stages as i32) * stage_vecs };
+                // The pages of this thread's rows of tile `t` (read a pipeline ahead, so the
                 // copies never wait on the page table), and the copies of tile `t`.
-                let page_of =
-                    |t: Int32| kv_indices.load_at((iter_base + t * CTA_TILE_KV as i32 + wr_row).min(bound - 1) / ps);
-                let load_kv = |t: Int32, page: Int32| {
-                    if_(z.eq(0), || {
-                        let it = iter_base + t * CTA_TILE_KV as i32 + wr_row;
-                        let ic = it.min(bound - 1);
-                        let row = page * ps + ic % ps;
-                        let valid = it.lt(bound);
-                        let dst = S_K as i32 + wr_row * vr + wr_x;
-                        for md in 0..VC / 8 {
-                            let m8 = (8 * md) as i32;
-                            load_vec(&ckv_g, row * vc + m8 + lane % 8, dst + m8, valid);
+                let pages_of = |t: Int32| -> Vec<Int32> {
+                    wr_rows.iter().map(|r| kv_indices.load_at((iter_base + t * tkv + *r).min(bound - 1) / ps)).collect()
+                };
+                let load_kv = |t: Int32, pages: &[Int32]| {
+                    let copy = || {
+                        let stage = stage_of(t);
+                        for (r, page) in wr_rows.iter().zip(pages) {
+                            let it = iter_base + t * tkv + *r;
+                            let ic = it.min(bound - 1);
+                            let row = *page * ps + ic % ps;
+                            let valid = it.lt(bound);
+                            let dst = S_K as i32 + stage + *r * vr + wr_x;
+                            for md in 0..VC / 8 {
+                                let m8 = (8 * md) as i32;
+                                load_vec(&ckv_g, row * vc + m8 + lane % 8, dst + m8, valid);
+                            }
+                            load_vec(&kpe_g, row * vp + lane % 8, dst + vc, valid);
                         }
-                        load_vec(&kpe_g, row * vp + lane % 8, dst + vc, valid);
-                    });
+                    };
+                    if num_mma_kv == 1 { if_(z.eq(0), copy) } else { copy() }
                 };
 
-                // ---- Tiles (FlashInfer's bounds): the last one this cluster's rows can see,
-                // and the first that needs masking. Tiles run from the last down to 0.
+                // ---- Tiles: the last one this cluster's rows can see, and the first that
+                // needs masking (FlashInfer's bounds, counted from `kv_start`). Tiles run from
+                // the last down to 0; the last `stages` are always masked, as FlashInfer's.
                 let cluster_tile = gdx * CTA_TILE_Q as i32;
                 let (vis_end, unmasked_end) = if causal {
                     (
@@ -288,21 +411,26 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
                 } else {
                     (kv_end, kv_end)
                 };
-                let first_tile = kv_start / CTA_TILE_KV as i32;
-                let top = ceil_div(vis_end, CTA_TILE_KV as i32) - 1 - first_tile;
-                let mask_from = unmasked_end / CTA_TILE_KV as i32 - first_tile;
+                let top = ceil_div(vis_end - kv_start, tkv) - 1;
+                let mask_from = (unmasked_end - kv_start) / tkv;
                 let first = top.max(Int32::from(0));
-                load_kv(first, page_of(first));
+                load_kv(first, &pages_of(first));
                 cp_async_commit_group();
+                for st in 1..stages as i32 {
+                    if_((first - st).ge(0), || load_kv(first - st, &pages_of(first - st)));
+                    cp_async_commit_group();
+                }
 
-                // ---- Per-thread ldmatrix addresses (vector indices). The rows a lane reads
-                // all have swizzle `lane % 8`, so vector `8 k + c` of its row is at `8 k +
-                // (c ^ (lane % 8))`: `[j]` is the address of `c = 2 j + (the lane's matrix
-                // column)`, and step `4 k + j` adds `8 k`.
+                // ---- Per-thread ldmatrix addresses (vector indices, stage 0). The rows a
+                // lane reads all have swizzle `lane % 8`, so vector `8 k + c` of its row is at
+                // `8 k + (c ^ (lane % 8))`: `[j]` is the address of `c = 2 j + (the lane's
+                // matrix column)`, and step `4 k + j` adds `8 k`. With QK sharding, warpgroup
+                // `z`'s scores are of the tile's MMA tiles `z * mma_kv_wg ..`.
                 let q_sw: Vec<Int32> = (0..4)
                     .map(|j| S_Q as i32 + (y * 16 + lane % 16) * vr + ((lane / 16 + 2 * j) ^ (lane % 8)))
                     .collect();
-                let k_row = 8 * (lane / 16) + lane % 8;
+                let k_row =
+                    8 * (lane / 16) + lane % 8 + if qk_shard { z * (16 * mma_kv_wg) as i32 } else { Int32::from(0) };
                 let k_sw: Vec<Int32> =
                     (0..4).map(|j| S_K as i32 + k_row * vr + (((lane % 16) / 8 + 2 * j) ^ (lane % 8))).collect();
                 let v_sw: Vec<Int32> = (0..4)
@@ -313,42 +441,65 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
                             + ((lane / 16 + 2 * j) ^ (lane % 8))
                     })
                     .collect();
+                // `P[row][vector c]` of stage 0 (QK sharding): row `i` lies over the PE part of
+                // KV row `i / p_rows`, swizzled by that row's index mod 8.
+                let p_at = |row: Int32, c: Int32| -> Int32 {
+                    let kv_row = if p_rows == 1 { row } else { row / p_rows as i32 };
+                    let col = if p_rows == 1 { c } else { (row % p_rows as i32) * p_vecs as i32 + c };
+                    S_K as i32 + kv_row * vr + vc + (col ^ (kv_row % 8))
+                };
+                // This lane's ldmatrix address of `P`'s MMA tile `mk` (rows `16 y ..`).
+                let p_rd: Vec<Int32> = if qk_shard {
+                    (0..num_mma_kv).map(|mk| p_at(y * 16 + lane % 16, lane / 16 + (2 * mk) as i32)).collect()
+                } else {
+                    vec![]
+                };
+                // The first token of this warpgroup's scores within the tile.
+                let kv_wg = if qk_shard { z * (16 * mma_kv_wg) as i32 } else { Int32::from(0) };
                 // The query index of this thread's two accumulator rows (causal mask).
                 let acc_q: [Int32; 2] = [0, 1].map(|j| (qo_base + y * 16 + lane / 4 + 8 * j) / h);
+                // Row `y * 16 + lane / 4 + 8 j`'s slot in `s_md` for warpgroup `wg`.
+                let md_slot = |wg: i32, j: usize| (y * 16 + lane / 4) + (wg * CTA_TILE_Q as i32 + (8 * j) as i32);
 
                 // Online-softmax state: `o[mma_d][8]` over this warpgroup's 256 columns,
-                // `m` (unscaled) and `d` per accumulator row.
+                // `m` (unscaled) and `d` per accumulator row (with QK sharding, `d` sums only
+                // this warpgroup's tokens).
                 let o_state = Var::new(vec![zero; NUM_MMA_D_HALF * 8]);
                 let m_state = Var::new(vec![neg_inf; 2]);
                 let d_state = Var::new(vec![Float32::from(1.0f32); 2]);
 
                 for_range(0, top + 1, 1, |i| {
                     let t = top - i;
-                    let next_page = page_of((t - 1).max(Int32::from(0)));
-                    cp_async_wait_group(0);
+                    let next_pages = pages_of((t - stages as i32).max(Int32::from(0)));
+                    cp_async_wait_group(stages as u32 - 1);
                     sync_threads();
+                    let stage = stage_of(t);
 
-                    // S = [Q_nope Q_pe] [ckv kpe]^T: an m16n16 tile per warp, 36 steps of
-                    // 16 columns, the no-PE part then the PE part.
-                    let mut s = vec![zero; 8];
+                    // S = [Q_nope Q_pe] [ckv kpe]^T: m16n16 tiles per warp, 36 steps of 16
+                    // columns, the no-PE part then the PE part.
+                    let mut s = vec![zero; 8 * mma_kv_wg];
                     for j in 0..VR / 2 {
                         let off = (8 * (j / 4)) as i32;
                         let a = ldmatrix(false, q_sw[j % 4] + off);
-                        let b = ldmatrix(false, k_sw[j % 4] + off);
-                        for n in 0..2 {
-                            let r = mma16(&a, &b[4 * n..4 * n + 4], &s[4 * n..4 * n + 4]);
-                            s[4 * n..4 * n + 4].copy_from_slice(&r);
+                        for mk in 0..mma_kv_wg {
+                            let b = ldmatrix(false, k_sw[j % 4] + stage + (16 * mk * VR) as i32 + off);
+                            for n in 0..2 {
+                                let at = 8 * mk + 4 * n;
+                                let r = mma16(&a, &b[4 * n..4 * n + 4], &s[at..at + 4]);
+                                s[at..at + 4].copy_from_slice(&r);
+                            }
                         }
                     }
 
                     // Mask the boundary tiles (the chunk end and the causal diagonal).
-                    let kv_base = kv_start + t * CTA_TILE_KV as i32;
+                    let kv_base = kv_start + t * tkv + kv_wg;
                     let s = if_else_yield(
-                        t.ge(mask_from) | t.eq(0),
+                        t.ge(mask_from) | t.lt(stages as i32),
                         || {
                             let mut s = s.clone();
-                            for (reg, x) in s.iter_mut().enumerate() {
-                                let kv_idx = kv_base + (8 * (reg / 4) + reg % 2) as i32 + 2 * (lane % 4);
+                            for (k, x) in s.iter_mut().enumerate() {
+                                let (mk, reg) = (k / 8, k % 8);
+                                let kv_idx = kv_base + (16 * mk + 8 * (reg / 4) + reg % 2) as i32 + 2 * (lane % 4);
                                 let mut masked = kv_idx.ge(kv_end);
                                 if causal {
                                     masked = masked | (kv_idx + q_len).gt(kv_len + acc_q[(reg % 4) / 2]);
@@ -363,50 +514,97 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
                     // Online softmax (FlashInfer's `update_mdo_states_`).
                     let (mut o_v, mut m_v, mut d_v) = (o_state.get(), m_state.get(), d_state.get());
                     let mut pr = s;
-                    for j in 0..2 {
-                        let m_prev = m_v[j];
-                        let mut mx = m_prev;
-                        for e in [0, 1, 4, 5] {
-                            mx = fmax(mx, pr[2 * j + e]);
+                    let m_prev = m_v.clone();
+                    for (j, m) in m_v.iter_mut().enumerate() {
+                        let mut mx = *m;
+                        for mk in 0..mma_kv_wg {
+                            for e in [0, 1, 4, 5] {
+                                mx = fmax(mx, pr[8 * mk + 2 * j + e]);
+                            }
                         }
                         mx = fmax(mx, shuffle_sync_bfly(mx, 2));
                         mx = fmax(mx, shuffle_sync_bfly(mx, 1));
-                        let m_scaled = fmax(mx * sm_scale_log2, Float32::from(-f32::MAX));
-                        let o_scale = cute::math::exp2(m_prev * sm_scale_log2 - m_scaled, true);
+                        if let Some(md) = &s_md {
+                            if_((lane % 4).eq(0), || md.store(md_slot(0, j) + z * CTA_TILE_Q as i32, mx));
+                        }
+                        *m = mx;
+                    }
+                    if let Some(md) = &s_md {
+                        // Both warpgroups' maxima of each row.
+                        sync_threads();
+                        for (j, m) in m_v.iter_mut().enumerate() {
+                            *m = fmax(md.load(md_slot(0, j)), md.load(md_slot(1, j)));
+                        }
+                    }
+                    for j in 0..2 {
+                        let m_scaled = fmax(m_v[j] * sm_scale_log2, Float32::from(-f32::MAX));
+                        let o_scale = cute::math::exp2(m_prev[j] * sm_scale_log2 - m_scaled, true);
                         d_v[j] = d_v[j] * o_scale;
                         for md in 0..NUM_MMA_D_HALF {
                             for e in [0, 1, 4, 5] {
                                 o_v[md * 8 + 2 * j + e] = o_v[md * 8 + 2 * j + e] * o_scale;
                             }
                         }
-                        for e in [0, 1, 4, 5] {
-                            pr[2 * j + e] = cute::math::exp2(pr[2 * j + e] * sm_scale_log2 - m_scaled, true);
+                        for mk in 0..mma_kv_wg {
+                            for e in [0, 1, 4, 5] {
+                                let x = &mut pr[8 * mk + 2 * j + e];
+                                *x = cute::math::exp2(*x * sm_scale_log2 - m_scaled, true);
+                            }
                         }
-                        m_v[j] = mx;
                     }
 
                     // P in f16, row sums by an MMA against ones, then O += P V on this
                     // warpgroup's half of the columns.
                     let p16: Vec<Value<F16>> = pr.iter().map(|x| x.to::<F16>()).collect();
-                    let r = mma16(&p16, &ones, &[d_v[0], zero, d_v[1], zero]);
-                    d_v[0] = r[0];
-                    d_v[1] = r[2];
-                    for md in 0..NUM_MMA_D_HALF {
-                        let b = ldmatrix(true, v_sw[md % 4] + (8 * (md / 4)) as i32);
-                        for n in 0..2 {
-                            let at = md * 8 + 4 * n;
-                            let r = mma16(&p16, &b[4 * n..4 * n + 4], &o_v[at..at + 4]);
-                            o_v[at..at + 4].copy_from_slice(&r);
+                    for mk in 0..mma_kv_wg {
+                        let r = mma16(&p16[8 * mk..8 * mk + 8], &ones, &[d_v[0], zero, d_v[1], zero]);
+                        d_v[0] = r[0];
+                        d_v[1] = r[2];
+                    }
+                    if qk_shard {
+                        // This warpgroup's columns of P into shared memory (over the PE part of
+                        // the tile's rows: every warp is past `Q K^T`, the maxima exchange
+                        // above ordered it), then every MMA tile of P back as A operands.
+                        for mk in 0..mma_kv_wg {
+                            for n in 0..2 {
+                                let c = z * (2 * mma_kv_wg) as i32 + (2 * mk + n) as i32;
+                                for jr in 0..2 {
+                                    let vec = stage + p_at(y * 16 + lane / 4 + (8 * jr) as i32, c);
+                                    let at = 8 * mk + 4 * n + 2 * jr;
+                                    s_pairs.slice((.., vec * 4 + lane % 4)).store_values(&p16[at..at + 2]);
+                                }
+                            }
+                        }
+                        sync_threads();
+                        for (mk, p_mk) in p_rd.iter().enumerate() {
+                            let a = ldmatrix(false, *p_mk + stage);
+                            for md in 0..NUM_MMA_D_HALF {
+                                let b = ldmatrix(true, v_sw[md % 4] + stage + (8 * (md / 4) + 16 * mk * VR) as i32);
+                                for n in 0..2 {
+                                    let at = md * 8 + 4 * n;
+                                    let r = mma16(&a, &b[4 * n..4 * n + 4], &o_v[at..at + 4]);
+                                    o_v[at..at + 4].copy_from_slice(&r);
+                                }
+                            }
+                        }
+                    } else {
+                        for md in 0..NUM_MMA_D_HALF {
+                            let b = ldmatrix(true, v_sw[md % 4] + stage + (8 * (md / 4)) as i32);
+                            for n in 0..2 {
+                                let at = md * 8 + 4 * n;
+                                let r = mma16(&p16, &b[4 * n..4 * n + 4], &o_v[at..at + 4]);
+                                o_v[at..at + 4].copy_from_slice(&r);
+                            }
                         }
                     }
                     o_state.set(o_v);
                     m_state.set(m_v);
                     d_state.set(d_v);
 
-                    // The next (lower) tile, once every warp is done with this one.
-                    if_(t.gt(0), || {
+                    // Tile `t - stages` into this stage, once every warp is done with it.
+                    if_((t - stages as i32).ge(0), || {
                         sync_threads();
-                        load_kv(t - 1, next_page);
+                        load_kv(t - stages as i32, &next_pages);
                     });
                     cp_async_commit_group();
                 });
@@ -415,7 +613,17 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
                 sync_threads();
 
                 // ---- Normalise (`normalize_d_`, `finalize_m_`) and write (`write_o`).
-                let (mut o_v, m_v, d_v) = (o_state.get(), m_state.get(), d_state.get());
+                let (mut o_v, m_v, mut d_v) = (o_state.get(), m_state.get(), d_state.get());
+                if let Some(md) = &s_md {
+                    // The row sums of both warpgroups (the maxima are read: the barrier above).
+                    for (j, d) in d_v.iter().enumerate() {
+                        if_((lane % 4).eq(0), || md.store(md_slot(0, j) + z * CTA_TILE_Q as i32, *d));
+                    }
+                    sync_threads();
+                    for (j, d) in d_v.iter_mut().enumerate() {
+                        *d = md.load(md_slot(0, j)) + md.load(md_slot(1, j));
+                    }
+                }
                 let empty: Vec<Boolean> = m_v.iter().map(|m| m.eq(neg_inf)).collect();
                 let d_rcp: Vec<Float32> =
                     (0..2).map(|j| select(empty[j], zero, cute::math::rcp(d_v[j], true))).collect();
@@ -506,6 +714,9 @@ pub fn kernel(spec: &KernelSpec) -> Kernel {
             if_else(kv_end.gt(kv_start), main, empty);
         });
 
+        if !fused_merge {
+            return;
+        }
         // ---- Grid-wide barrier (FlashInfer's `grid.sync()`, cooperative groups' scheme): bit 31
         // of the counter is the phase. Every CTA adds 1 except CTA 0, which adds
         // `0x8000_0000 - (n - 1)`, so the low bits return to 0 and the phase bit flips when the
@@ -909,7 +1120,11 @@ impl Problem {
     }
 
     pub fn spec(&self) -> KernelSpec {
-        KernelSpec { num_heads: self.num_heads, page_size: self.page_size, causal: self.causal }
+        self.spec_with(SmemConfig::KV16)
+    }
+
+    pub fn spec_with(&self, smem: SmemConfig) -> KernelSpec {
+        KernelSpec { num_heads: self.num_heads, page_size: self.page_size, causal: self.causal, smem }
     }
 
     /// Total query tokens.
@@ -999,9 +1214,14 @@ pub fn max_error(a: &[f32], b: &[f32]) -> f32 {
 /// Simulate `p` under a plan for `num_sm` SMs and return the plan and `(max |o - ref|,
 /// max |lse - ref|)`.
 pub fn simulate(p: &Problem, num_sm: usize) -> (Plan, f32, f32) {
+    simulate_with(p, num_sm, SmemConfig::KV16)
+}
+
+/// [`simulate`] with the KV pipeline `smem`.
+pub fn simulate_with(p: &Problem, num_sm: usize, smem: SmemConfig) -> (Plan, f32, f32) {
     let plan = p.plan(num_sm);
     let mut args = p.args(&plan);
-    let k = kernel(&p.spec());
+    let k = kernel(&p.spec_with(smem));
     k.simulate(plan.launch(), &mut args).unwrap_or_else(|e| panic!("{}: {e}", k.name()));
     let o: Vec<f32> = args[p::O].to_vec::<F16>().into_iter().map(|x| x.to_f32()).collect();
     let lse = args[p::LSE].as_f32().to_vec();
@@ -1021,7 +1241,7 @@ pub mod gpu {
     use cute::prelude::*;
     use cute::testing::{BenchmarkOptions, benchmark};
 
-    use super::{KernelSpec, Plan, Problem, kernel, max_error};
+    use super::{KernelSpec, Plan, Problem, SmemConfig, kernel, max_error};
 
     type Loaded<'c> = Rc<(Kernel, CudaFunction<'c>)>;
 
@@ -1032,6 +1252,7 @@ pub mod gpu {
         opts: CompileOptions,
         cache: RefCell<HashMap<KernelSpec, Loaded<'c>>>,
         pub num_sm: usize,
+        pub arch: Arch,
     }
 
     impl<'c> Kernels<'c> {
@@ -1039,7 +1260,12 @@ pub mod gpu {
             let arch = ctx.best_target(&tc).ok_or("no target for this GPU")?;
             let opts = CompileOptions::new().gpu_arch(arch);
             let num_sm = HardwareInfo::new(0)?.get_device_multiprocessor_count()? as usize;
-            Ok(Kernels { ctx, tc, opts, cache: RefCell::new(HashMap::new()), num_sm })
+            Ok(Kernels { ctx, tc, opts, cache: RefCell::new(HashMap::new()), num_sm, arch })
+        }
+
+        /// The KV pipelines whose shared memory fits a block on this GPU, smallest first.
+        pub fn smem_configs(&self) -> Vec<SmemConfig> {
+            SmemConfig::ALL.into_iter().filter(|c| c.shared_bytes() <= self.arch.smem_capacity_bytes()).collect()
         }
 
         /// The kernel for `spec`, compiled on first use.
@@ -1055,19 +1281,20 @@ pub mod gpu {
         }
     }
 
-    /// Run `p` once on the GPU; if `check`, compare with the f64 reference; if `time`,
+    /// Run `p` once on the GPU with the KV pipeline `smem`; if `check`, compare with the f64 reference; if `time`,
     /// time the launch replayed from a CUDA graph, `iterations` times. Returns the plan,
     /// the errors and the average GPU time in microseconds.
     #[allow(clippy::type_complexity)]
     pub fn run(
         ks: &Kernels<'_>,
         p: &Problem,
+        smem: SmemConfig,
         check: bool,
         time: Option<usize>,
     ) -> Result<(Plan, f32, f32, Option<f64>), Box<dyn Error>> {
         let ctx = ks.ctx;
         let plan = p.plan(ks.num_sm);
-        let loaded = ks.get(&p.spec())?;
+        let loaded = ks.get(&p.spec_with(smem))?;
         let (k, f) = (&loaded.0, &loaded.1);
         let host = p.args(&plan);
         let mut bufs = Vec::new();

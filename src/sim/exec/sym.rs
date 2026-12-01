@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::*;
-use crate::ir::Param;
+use crate::ir::{Param, TmemCpShape, TmemShape, UmmaKind};
 use crate::sim::KernelArg;
 use crate::sim::symbolic::term::{Cell, FREE, TermId, Terms, UNKNOWN};
 
@@ -130,7 +130,19 @@ pub(in crate::sim) struct SymState {
     carry_dep: HashSet<usize>,
     /// Instructions the run met that it does not model precisely, by name.
     pub(in crate::sim) unmodelled: BTreeMap<&'static str, u64>,
+    /// The shadow of each CTA's tensor memory (by block slot): four bytes per cell,
+    /// [`TMEM_SHADOW_COLUMNS`] cells per lane, made at the first access.
+    tmem: HashMap<usize, Vec<Cell>>,
+    /// The step of a `tcgen05` allocation instruction the scheduler runs: its writes (the
+    /// TMEM address it stores to shared memory) do not depend on the inputs.
+    free_writes_step: Option<u64>,
+    /// Instructions met that are outside what a symbolic run models, with why, by
+    /// source location: the run gives no proof ([`ProveError::Unsupported`](crate::sim::symbolic::ProveError)).
+    pub(in crate::sim) unsupported: Vec<(Loc, String)>,
 }
+
+/// Columns per lane of the tensor-memory shadow (sm_107's 576).
+const TMEM_SHADOW_COLUMNS: usize = super::tmem::TMEM_COLUMNS;
 
 /// The final state of a run, per parameter buffer: its id, and the final term and the
 /// writes of each element.
@@ -139,6 +151,7 @@ pub(in crate::sim) struct Finished {
     pub(in crate::sim) buffers: Vec<(usize, Vec<TermId>, Vec<ElemWrites>)>,
     pub(in crate::sim) violations: Vec<Violation>,
     pub(in crate::sim) unmodelled: BTreeMap<&'static str, u64>,
+    pub(in crate::sim) unsupported: Vec<(Loc, String)>,
 }
 
 impl SymState {
@@ -176,6 +189,9 @@ impl SymState {
             seen: HashMap::new(),
             carry_dep: HashSet::new(),
             unmodelled: BTreeMap::new(),
+            tmem: HashMap::new(),
+            free_writes_step: None,
+            unsupported: Vec::new(),
         };
         for (p, (param, arg)) in ir.args.iter().zip(args).enumerate() {
             let Param::Buffer(b) = param else { continue };
@@ -277,7 +293,13 @@ impl SymState {
             let writes = self.writes.remove(&b.0).unwrap_or_default();
             buffers.push((p, finals, writes));
         }
-        Finished { terms: self.terms, buffers, violations: self.violations, unmodelled: self.unmodelled }
+        Finished {
+            terms: self.terms,
+            buffers,
+            violations: self.violations,
+            unmodelled: self.unmodelled,
+            unsupported: self.unsupported,
+        }
     }
 }
 
@@ -425,6 +447,9 @@ impl<'a> Machine<'a> {
         s.cells(key, len);
         if s.in_inst {
             s.log.push(Access { write: true, key, at, size, t, snap: 0, bits: 0 });
+        } else if s.free_writes_step == Some(steps) {
+            // A tcgen05.alloc storing the TMEM address: input-free.
+            s.put(key, at, &vec![Cell::FREE; size]);
         } else {
             s.note_unmodelled("a memory write outside an instruction's model");
             s.put(key, at, &vec![Cell::UNKNOWN; size]);
@@ -443,6 +468,13 @@ impl<'a> Machine<'a> {
         s.snaps.clear();
         s.staged = None;
         s.cur = inst.op.name();
+        // A tcgen05.mma's terms are made from the state before it runs (it overwrites its
+        // accumulator's concrete bits).
+        if let Op::Tcgen05Mma { .. } = &inst.op
+            && !active.is_empty()
+        {
+            self.sym_umma(&mut s, inst, active);
+        }
         s.in_inst = true;
         self.sym = Some(s);
         let result = self.inst_plain(inst, active);
@@ -555,8 +587,11 @@ impl<'a> Machine<'a> {
                     self.sym_ctl(&mut s, inst, *n, &lanes, "the barrier's thread count");
                 }
             }
+            // Allocation, freeing, the permit and the waits: no results; an allocation's
+            // store of the TMEM address (made by the scheduler during this step) is
+            // input-free.
             Op::Tcgen05 { .. } => {
-                s.note_unmodelled(inst.op.name());
+                s.free_writes_step = Some(self.steps);
                 for v in inst.op.operands() {
                     self.sym_ctl(&mut s, inst, v, &lanes, "an operand");
                 }
@@ -595,6 +630,7 @@ impl<'a> Machine<'a> {
         s.nthreads = n;
         s.mem.retain(|k, _| matches!(k, MemKey::Global(_)));
         s.carry_dep.clear();
+        s.tmem.clear();
     }
 
     /// A cluster starts on these blocks and threads: fresh shared and local memory.
@@ -608,6 +644,7 @@ impl<'a> Machine<'a> {
             self.locals.iter().enumerate().filter_map(|(b, m)| m.as_ref().map(|m| (b as u32, m.per_thread))).collect();
         let Some(s) = self.sym.as_deref_mut() else { return };
         s.mem.retain(|k, _| !matches!(k, MemKey::Shared(_, block) if blocks.contains(block)));
+        s.tmem.retain(|block, _| !blocks.contains(block));
         for (b, per) in per_thread {
             if let Some(v) = s.mem.get_mut(&MemKey::Local(b)) {
                 let range = (per * threads.start).min(v.len())..(per * threads.end).min(v.len());
@@ -949,6 +986,26 @@ impl<'a> Machine<'a> {
                     s.set_val(*result, t, term);
                 }
             }
+            // With SimOptions::fp_contract, an addition the toolchain fuses is a multiply-add.
+            Op::Binary { result, .. } if self.fused.contains_key(result) => {
+                let f = self.fused[result];
+                for &t in active {
+                    let term = if [f.x, f.y, f.z].iter().all(|&v| s.val(v, t) == FREE) {
+                        FREE
+                    } else {
+                        let (mut x, y, mut z) =
+                            (self.sym_tv(s, f.x, t), self.sym_tv(s, f.y, t), self.sym_tv(s, f.z, t));
+                        if f.neg_xy {
+                            x = s.terms.neg(x);
+                        }
+                        if f.neg_z {
+                            z = s.terms.neg(z);
+                        }
+                        s.terms.fma(x, y, z)
+                    };
+                    s.set_val(*result, t, term);
+                }
+            }
             Op::Binary { result, op: b, lhs, rhs } => {
                 let ty = ir.dtype(*lhs);
                 for &t in active {
@@ -1153,14 +1210,25 @@ impl<'a> Machine<'a> {
             | Op::StAsync { .. } => {}
             // Their results are moved where the operand fence runs.
             Op::WgmmaFence { .. } | Op::WgmmaWait { .. } | Op::WgmmaCommitGroup => {}
-            // Instructions on tensor memory, multicast memory, external calls and cluster
-            // launch control: what they compute is not followed.
+            // Tensor memory: loads and stores move terms (not the reducing and compressing
+            // loads); tcgen05.mma's terms were made before it ran; a commit has no results.
+            Op::Tcgen05Ld { results, taddr, shape, num, pack, red: None, sp: None } => {
+                self.sym_tmem_ld(s, active, results, *taddr, *shape, *num, *pack)
+            }
+            Op::Tcgen05St { values, taddr, shape, num, unpack } => {
+                self.sym_tmem_st(s, active, values, *taddr, *shape, *num, *unpack)
+            }
+            Op::Tcgen05Cp { shape, two_cta, taddr, desc, .. } => {
+                self.sym_tmem_cp(s, active, *shape, *two_cta, *taddr, *desc)
+            }
+            Op::Tcgen05Mma { .. } | Op::Tcgen05Commit { .. } => {}
+            // retrieve_tmem_ptr (the other `tcgen05` instructions run in the scheduler):
+            // no results.
+            Op::Tcgen05 { .. } => self.sym_generic(s, inst, active, false),
+            // Instructions on multicast memory, external calls and cluster launch control,
+            // and the reducing and compressing TMEM loads: what they compute is not
+            // followed.
             Op::Tcgen05Ld { .. }
-            | Op::Tcgen05St { .. }
-            | Op::Tcgen05Mma { .. }
-            | Op::Tcgen05Commit { .. }
-            | Op::Tcgen05Cp { .. }
-            | Op::Tcgen05 { .. }
             | Op::Tcgen05Shift { .. }
             | Op::Multimem { .. }
             | Op::Call { .. }
@@ -1594,6 +1662,384 @@ impl<'a> Machine<'a> {
     }
 }
 
+// ---- Tensor memory (tcgen05) ----
+
+impl SymState {
+    /// The shadow bytes of TMEM cell (`lane`, `col`) of `block`.
+    fn tmem_cell(&self, block: usize, lane: usize, col: usize) -> [Cell; 4] {
+        let at = 4 * (lane * TMEM_SHADOW_COLUMNS + col);
+        match self.tmem.get(&block).and_then(|v| v.get(at..at + 4)) {
+            Some(c) => [c[0], c[1], c[2], c[3]],
+            None => [Cell::FREE; 4],
+        }
+    }
+
+    fn set_tmem_cell(&mut self, block: usize, lane: usize, col: usize, cells: [Cell; 4]) {
+        let at = 4 * (lane * TMEM_SHADOW_COLUMNS + col);
+        let v = self.tmem.entry(block).or_default();
+        if v.is_empty() {
+            if cells == [Cell::FREE; 4] {
+                return;
+            }
+            v.resize(4 * super::tmem::TMEM_LANES * TMEM_SHADOW_COLUMNS, Cell::FREE);
+        }
+        if let Some(c) = v.get_mut(at..at + 4) {
+            c.copy_from_slice(&cells);
+        }
+    }
+
+    /// Note an instruction outside what the run models (once per source location).
+    fn refuse(&mut self, loc: Loc, why: String) {
+        if !self.unsupported.iter().any(|(l, _)| *l == loc) {
+            self.unsupported.push((loc, why));
+        }
+    }
+}
+
+/// Why the symbolic run does not model a `tcgen05.mma` of `kind`, if it does not.
+fn umma_unsupported(kind: &UmmaKind) -> Option<String> {
+    use crate::ir::CollectorOp;
+    let name = kind.ptx();
+    let why = if kind.scale.is_some() {
+        "a block-scaled MMA multiplies each product by two scale factors decoded from tensor memory, and the run \
+         keeps no term for the scale factors' decoding"
+    } else if kind.sparse {
+        "a sparse MMA picks A's K positions by metadata in tensor memory, which the run does not follow"
+    } else if kind.prims.ws {
+        "the weight-stationary (.ws) forms are not modelled"
+    } else if kind.prims.ashift || kind.prims.scale_input_d.is_some() {
+        ".ashift and scale-input-d are not modelled"
+    } else if kind.prims.collector_a != CollectorOp::DISCARD
+        || kind.prims.collector_b.is_some()
+        || kind.sm107.is_some_and(|r| r.collector_a != CollectorOp::DISCARD || r.collector_b != CollectorOp::DISCARD)
+    {
+        "collector-buffer reuse is not modelled"
+    } else if !kind.a.bits().is_multiple_of(8)
+        || !kind.b.bits().is_multiple_of(8)
+        || kind.kind.smem_bits(kind.a) != kind.a.bits()
+        || kind.kind.smem_bits(kind.b) != kind.b.bits()
+    {
+        "FP6 and FP4 operands (sub-byte elements) are not modelled"
+    } else {
+        return None;
+    };
+    Some(format!("{name}: {why}"))
+}
+
+impl<'a> Machine<'a> {
+    /// The term of an MMA operand element of type `ty` held in `cells`, whose concrete
+    /// bytes are `bytes`, and whether it depends on the inputs. A TF32 MMA's operand is
+    /// the Float32 value truncated to TFloat32 (as the concrete run truncates it).
+    fn sym_operand(s: &mut SymState, kind: &UmmaKind, ty: DType, cells: &[Cell], bytes: &[u8]) -> (TermId, bool) {
+        let x = s.terms.assemble(cells, bytes);
+        let (x, dep) = if x == FREE { (s.terms.konst(ty, le_bits(bytes)), false) } else { (x, true) };
+        if kind.kind == crate::ir::UmmaDataKind::Tf32 {
+            let from = if ty == DType::TF32 { DType::F32 } else { ty };
+            return (s.terms.convert(from, DType::TF32, x), dep);
+        }
+        (x, dep)
+    }
+
+    /// The terms of the accumulators a `tcgen05.mma` writes, made before it runs and
+    /// written to the tensor-memory shadow: each element of D is one MMA node holding D's
+    /// term (when accumulating; else 0) and the K products of its row of A and column of
+    /// B, in order of K, read through the same descriptors, data-path layouts and CTA pair
+    /// as the concrete run (`umma.rs`). Kinds outside the model are refused.
+    pub(super) fn sym_umma(&self, s: &mut SymState, inst: &Inst, active: &[usize]) {
+        let Op::Tcgen05Mma { kind, taddr, desc_a, desc_b, enable_input_d, idesc, disable_lane, .. } = &inst.op else {
+            return;
+        };
+        let kind = *kind;
+        if let Some(why) = umma_unsupported(&kind) {
+            s.refuse(inst.loc, why);
+            return;
+        }
+        use crate::nvgpu::OperandMajorMode;
+        use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaOperandMap};
+        let issuers: Vec<usize> = if kind.prims.thread_issue {
+            active.to_vec()
+        } else {
+            self.warps_of(active).into_iter().map(|(base, _)| base).collect()
+        };
+        let (m, n, kk) = (kind.m as usize, kind.n as usize, kind.k());
+        let name = format!(
+            "tcgen05.mma.kind::{}.m{m}n{n}k{kk}.{}.{}.{}",
+            kind.kind.ptx(),
+            kind.acc.cute_name(),
+            kind.a.cute_name(),
+            kind.b.cute_name()
+        );
+        let enc = if kind.sm107.is_some() { UmmaDescEncoding::Sm107 } else { UmmaDescEncoding::Sm100 };
+        let major = |t: bool| if t { OperandMajorMode::MN } else { OperandMajorMode::K };
+        let acc_bytes = kind.acc.bytes();
+        // Cells this hook wrote (by an earlier issuer of the same step), whose concrete
+        // bits are not yet the new ones.
+        let mut written: HashSet<(usize, usize, usize)> = HashSet::new();
+        for base in issuers {
+            let block = self.clock_index(base) / self.warps_per_block;
+            let pair: Vec<usize> = if kind.two_cta { vec![block, block + 1] } else { vec![block] };
+            let v = pair.len();
+            let addr = self.get(*taddr, base) as u32;
+            let (lane0, col0) = ((addr >> 16) as usize, (addr & 0xffff) as usize);
+            // A shared-memory operand of `mn` rows per CTA: its elements' terms, row-major.
+            let smem_operand = |s: &mut SymState, desc: u64, ty: DType, trans: bool, mn: usize| {
+                let mut out: Vec<(TermId, bool)> = Vec::with_capacity(mn * v * kk);
+                let nb = ty.bytes();
+                for &blk in &pair {
+                    let Ok(map) = UmmaOperandMap::new(desc, enc, major(trans), 8 * nb, mn, kk) else { return None };
+                    for row in 0..mn {
+                        for c in 0..kk {
+                            let at = map.bit_address(row, c) / 8;
+                            let (b, byte) = self.resolve(AddressSpace::Smem, at).ok()?;
+                            let data = &self.shared[self.home[b.0 as usize]][blk].data;
+                            let bytes = data.get(byte..byte + nb)?.to_vec();
+                            let cells = self.sym_shared_cells(s, b, blk, byte..byte + nb);
+                            out.push(Self::sym_operand(s, &kind, ty, &cells, &bytes));
+                        }
+                    }
+                }
+                Some(out)
+            };
+            let a = if kind.a_tmem {
+                let a_addr = self.get(*desc_a, base) as u32;
+                let (al, ac) = ((a_addr >> 16) as usize, (a_addr & 0xffff) as usize);
+                let nb = kind.a.bytes();
+                let per = 4 / nb;
+                let tmem = self.tmem.blocks.get(&block);
+                let mut out = Vec::with_capacity(m * kk);
+                for row in 0..m {
+                    let lane = super::umma::d_lane(kind.m, row) + al;
+                    for c in 0..kk {
+                        let col = ac + c / per;
+                        let off = nb * (c % per);
+                        let word = tmem.map_or(0, |t| t.bits(lane, col)).to_le_bytes();
+                        let cells = s.tmem_cell(block, lane, col);
+                        out.push(Self::sym_operand(s, &kind, kind.a, &cells[off..off + nb], &word[off..off + nb]));
+                    }
+                }
+                Some(out)
+            } else {
+                smem_operand(s, self.get(*desc_a, base), kind.a, kind.trans_a, m / v)
+            };
+            let b = smem_operand(s, self.get(*desc_b, base), kind.b, kind.trans_b, n / v);
+            let (Some(mut a), Some(mut b)) = (a, b) else {
+                // The concrete run reports what made the operands unreadable.
+                continue;
+            };
+            let desc_bits = idesc.map(|x| self.get(x, base) as u32).unwrap_or_else(|| kind.idesc());
+            for (bit, ops) in [(UmmaKind::NEGATE_A_BIT, &mut a), (UmmaKind::NEGATE_B_BIT, &mut b)] {
+                if desc_bits >> bit & 1 == 1 {
+                    for x in ops.iter_mut() {
+                        x.0 = s.terms.neg(x.0);
+                    }
+                }
+            }
+            let words: Vec<u32> = disable_lane.iter().map(|&x| self.get(x, base) as u32).collect();
+            let masked = |cta: usize, lane: usize| {
+                let lane = 128 * cta + lane;
+                words.get(lane / 32).is_some_and(|w| w >> (lane % 32) & 1 == 1)
+            };
+            let accumulate = self.get(*enable_input_d, base) != 0;
+            let mut out: Vec<(usize, usize, usize, [Cell; 4])> = Vec::with_capacity(m * n);
+            for row in 0..m {
+                for j in 0..n {
+                    let (cta, lane, dc) = super::umma::d_place(kind, row, j);
+                    let lane = lane + lane0;
+                    if masked(cta, lane) {
+                        continue;
+                    }
+                    let (blk, col) = (pair[cta], col0 + dc);
+                    let (c, cdep) = if accumulate {
+                        let cells = s.tmem_cell(blk, lane, col);
+                        let word = self.tmem.blocks.get(&blk).map_or(0, |t| t.bits(lane, col)).to_le_bytes();
+                        let x = s.terms.assemble(&cells[..acc_bytes], &word[..acc_bytes]);
+                        if x != FREE {
+                            (x, true)
+                        } else if written.contains(&(blk, lane, col)) {
+                            // Input-free, but its concrete bits are not this run's yet.
+                            s.note_unmodelled("tcgen05.mma");
+                            (s.terms.fresh(inst.op.name(), Some(inst.loc), acc_bytes), true)
+                        } else {
+                            (s.terms.konst(kind.acc, le_bits(&word[..acc_bytes])), false)
+                        }
+                    } else {
+                        (s.terms.konst(kind.acc, 0), false)
+                    };
+                    let (ar, bc) = (&a[row * kk..][..kk], &b[j * kk..][..kk]);
+                    let dep = cdep || ar.iter().any(|x| x.1) || bc.iter().any(|x| x.1);
+                    let mut cells = [Cell::FREE; 4];
+                    if dep {
+                        let prods = ar.iter().zip(bc).map(|(x, y)| (x.0, y.0)).collect();
+                        let x = s.terms.dot(&name, acc_bytes, c, prods);
+                        for (i, cell) in cells.iter_mut().take(acc_bytes).enumerate() {
+                            *cell = Cell { term: x, off: i as u8 };
+                        }
+                    }
+                    out.push((blk, lane, col, cells));
+                }
+            }
+            for (blk, lane, col, cells) in out {
+                s.set_tmem_cell(blk, lane, col, cells);
+                written.insert((blk, lane, col));
+            }
+        }
+    }
+
+    /// The TMEM cells (absolute lane, column) of register `reg` of each lane of a warp's
+    /// `tcgen05.ld` or `st` at `addr`, as the concrete run computes them.
+    fn tmem_ldst_cells(
+        addr: u32,
+        shape: TmemShape,
+        num: u32,
+        packed: bool,
+        lane: u32,
+        reg: u32,
+    ) -> Vec<(usize, usize)> {
+        let (lane0, col0) = ((addr >> 16) as usize, (addr & 0xffff) as usize);
+        shape.cells(lane, reg, num, packed).into_iter().map(|(l, c)| (lane0 + l as usize, col0 + c as usize)).collect()
+    }
+
+    /// `tcgen05.ld` (without reduction or compression): each result element takes the
+    /// term of the bytes of the TMEM cells it was loaded from (the low halves of two cells
+    /// per register with `.pack::16b`).
+    #[allow(clippy::too_many_arguments)]
+    fn sym_tmem_ld(
+        &self,
+        s: &mut SymState,
+        active: &[usize],
+        results: &[ValueId],
+        taddr: ValueId,
+        shape: TmemShape,
+        num: u32,
+        packed: bool,
+    ) {
+        let nregs = shape.registers(num) as usize;
+        let epr = results.len() / nregs.max(1);
+        let eb = 4 / epr.max(1);
+        let sub_byte = epr > 4 || epr * nregs != results.len();
+        for (base, _) in self.warps_of(active) {
+            let block = self.clock_index(base) / self.warps_per_block;
+            let addr = self.get(taddr, base) as u32;
+            let tmem = self.tmem.blocks.get(&block);
+            for i in 0..32 {
+                let t = base + i;
+                for r in 0..nregs {
+                    let mut cells: Vec<Cell> = Vec::with_capacity(4);
+                    let mut bytes: Vec<u8> = Vec::with_capacity(4);
+                    for (l, c) in Self::tmem_ldst_cells(addr, shape, num, packed, i as u32, r as u32) {
+                        let word = tmem.map_or(0, |x| x.bits(l, c)).to_le_bytes();
+                        let shadow = s.tmem_cell(block, l, c);
+                        let take = if packed { 2 } else { 4 };
+                        cells.extend_from_slice(&shadow[..take]);
+                        bytes.extend_from_slice(&word[..take]);
+                    }
+                    for j in 0..epr {
+                        let Some(&res) = results.get(r * epr + j) else { continue };
+                        let x = if sub_byte {
+                            if cells.iter().any(|c| c.term != FREE) {
+                                s.note_unmodelled("tcgen05.ld of sub-byte elements");
+                                s.terms.fresh("tcgen05.ld", None, self.ir.dtype(res).bytes())
+                            } else {
+                                FREE
+                            }
+                        } else {
+                            s.terms.assemble(&cells[eb * j..eb * (j + 1)], &bytes[eb * j..eb * (j + 1)])
+                        };
+                        s.set_val(res, t, x);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `tcgen05.st`: the TMEM cells take the bytes of the registers' terms (with
+    /// `.unpack::16b` each half in the low half of a cell, the high half input-free zeros).
+    #[allow(clippy::too_many_arguments)]
+    fn sym_tmem_st(
+        &self,
+        s: &mut SymState,
+        active: &[usize],
+        values: &[ValueId],
+        taddr: ValueId,
+        shape: TmemShape,
+        num: u32,
+        packed: bool,
+    ) {
+        let nregs = shape.registers(num) as usize;
+        let epr = values.len() / nregs.max(1);
+        let eb = 4 / epr.max(1);
+        let sub_byte = epr > 4 || epr * nregs != values.len();
+        for (base, _) in self.warps_of(active) {
+            let block = self.clock_index(base) / self.warps_per_block;
+            let addr = self.get(taddr, base) as u32;
+            for i in 0..32 {
+                let t = base + i;
+                for r in 0..nregs {
+                    let mut reg: Vec<Cell> = Vec::with_capacity(4);
+                    for j in 0..epr {
+                        let x = values.get(r * epr + j).map_or(FREE, |&v| s.val(v, t));
+                        let x = if x != FREE && (sub_byte || s.terms.size(x) != eb) { UNKNOWN } else { x };
+                        reg.extend(s.value_cells(x, 0, eb.max(1)));
+                    }
+                    reg.resize(4, if sub_byte { Cell::UNKNOWN } else { Cell::FREE });
+                    for (h, (l, c)) in
+                        Self::tmem_ldst_cells(addr, shape, num, packed, i as u32, r as u32).into_iter().enumerate()
+                    {
+                        let cells = if packed {
+                            [reg[2 * h], reg[2 * h + 1], Cell::FREE, Cell::FREE]
+                        } else {
+                            [reg[0], reg[1], reg[2], reg[3]]
+                        };
+                        s.set_tmem_cell(block, l, c, cells);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `tcgen05.cp` from shared memory: each TMEM cell takes the shadow bytes of the 32-bit
+    /// word of the source row it is copied from (to every lane the shape broadcasts it to,
+    /// in each CTA of a pair), the words found through the descriptor as the concrete run
+    /// finds them (`tmem_cp.rs`).
+    fn sym_tmem_cp(
+        &self,
+        s: &mut SymState,
+        active: &[usize],
+        shape: TmemCpShape,
+        two_cta: bool,
+        taddr: ValueId,
+        desc: ValueId,
+    ) {
+        use crate::nvgpu::OperandMajorMode;
+        use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaOperandMap};
+        let words = shape.row_bits() / 32;
+        for (base, _) in self.warps_of(active) {
+            let block = self.clock_index(base) / self.warps_per_block;
+            let pair: Vec<usize> = if two_cta { vec![block, block + 1] } else { vec![block] };
+            let addr = self.get(taddr, base) as u32;
+            let (lane0, col0) = ((addr >> 16) as usize, (addr & 0xffff) as usize);
+            let d = self.get(desc, base);
+            let Ok(map) = UmmaOperandMap::new(d, UmmaDescEncoding::Sm100, OperandMajorMode::K, 32, shape.rows(), words)
+            else {
+                continue;
+            };
+            for &blk in &pair {
+                for row in 0..shape.rows() {
+                    for word in 0..words {
+                        let Ok((b, byte)) = self.resolve(AddressSpace::Smem, map.byte_address(row, word)) else {
+                            continue;
+                        };
+                        let c = self.sym_shared_cells(s, b, blk, byte..byte + 4);
+                        for l in shape.lanes_of_row(row) {
+                            s.set_tmem_cell(blk, lane0 + l, col0 + word, [c[0], c[1], c[2], c[3]]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The bytes each element of a warpgroup MMA's shared-memory A (if any) and B was read from.
 pub(super) type SymOperands = (Vec<(BufferId, std::ops::Range<usize>)>, Vec<(BufferId, std::ops::Range<usize>)>);
 
@@ -1627,5 +2073,42 @@ impl SymState {
             ew.count += 1;
             self.pending.push(Pending { buffer: b, elem: e, loc, what, block, thread });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::umma_unsupported;
+    use crate::ir::{DType, UmmaDataKind, UmmaKind, UmmaPrims};
+
+    fn kind(kind: UmmaDataKind, a: DType, b: DType) -> UmmaKind {
+        UmmaKind {
+            kind,
+            m: 128,
+            n: 64,
+            a,
+            b,
+            acc: DType::F32,
+            trans_a: false,
+            trans_b: false,
+            two_cta: false,
+            a_tmem: false,
+            scale: None,
+            sparse: false,
+            sm107: None,
+            prims: UmmaPrims::default(),
+        }
+    }
+
+    /// The dense kinds of byte-sized operands are modelled; sparse MMAs and FP6/FP4 operands
+    /// are refused, with why.
+    #[test]
+    fn which_mmas_are_modelled() {
+        assert_eq!(umma_unsupported(&kind(UmmaDataKind::F16, DType::F16, DType::F16)), None);
+        assert_eq!(umma_unsupported(&kind(UmmaDataKind::F8F6F4, DType::F8E4M3FN, DType::F8E5M2)), None);
+        let sparse = UmmaKind { sparse: true, ..kind(UmmaDataKind::F16, DType::F16, DType::F16) };
+        assert!(umma_unsupported(&sparse).unwrap().contains("a sparse MMA picks A's K positions by metadata"));
+        let fp4 = kind(UmmaDataKind::F8F6F4, DType::F4E2M1FN, DType::F8E4M3FN);
+        assert!(umma_unsupported(&fp4).unwrap().contains("FP6 and FP4 operands"));
     }
 }

@@ -67,15 +67,13 @@ fn block_scaled(
         );
     }
     super::mma::check_pair_a_source(name, cta_group, a_src);
-    // With A in shared memory, a block-scaled MXF8F6F4 MMA takes N in steps of 8 (16 for a
-    // pair) whatever B's major mode, as CuTe DSL and C++ CuTe (`SM100_MMA_MXF8F6F4_SS`,
-    // `SM100_MMA_MXF8F6F4_2x1SM_SS`) do; unlike `.kind::f8f6f4`, an 8-bit MN-major B does not
-    // double the step. With A in tensor memory C++ CuTe has no MXF8F6F4 instruction and CuTe
-    // DSL takes N in steps of 8 there too; cute-rs keeps the doubled step for that form.
-    let wide_b = b.bits() == 8
-        && b_major_mode == OperandMajorMode::MN
-        && !(kind == UmmaDataKind::Mxf8f6f4 && a_src == OperandSource::SMEM);
-    super::mma::check_instruction_shape_steps(name, (m, n), cta_group, wide_b);
+    // A block-scaled MMA takes N in steps of 8 (16 for a pair) whatever B's major mode and
+    // A's source: unlike `.kind::f8f6f4`, an 8-bit MN-major B does not double the step of
+    // `.kind::mxf8f6f4` (the only block-scaled kind with 8-bit operands). CuTe DSL 4.8.1
+    // takes N = 216 with an 8-bit MN-major B and A in shared or tensor memory, and C++ CuTe's
+    // `SM100_MMA_MXF8F6F4_SS` and `SM100_MMA_MXF8F6F4_2x1SM_SS` ask N to be a multiple of 8
+    // (16) whatever B's major mode (C++ CuTe has no MXF8F6F4 form with A in tensor memory).
+    super::mma::check_instruction_shape_steps(name, (m, n), cta_group, false);
     super::mma::check_a_source(name, a_src, a_major_mode, a);
     UmmaKind {
         kind,
@@ -477,9 +475,8 @@ mod tests {
         assert_eq!(k.ptx(), "tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.block16");
     }
 
-    /// An 8-bit MN-major B takes N in steps of 8 (16 for a pair) with A in shared memory, as
-    /// CuTe DSL 4.8.1 and C++ CuTe do; with A in tensor memory, where C++ CuTe has no MXF8F6F4
-    /// instruction, the step stays doubled.
+    /// An 8-bit MN-major B takes N in steps of 8 (16 for a pair), with A in shared or tensor
+    /// memory, as CuTe DSL 4.8.1 and C++ CuTe do.
     #[test]
     fn mxf8f6f4_mn_major_b_n_steps() {
         use OperandMajorMode::MN;
@@ -495,8 +492,9 @@ mod tests {
         assert!(op(8, CtaGroup::ONE, s));
         assert!(op(208, CtaGroup::TWO, s));
         assert!(!op(200, CtaGroup::TWO, s));
-        assert!(!op(216, CtaGroup::ONE, t));
-        assert!(op(208, CtaGroup::ONE, t));
+        assert!(op(216, CtaGroup::ONE, t));
+        assert!(op(8, CtaGroup::ONE, t));
+        assert!(!op(212, CtaGroup::ONE, t));
         // `.kind::f8f6f4` still doubles it (C++ CuTe's `SM100_MMA_F8F6F4_SS` traits).
         let f8 = std::panic::catch_unwind(|| {
             crate::nvgpu::tcgen05::MmaF8F6F4Op::new(e5, e5, DType::F32, (128, 216), CtaGroup::ONE, s, K, MN)

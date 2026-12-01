@@ -553,6 +553,14 @@ impl Terms {
                     None => atom(t, acc),
                 }
             }
+            Node::Const { ty, bits } if ty.is_int() => {
+                // The same for an integer constant (an integer MMA's zero accumulator).
+                match int_value(*ty, *bits) {
+                    0 => {}
+                    v @ (1 | -1) => *acc.entry(mono.to_vec()).or_insert(0) += v as i64 * coeff,
+                    _ => atom(t, acc),
+                }
+            }
             _ => atom(t, acc),
         }
         Ok(())
@@ -613,6 +621,17 @@ pub(in crate::sim) fn const_f64(ty: DType, bits: u128) -> Option<f64> {
         DType::BF16 => crate::value::bf16_bits_to_f32(b as u16) as f64,
         t => crate::numeric::decode(t.float_format()?, b as u32),
     })
+}
+
+/// An integer constant's value (sign-extended for a signed type).
+fn int_value(ty: DType, bits: u128) -> i128 {
+    let w = ty.bits().clamp(1, 128) as u32;
+    if ty.is_signed() && w < 128 {
+        let shift = 128 - w;
+        ((bits << shift) as i128) >> shift
+    } else {
+        bits as i128
+    }
 }
 
 /// A constant as the terms show it.

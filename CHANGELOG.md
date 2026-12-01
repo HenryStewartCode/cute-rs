@@ -6,6 +6,8 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Fixed
 
+- Under `MmaModel::Blackwell` the simulator panicked on a dense tcgen05 MMA with FP6 or FP4
+  operands, which the model was never fitted on; they now keep the order of K.
 - From a second B200 run: the simulator reads a block-scaled MMA's scale factors from each
   32-lane sub-partition, as the device does, so a CTA pair's M = 128 MMA runs in it; it takes an
   M = 64 accumulator at lane 16, and with A in tensor memory wants A and the accumulator at the
@@ -109,6 +111,27 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- `Kernel::prove` covers Blackwell kernels: dense `tcgen05.mma` (one CTA and CTA pairs, A from
+  shared or tensor memory), `tcgen05.ld`, `st` and `cp`, and tensor memory. What it does not
+  model (block-scaled and sparse MMAs, FP6 and FP4 operands, `.ws`) is refused by name with
+  `ProveError::Unsupported`. `examples/prove_blackwell_gemm.rs`, `docs/verification.md`.
+- `SimOptions::fp_contract` (`CUTE_RS_SIM_FP_CONTRACT=on`): the simulator fuses a multiplication
+  and an addition as LLVM's NVPTX backend does. Off by default. `SimOptions` has a new public
+  field, so a literal without `..Default::default()` needs it.
+- For the next B200 run, written and simulated but not yet run on a device:
+  `tests/gpu_tcgen05_n_steps.rs` (which N steps the hardware takes), random tcgen05 kernels of
+  the block-scaled, FP6/FP4, A-in-tensor-memory and CTA-pair forms
+  (`CUTE_RS_RANDOM_TCGEN05_FORMS=all`), and a candidate tenth compiler pattern in
+  `scripts/toolchain-quirks/`.
+- `make_tmem_layout_sfb` and `make_smem_layout_sfb` for a CTA pair's M = 128 block-scaled MMA:
+  B's scale factors by the column within each half of N, where a B200 reads them. Simulated;
+  the device test is `pair_m128_library_scale_factors_on_a_b200` in `tests/umma_blockscaled.rs`.
+- `cute-flashinfer`, MLA: FlashInfer's 2-stage KV pipelines with 32- and 64-token tiles
+  (`SmemConfig`), and `kernel_unmerged`, the kernel without the fused merge or the grid barrier,
+  for callers that merge the partial states themselves.
+- `cute-flashinfer`, prefill: `body_with`, `KvLayout` and `KvVector`, for K and V in a caller's
+  own cache layout (FlashInfer's NHD is the default, and its PTX is unchanged), with `Params`,
+  `Params::declare_dt` and `CtaCoords` public for kernels built around the prefill body.
 - `MmaModel::Blackwell` (`CUTE_RS_SIM_MMA=blackwell`): `tcgen05` sums as a B200 computes them,
   fitted to a random run that `tests/random_kernels.rs` now generates with
   `CUTE_RS_RANDOM_ARCH=sm_100a`; it reproduces every value of that run. The default is unchanged.
@@ -205,6 +228,16 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- The tcgen05 sparse atoms partition A in logical K (`(128,32)` for K = 32), as CuTe DSL does;
+  the sparse kernels' PTX is unchanged. `make_fragment_a` refuses a tile that counts logical K
+  on a plain tensor.
+- A block-scaled tcgen05 MMA takes N in steps of 8 (16 for a CTA pair) whatever B's major mode
+  and A's source, as CuTe DSL and C++ CuTe do; it took 16 for an 8-bit MN-major B with A in
+  tensor memory.
+- `math::erf` for Float32 is a new method at about a quarter of the cost (35 PTX lines against
+  128, no division): at most 1.143 ulp from the true value, measured over all 2^32 inputs
+  (`tests/erf_f32.rs`). Its fast mode takes `ex2.approx` and is within 1.7 ulp. Float64 is
+  unchanged.
 - `MmaModel::Hopper` now covers `wgmma` (one block for the instruction; FP8 sums keep 13 bits)
   and the H100's FP8 `mma.sync`, which `ptxas` expands into two Float16 MMAs and an addition. It
   reproduces every `mma.sync` and `wgmma` value saved from an H100. The default model is

@@ -154,7 +154,22 @@ impl<'a> Machine<'a> {
             }
             Op::Binary { result, op, lhs, rhs } => {
                 let ty = ir.dtype(*lhs);
-                self.lanes(active, *result, |m, t| binary(*op, ty, m.get(*lhs, t), m.get(*rhs, t)))?;
+                // With SimOptions::fp_contract, an addition the toolchain fuses with a
+                // multiplication is one fma.rn of that multiplication's operands.
+                if let Some(&f) = self.fused.get(result) {
+                    self.lanes(active, *result, |m, t| {
+                        let (mut x, y, mut z) = (m.get(f.x, t), m.get(f.y, t), m.get(f.z, t));
+                        if f.neg_xy {
+                            x = contract::neg(ty, x);
+                        }
+                        if f.neg_z {
+                            z = contract::neg(ty, z);
+                        }
+                        Ok(contract::fma(ty, x, y, z))
+                    })?;
+                } else {
+                    self.lanes(active, *result, |m, t| binary(*op, ty, m.get(*lhs, t), m.get(*rhs, t)))?;
+                }
             }
             Op::Fma { result, a, b, c } => {
                 let ty = ir.dtype(*a);

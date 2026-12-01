@@ -179,6 +179,12 @@ pub mod fast {
         Some(ulps_or_flushed(v, 2.0).max(if x.abs() < MIN_NORMAL { ulp32(1.0) } else { 0.0 }) + rn_gap(v))
     }
 
+    /// Float32 `erf` with `ex2.approx.ftz` for its exponential: 1.629 ulp
+    /// over all 2^32 arguments with that within 2 ulp (tests/erf_f32.rs).
+    pub fn erf(_: f64, _: f64, v: f64) -> Option<f64> {
+        Some(1.7 * ulp32(v))
+    }
+
     pub fn exp(x: f64, _: f64, v: f64) -> Option<f64> {
         Some(ulps_or_flushed(v, 2.0 + 1.5 * x.abs()) + rn_gap(v))
     }
@@ -690,10 +696,12 @@ pub fn unary_cases() -> Vec<Unary> {
             reference: |x| want(x, libm_erf, |x| big(r::erf(x))),
             ranges32: &[(-5.0, 5.0), (-1.5, 1.5)],
             ranges64: &[(-7.0, 7.0), (-1.5, 1.5)],
-            hard: &[0.84375, 1.25, 2.857143, 4.0, 6.0, 1e-30, 1e-40, 1e-310, 2e-38],
-            bound32: 1.0,
+            hard: &[0.84375, 1.0, 1.0172323, 1.25, 2.857143, 3.9197164, 3.95, 4.0, 6.0, 1e-30, 1e-40, 1e-310, 2e-38],
+            // Float32: 1.143 ulp is the largest error over all 2^32
+            // arguments (tests/erf_f32.rs).
+            bound32: 1.15,
             bound64: 1.0,
-            fast: None,
+            fast: Some(fast::erf),
         },
         Unary {
             name: "erfc",

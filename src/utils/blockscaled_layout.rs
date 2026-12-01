@@ -4,8 +4,8 @@
 //   include/cutlass/detail/sm100_blockscaled_layout.hpp
 //   (Sm1xxBlockScaledBasicChunk, Sm1xxBlockScaledConfig::tile_atom_to_shape_SFA/B) and
 //   include/cutlass/detail/sm103_blockscaled_layout.hpp (Sm103BlockScaledBasicChunk),
-//   include/cute/atom/mma_traits_sm100_frag.hpp (the atom and tiling of UMMA::tmem_sf_frg,
-//   in make_tmem_layout_sfa/sfb),
+//   include/cute/atom/mma_traits_sm100_frag.hpp (the atoms, 4x1 and 2x2, and tiling of
+//   UMMA::tmem_sf_frg, in make_tmem_layout_sfa/sfb),
 //     Copyright (c) 2023 - 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //   examples/python/CuTeDSL/cute/blackwell/kernel/blockscaled_gemm/
 //   sm103_dense_blockscaled_gemm_persistent.py (sm103_make_smem_layout_sfa/sfb),
@@ -269,8 +269,9 @@ fn smem_layout_sf_mma(
 /// STAGE)` of 8-bit elements (`nsf` scale factors per row per instruction): the
 /// [`BlockScaledBasicChunk`]s of the CTA's `(M / CTAs, K)` tile, K-chunks first, divided
 /// into the MMA's tiles as [`TiledMma::partition_shape_a`](crate::TiledMma::partition_shape_a)
-/// does A. The stage stride is the tile's compact size. The CTA's M must be a multiple
-/// of 128 and the tile's K of `4 * sf_vec_size`.
+/// does A. The stage stride is the tile's compact size. The CTA's M is rounded up to a
+/// multiple of 128 (a CTA pair's M = 128 MMA gives each CTA 64 rows, which take the first
+/// two columns of a 128-row block), and the tile's K must be a multiple of `4 * sf_vec_size`.
 #[track_caller]
 pub fn make_smem_layout_sfa(
     tiled_mma: &crate::TiledMma,
@@ -281,7 +282,8 @@ pub fn make_smem_layout_sfa(
     let ctas = tiled_mma.thr_id().size();
     let [im, _, ik] = tiled_mma.atom().shape_mnk();
     let (m, _, k) = mma_tiler_mnk;
-    let tile = (m / ctas, k);
+    // A CTA pair's M = 128 gives each CTA 64 rows: padded to a 128-row block, as B's N is.
+    let tile = ((m / ctas).div_ceil(128) * 128, k);
     let inst = (tile.0 / (m / im).max(1), tile.1 / (k / ik).max(1));
     smem_layout_sf_mma("make_smem_layout_sfa", tile, inst, sf_vec_size, num_stages)
 }
@@ -289,6 +291,18 @@ pub fn make_smem_layout_sfa(
 /// CuTe DSL's `blockscaled_layout.make_smem_layout_sfb`: [`make_smem_layout_sfa`] for B's
 /// scale factors over N, rounded up to 128 rows (an MMA with N below 128 still reads a
 /// whole 128-row block), each CTA holding the whole N of the tile.
+///
+/// A CTA pair's M = 128 MMA (the 2x2 data path) is laid out as the shared-memory source of
+/// a [`Cp2x64x128b0123Op`](crate::nvgpu::tcgen05::Cp2x64x128b0123Op) copy into
+/// [`make_tmem_layout_sfb`]'s layout instead: each 16-byte row `l` of a 1024-byte block
+/// holds the bytes of TMEM lane `l` for four columns, the first 512 bytes for lanes 0 to 31
+/// (B's columns `0..N/2`) and the next 512 for lanes 64 to 95 (columns `N/2..N`). For N =
+/// 256 that is two [`BlockScaledBasicChunk`]s per four factors, one per half of N; for N =
+/// 64 and 128 the next k-blocks fill the rest of each row (TMEM column `i / 32` of the
+/// k-block's columns, packed as CuTe C++ packs them). N must be 64, 128 or 256, K a
+/// multiple of four factor vectors, and the tile's factors must fill whole groups of four
+/// TMEM columns (a multiple of 4, 8 or 16 factors per row for a tile N of 256, 128 or
+/// 64; otherwise the layouts panic).
 #[track_caller]
 pub fn make_smem_layout_sfb(
     tiled_mma: &crate::TiledMma,
@@ -298,6 +312,12 @@ pub fn make_smem_layout_sfb(
 ) -> Layout {
     let [_, inn, ik] = tiled_mma.atom().shape_mnk();
     let (_, n, k) = mma_tiler_mnk;
+    if is_sfb_2x2(tiled_mma) {
+        let s = Sfb2x2::new("make_smem_layout_sfb", (inn, ik), (n, k), sf_vec_size);
+        let tile = s.smem();
+        let stage = tile.filter_zeros().cosize();
+        return tile.append(Layout::new(num_stages, stage));
+    }
     let tile = (n.div_ceil(128) * 128, k);
     let inst = (tile.0 / (n / inn).max(1), tile.1 / (k / ik).max(1));
     smem_layout_sf_mma("make_smem_layout_sfb", tile, inst, sf_vec_size, num_stages)
@@ -324,14 +344,112 @@ fn tmem_layout_sf(what: &str, sf_vec_size: usize, smem_layout: &Layout) -> Layou
     // (128 lanes, byte) space, where index `lane + 128 * byte`: a 32-row group four bytes
     // (one column) on, the four replicas in the four sub-partitions, factor `j` in byte `j`.
     let atom = Layout::new((((32, mn / 32), 4), (sf_vec_size, nsf)), (((1, 512), 32), (0, 128)));
-    // tiled_product with the (MMA_MN, MMA_K) tiles: the tiles fill the atom's complement, so
-    // with fewer than four factors per row the next tiles take the column's free bytes
-    // before moving past the atom's columns.
+    tmem_restride(&sf_tiled(&atom, &atom, rest_mn, rest_k))
+}
+
+/// `atom` (in tmem_sf_frg's logical `lane + 128 * byte` space) and the `(rest_mn,
+/// rest_k)` tiles of tmem_sf_frg's `tiled_product` of `full` (the atom with its replica
+/// modes): the tiles fill the atom's complement, so with fewer than four factors per row
+/// the next tiles take the column's free bytes before moving past the atom's columns.
+fn sf_tiled(atom: &Layout, full: &Layout, rest_mn: usize, rest_k: usize) -> Layout {
     let tiles = Layout::new((rest_mn, rest_k), (1, rest_mn));
-    let rest = crate::layout::composition(&crate::layout::complement(&atom, atom.size() * tiles.cosize()), &tiles);
-    let logical = Layout::from_modes([atom, rest.mode(0), rest.mode(1)]);
-    // Then into TMEM 8-bit element offsets: lane at `SF_TMEM_LANE`, byte at 1.
-    crate::layout::composition(&Layout::new((128, 1 << 14), (SF_TMEM_LANE, 1)), &logical)
+    let rest = crate::layout::composition(&crate::layout::complement(full, full.size() * tiles.cosize()), &tiles);
+    Layout::from_modes([atom.clone(), rest.mode(0), rest.mode(1)])
+}
+
+/// The logical `lane + 128 * byte` space into TMEM 8-bit element offsets: lane at
+/// `SF_TMEM_LANE`, byte at 1.
+fn tmem_restride(logical: &Layout) -> Layout {
+    crate::layout::composition(&Layout::new((128, 1 << 14), (SF_TMEM_LANE, 1)), logical)
+}
+
+/// Whether `tiled_mma` is a CTA pair's M = 128 block-scaled MMA, whose B scale factors take
+/// the 2x2 data path (the PTX ISA's Layout B).
+fn is_sfb_2x2(tiled_mma: &crate::TiledMma) -> bool {
+    matches!(
+        tiled_mma.atom().op(),
+        crate::atom::mma::MmaOp::Sm100(k @ crate::ir::UmmaKind { scale: Some(_), two_cta: true, m: 128, .. })
+            if !k.prims.ws
+    )
+}
+
+/// B's scale factors for a CTA pair's M = 128 MMA (CuTe C++'s `UMMA::tmem_sf_frg` with
+/// `TmemAllocMode::ScaleFactorDuplicated2by2`).
+///
+/// Each 32-lane sub-partition's data path reads the factors of the columns of D it
+/// computes: sub-partitions 0 and 1 those of B's columns `0..N/2`, 2 and 3 those of
+/// `N/2..N`, column `i` of its half at lane `i % 32` and TMEM column `i / 32`. A B200 read
+/// them there (2026-11-30, `tests/gpu_tcgen05_probe.rs`); C++'s 2x2 atom,
+/// `(((32, N/64), 2, 2), (VS, NSF))` with logical strides `(((1, 512), 64, 32), (0, 128))`,
+/// says the same (the first `2` is the half of N, 64 lanes on; the second the copy in the
+/// neighbouring sub-partition).
+struct Sfb2x2 {
+    n_inst: usize,
+    sf_vec_size: usize,
+    nsf: usize,
+    rest_n: usize,
+    rest_k: usize,
+}
+
+impl Sfb2x2 {
+    #[track_caller]
+    fn new(what: &str, (n_inst, k_inst): (usize, usize), (n, k): (usize, usize), sf_vec_size: usize) -> Sfb2x2 {
+        assert!(sf_vec_size == 16 || sf_vec_size == 32, "cute: {what}: 'sf_vec_size' is {sf_vec_size}, not 16 or 32");
+        assert!(
+            matches!(n_inst, 64 | 128 | 256) && n.is_multiple_of(n_inst),
+            "cute: {what}: a CTA pair's M = 128 MMA (the 2x2 data path) has N = {n_inst} (of a tile of {n}); its B \
+             scale factors are laid out for N = 64, 128 or 256 (a half of N of 32, 64 or 128 rows) dividing the tile"
+        );
+        let nsf = k_inst / sf_vec_size;
+        assert!(
+            k_inst.is_multiple_of(sf_vec_size) && matches!(nsf, 1 | 2 | 4) && k.is_multiple_of(4 * sf_vec_size),
+            "cute: {what}: one MMA's K of {k_inst} is not 1, 2 or 4 scale-factor vectors of {sf_vec_size}, or the \
+             tile's K of {k} is not a multiple of four of them"
+        );
+        let (rest_n, rest_k) = (n / n_inst, k / k_inst);
+        // The factors fill each column's four bytes, k-blocks first, then the next N / 64
+        // columns; the copy writes four columns at a time.
+        let cols = n_inst / 64 * rest_n * rest_k * nsf / 4;
+        assert!(
+            cols.is_multiple_of(4),
+            "cute: {what}: a CTA pair's M = 128 MMA (the 2x2 data path) with N = {n_inst}: the B scale factors of \
+             the ({n}, {k}) tile take {cols} TMEM columns, but the .64x128b.warpx2::01_23 copy that stages them writes \
+             4 columns at a time; use a tile with a multiple of {} factors per row",
+            (1024 / n).max(1)
+        );
+        Sfb2x2 { n_inst, sf_vec_size, nsf, rest_n, rest_k }
+    }
+
+    /// The atom in the logical `lane + 128 * byte` space, with the replica mode or without.
+    fn atom(&self, replica: bool) -> Layout {
+        let (h, vs, nsf) = (self.n_inst / 64, self.sf_vec_size, self.nsf);
+        if replica {
+            Layout::new((((32, h), 2, 2), (vs, nsf)), (((1, 512), 64, 32), (0, 128)))
+        } else {
+            Layout::new((((32, h), 2), (vs, nsf)), (((1, 512), 64), (0, 128)))
+        }
+    }
+
+    /// `((N, (VS, NSF)), MMA_N, MMA_K)` in the logical space, with or without the replica.
+    fn logical(&self, replica: bool) -> Layout {
+        sf_tiled(&self.atom(replica), &self.atom(true), self.rest_n, self.rest_k)
+    }
+
+    /// The TMEM layout (8-bit element offsets).
+    fn tmem(&self) -> Layout {
+        tmem_restride(&self.logical(true))
+    }
+
+    /// The shared-memory layout that a `.64x128b.warpx2::01_23` copy moves into
+    /// [`tmem`](Self::tmem): logical lane `l` (of 0 to 31) at byte `16 l` and lane `64 + l`
+    /// 512 bytes on (lanes 32 to 63 and 96 to 127 are the copies), byte `s` of TMEM column
+    /// `c` at `4 (c % 4) + s`, each four columns in the next 1024 bytes.
+    fn smem(&self) -> Layout {
+        let logical = self.logical(false);
+        let blocks = logical.cosize().div_ceil(128 * 16) + 1;
+        let to_smem = Layout::new((32, 2, 2, 4, 4, blocks), (16, 0, 512, 1, 4, 1024));
+        crate::layout::composition(&to_smem, &logical)
+    }
 }
 
 /// CuTe DSL's `blockscaled_layout.make_tmem_layout_sfa(tiled_mma, mma_tiler_mnk,
@@ -357,8 +475,16 @@ pub fn make_tmem_layout_sfa(
 
 /// CuTe DSL's `blockscaled_layout.make_tmem_layout_sfb`: [`make_tmem_layout_sfa`] for B's
 /// scale factors (`(MMA, MMA_N, MMA_K)`, an N of 256 taking eight columns per k-block).
-/// One CTA's MMAs only: a CTA pair's SFB is split across both CTAs' TMEM (CuTe C++'s
-/// 2x2 data path), which cute-rs does not lay out yet.
+/// Each CTA of a pair holds the factors of all N in its own TMEM. For a pair's M = 256 MMA
+/// they are laid out as for one CTA; a pair's M = 128 MMA (the 2x2 data path, the PTX
+/// ISA's Layout B) reads the factors of B's columns `N/2..N` from sub-partitions 2 and 3
+/// at the places of `0..N/2`, so its mode 0 is CuTe C++'s 2x2 atom `(((32, N/64), 2, 2),
+/// (VS, NSF))`: column `i` of half `h` of N in lane `i % 32 + 64 h` (and `+ 32`, its
+/// copy), TMEM column `i / 32`. Copy it from [`make_smem_layout_sfb`]'s layout with
+/// [`Cp2x64x128b0123Op`](crate::nvgpu::tcgen05::Cp2x64x128b0123Op) (and
+/// [`append_s2t_broadcast_mode`](crate::nvgpu::tcgen05::append_s2t_broadcast_mode)) rather
+/// than `Cp4x32x128bOp`. A B200 read a pair's M = 128 factors from these places
+/// (2026-11-30); a GEMM staged with these layouts has run only on the simulator.
 #[track_caller]
 pub fn make_tmem_layout_sfb(
     tiled_mma: &crate::TiledMma,
@@ -366,13 +492,18 @@ pub fn make_tmem_layout_sfb(
     sf_vec_size: usize,
     smem_layout: &Layout,
 ) -> Layout {
-    let _ = mma_tiler_mnk;
     check_tmem_sf_mma("make_tmem_layout_sfb", tiled_mma);
-    assert!(
-        tiled_mma.thr_id().size() == 1,
-        "cute: make_tmem_layout_sfb: a CTA pair's B scale factors (the 2x2 data path) are not supported yet; use a \
-         CtaGroup::ONE MMA"
-    );
+    if is_sfb_2x2(tiled_mma) {
+        let [_, inn, ik] = tiled_mma.atom().shape_mnk();
+        let (_, n, k) = mma_tiler_mnk;
+        let s = Sfb2x2::new("make_tmem_layout_sfb", (inn, ik), (n, k), sf_vec_size);
+        assert!(
+            smem_layout.rank() >= 3 && smem_layout.mode(0).size() == s.smem().mode(0).size(),
+            "cute: make_tmem_layout_sfb: the shared-memory layout {smem_layout} is not one stage of \
+             make_smem_layout_sfb's for this CTA pair's M = 128 MMA and tile"
+        );
+        return s.tmem();
+    }
     tmem_layout_sf("make_tmem_layout_sfb", sf_vec_size, smem_layout)
 }
 

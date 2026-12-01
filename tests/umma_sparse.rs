@@ -464,3 +464,31 @@ fn sparse_layouts_unit_values() {
     assert_eq!(sa.layout_ref().shape().to_string(), "((128,16),1,4,2)");
     let _ = SmemLayoutAtomKind::K_SW128;
 }
+
+/// The atoms partition A in logical K, as CuTe DSL 4.8.1's do (its recorded `tv_A` of a
+/// Float16 sparse MMA is `(1,(128,32)):(128,(1,128))`, a pair's `(2,(128,32)):(128,(1,256))`),
+/// while the descriptors are made from compressed A in stored elements; a logical-K partition
+/// of a plain tensor is refused there.
+#[test]
+fn a_is_partitioned_in_logical_k() {
+    let f16 = case(128, 64, Fmt::F16);
+    let pair = Case { pair: true, ..case(256, 64, Fmt::F16) };
+    let fp8 = case(128, 64, Fmt::E4M3);
+    assert_eq!(atom_of(f16).layout_a(), &Layout::new((1, (128, 32)), (128, (1, 128))));
+    assert_eq!(atom_of(pair).layout_a(), &Layout::new((2, (128, 32)), (128, (1, 256))));
+    assert_eq!(atom_of(fp8).layout_a(), &Layout::new((1, (128, 64)), (128, (1, 128))));
+    let mma = make_tiled_mma(atom_of(f16), Layout::col_major((1, 1, 1)));
+    assert_eq!(mma.partition_shape_a((128, K)).to_string(), "((128,32),1,4)");
+    // The staged compressed A is unchanged: 16 stored Float16 values of K per MMA.
+    let sa = make_sparse_smem_layout_a(&mma, (128, 64, K), DType::F16, 1, 2);
+    assert_eq!(sa.layout_ref().shape().to_string(), "((128,16),1,4,1)");
+    let e = panic_text(|| {
+        Kernel::builder("sp_logical_fragment").block_dim([128, 1, 1]).build(|| {
+            let mma = make_tiled_mma(atom_of(case(128, 64, Fmt::F16)), Layout::col_major((1, 1, 1)));
+            let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+            let s = make_smem_tensor_aligned::<F16>(tile_to_shape_swizzled(&atom, (128, 64)), 1024);
+            let _ = mma.make_fragment_a(&mma.get_slice(0).partition_a(&s));
+        });
+    });
+    assert!(e.contains("logical K") && e.contains("make_sparse_smem_layout_a"), "{e}");
+}
