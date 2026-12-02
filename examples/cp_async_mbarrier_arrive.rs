@@ -34,7 +34,8 @@
 //! instead each CTA writes its own tile to global memory once its
 //! empty mbarrier completes, which only the chain of mbarriers orders after
 //! the copies of its own producer. It needs SM90: the simulator,
-//! `mlir-opt` for sm_90a and `ptxas` check it.
+//! `mlir-opt` for sm_90a and `ptxas` check it, and on an H100 the elements the
+//! original writes equal the original's (`cutedsl-check/README.md`).
 //!
 //! Run with `cargo run --release --example cp_async_mbarrier_arrive`.
 

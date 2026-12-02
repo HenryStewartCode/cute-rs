@@ -116,8 +116,14 @@
   `cvt_f32_tf32` or `Value::to_tf32`, `cvt.rna.tf32.f32`), or TFloat32
   values (`x.to::<TF32>()`), the same registers. FP8 `mma.sync`
   (`MmaFP8Op`, sm_89) and the f16/bf16 sparse `mma.sp` (`MmaF16BF16SparseOp`)
-  are implemented; block-scaled and sub-byte `mma.sync` are not. SM100 `tcgen05` MMAs, TMEM copies and the Blackwell pipelines are implemented, simulated and assembled by `ptxas -arch=sm_100a`, but have not run on hardware (no Blackwell GPU is available; the `blackwell_fp16_gemm` example is the end-to-end check) (SM90
-  WGMMA and TMA copies are: see their sections and the TMA limitations below). The FP8 MMAs' `nvvm.mma.sync` needs the `mlir-opt`
+  are implemented, and so are the block-scaled `mma.sync` forms of sm_120a (`MmaMXF4Op`,
+  `MmaMXF4NVF4Op`, `MmaMXF8Op`, `MmaMXF8F6F4Op` in `src/nvgpu/warp.rs`, and the sparse
+  `mma.sp` with `.block_scale` through `cute::prims`, `tests/prims_mma.rs`; an sm_120 card ran
+  them, `tests/gpu_sm120_mma.rs`). Integer `mma.sync` on 4-bit and 1-bit operands is not
+  implemented. SM100 `tcgen05` MMAs, TMEM copies and the Blackwell pipelines are implemented,
+  simulated, assembled by `ptxas -arch=sm_100a` and run on a B200 (see the Blackwell section below
+  and [testing.md](testing.md#results-on-a-b200)). SM90 WGMMA and TMA copies run on an H100 (see
+  their sections and the TMA limitations below). The FP8 MMAs' `nvvm.mma.sync` needs the `mlir-opt`
   of LLVM 23 and `nvvm.mma.sp.sync` that of LLVM 22: with an older one
   `compile_with` fails with `CompileError::Unsupported` (it reads `mlir-opt
   --version` once), unless `CompileOptions::mma_inline_ptx(true)` asks for
@@ -128,7 +134,8 @@
   SM89 GPU test runs the FP8 MMAs through that inline PTX (the pod's LLVM is
   22); `tests/mlir.rs` assembles the `nvvm` form with LLVM 23. The sparse
   operand is a plain compressed fragment plus a Uint32 metadata fragment the
-  kernel fills: CuTe DSL's sparse element types are not implemented,
+  kernel fills: this instruction does not take CuTe DSL's sparse element types
+  (`get_sparse_elem_type`, `SparseTensor`, `src/sparse_elem.rs`),
   and only the TID metadata format (sparsity selector 0) exists. The
   simulator reports metadata that is not one of the six ordered index
   pairs. The 8-bit `ldmatrix` shapes (`.m16n16`, `.m8n16`) agree with a
@@ -182,12 +189,17 @@
   `mbarrier_test_wait`). The SM90 forms (arrival counts, `expect_tx`,
   relaxed and cluster-scope arrivals, peer-CTA arrivals through `mapa`,
   `try_wait`, `fence.mbarrier_init`) and bulk copies are implemented, along
-  with block clusters in the simulator and the launcher, but no SM90 GPU
-  has run them yet; their PTX assembles with `ptxas` for sm_90a and sm_100a.
+  with block clusters in the simulator and the launcher. The Hopper GEMMs
+  run the mbarrier forms and clusters on an H100 (`tests/gpu_hopper.rs`,
+  [testing.md](testing.md#results-on-an-h100)); their PTX assembles with `ptxas` for
+  sm_90a and sm_100a.
   `mbarrier_wait` uses `try_wait`, so it needs SM90 as in CuTe DSL (spin on
-  `mbarrier_test_wait` on SM80). Cluster barriers are missing.
-  `block_idx_in_cluster`, `cluster_size` and `aggr_smem_size` are simulated
-  and assemble for sm_90 and newer, but no SM90 GPU has run them.
+  `mbarrier_test_wait` on SM80). Cluster barriers are `cluster_arrive`,
+  `cluster_arrive_relaxed`, `cluster_wait` and `cluster_sync`, with
+  `_aligned` forms. `block_idx_in_cluster`, `cluster_size` and `aggr_smem_size`
+  are simulated and assemble for sm_90 and newer; an H100 runs the first two in
+  the Hopper GEMMs, and `aggr_smem_size` agrees with a B200's saved outputs (see the top of
+  this page).
   An arrival on a peer CTA's mbarrier at CTA scope (`mbarrier.arrive.shared::cluster`
   with the default `.cta` scope), which CuTe DSL's and CUTLASS's `PipelineTmaAsync` use to
   hand a stage back and the Hopper GEMM ports now use too
@@ -207,7 +219,8 @@
   default options. Bulk copies to global memory, bulk async-groups and
   `fence.proxy.async` are simulated and assemble for sm_90a (the port of
   CuTe DSL's `cp_async_bulk.py` among them), but no SM90 GPU has run them;
-  only `fence.proxy.alias` runs on the SM89 GPU. The simulator checks the
+  `fence.proxy.alias` runs on the SM89 GPU, and `fence.proxy.async` on shared
+  memory on a B200 (the custom-epilogue GEMM, `tests/gpu_blackwell_more.rs`). The simulator checks the
   global bytes of a pending bulk store against plain loads and stores only
   (not `cp.async` or bulk-copy sources, atomics or other bulk stores), and
   models the async proxy's shared-memory reads, not its global ones
@@ -229,8 +242,9 @@
   `cooperative_launch`) follow CuTe DSL's experimental `prims` front end
   through `cute::arch`. Their SM90 builds (`mbarrier_try_wait`,
   `fence.mbarrier_init`) and the 2-CTA cluster kernel have been simulated,
-  compiled with `mlir-opt` for sm_90/sm_90a and assembled with `ptxas`, but
-  not run on an SM90 GPU. The cluster kernel writes each CTA's own tile
+  compiled with `mlir-opt` for sm_90/sm_90a and assembled with `ptxas`, and
+  run on an H100, where their outputs equal CuTe DSL's
+  ([testing.md](testing.md#on-an-h100)). The cluster kernel writes each CTA's own tile
   where the example reads its peer's through distributed shared memory
   (`mapa` loads are supported; the port keeps its own-tile form).
 * The simulator reports an mbarrier that runs two phases ahead of a parity
@@ -264,7 +278,8 @@
   but LLVM can shrink a static buffer it proves partly unused (one indexed
   only by constants), which the GPU then counts smaller than the simulator
   does. `aggr_smem_size()` is simulated as that plus a 1 KB system
-  reservation, from the PTX ISA and the CUDA guide, unchecked on a GPU.
+  reservation, from the PTX ISA and the CUDA guide, and checked against a
+  B200's saved outputs (it is not rounded to the allocation unit).
 * Of CuTe DSL's compile options, the optimization level, line information
   and the target are implemented. Some are accepted and do nothing (the
   front-end selectors `EnablePYIR`, `FrontendNext` and
@@ -454,8 +469,8 @@
   asked (`I8ToBf16Path::S2f6x2`), where CuTe DSL picks them for sm_100a-class
   targets, since a kernel's target is chosen after it is built.
   `exp2_packed_bf16x2` is held to nothing but the simulator's correctly
-  rounded value, as no GPU here runs it (the PTX ISA's bound is 2^-7
-  relative).
+  rounded value (the PTX ISA's bound is 2^-7 relative); a B200 ran it
+  against that value, as said above.
 * Loop hints become LLVM loop metadata. `LoopOptions::vectorize` is
   accepted from sm_100 on, as in CuTe DSL, but LLVM (21 to 23) does not
   vectorise loops for NVPTX, so the PTX keeps scalar `add.rn.f32`; CuTe
@@ -550,16 +565,18 @@
   early, and phase aliasing when the schedule runs the producer ahead. The
   bulk copies of a block share one clock, so waiting for one copy also
   orders a reader after the copies that landed before it.
-* The `cuda` launcher has only been run on one GPU, an RTX 2000 Ada (SM89).
-  PTX for other architectures assembles with `ptxas` but has not been run.
-* What can be checked only with the simulator and `ptxas`, since the test GPU is an SM89:
+* The `cuda` launcher has run on an RTX 2000 Ada (sm_89), an H100 (sm_90), a B200
+  (sm_100) and an RTX PRO 4000 Blackwell (sm_120)
+  ([testing.md](testing.md#the-hardware-runs)). PTX for other architectures
+  (sm_103, sm_107, sm_110, sm_121) assembles with `ptxas` where the toolchain has
+  them but has not been run.
+* What the SM89 test GPU cannot show, and the simulator and `ptxas` check instead:
   the overlap of programmatic dependent launches (the driver accepts `use_pdl` on SM89 and
   runs the kernels in order; the `SimStream` model checks the accesses before
   `griddepcontrol_wait`), programmatic events triggered by `griddepcontrol_launch_dependents`
   (on SM89 the event is recorded as the blocks exit), preferred clusters (SM100; the
-  simulator runs preferred, fallback and mixed shapes, and the launcher refuses them before
-  SM100), grid-constant by-value parameters (`nvvm.grid_constant`: emitted, assembled and
-  simulated, not launched on a GPU), and the
+  simulator runs preferred, fallback and mixed shapes, the launcher refuses them before
+  SM100, and a B200 runs them, `tests/gpu_blackwell.rs`), and the
   sm_100f, sm_103, sm_107, sm_110, sm_120f and sm_121 targets (compiled and, where the
   toolchain has them, assembled; sm_107 is emitted by no LLVM yet).
 * Pipelines: CuTe DSL's pipelines need sm_90 (`mbarrier.try_wait`, `fence.mbarrier_init`).
@@ -568,14 +585,20 @@
   (sm_80), `try_wait` probes with it, and `pipeline_init_arrive` leaves the init fence out (the
   CTA barrier of `pipeline_init_wait` publishes CTA-local mbarriers), so the mbarrier-only
   pipelines run on SM80 to SM89. Without a target, they emit what CuTe DSL emits, and compiling
-  for sm_89 fails at the line that waits. The `TCGen05Mma` arrival is `tcgen05.commit`, which has no SM89 form; the cluster, peer-CTA and TMA forms are checked with the simulator and
-  `ptxas` only.
+  for sm_89 fails at the line that waits. The `TCGen05Mma` arrival is `tcgen05.commit`, which has no SM89 form; the cluster, peer-CTA and TMA forms are not
+  run on SM89, but run in the Hopper and Blackwell GEMMs on an H100 and a B200
+  (`tests/gpu_hopper.rs`, `tests/gpu_blackwell.rs`).
 * TMA: every TMA operation (descriptors built on the host and hidden per atom, tile
   loads, multicast loads, stores and reduce stores, bulk copies, prefetches, in-kernel
   descriptor copies and `tensormap.replace` updates, the tensormap-proxy fences, and the
-  ported tutorials) is verified only by the simulator (against plain Rust), by `mlir-opt`
-  (LLVM 21, 22 and 23) and by `ptxas` 12.8 for sm_90/sm_90a: no SM90 GPU has run any of
-  it, and the SM89 GPU's driver refuses to encode tensor maps. The simulator models TMA from
+  ported tutorials) is verified by the simulator (against plain Rust), by `mlir-opt`
+  (LLVM 21, 22 and 23) and by `ptxas` 12.8 for sm_90/sm_90a. An H100 has run the tile
+  loads, multicast loads, stores, descriptor prefetches and `tensormap.replace` updates of the
+  Hopper ports (`tests/gpu_hopper.rs`, both descriptor-update modes of the grouped GEMM) and
+  the TMA tutorials (outputs equal CuTe DSL's, [testing.md](testing.md#on-an-h100)); a B200
+  has run the TMA copy and the scatter4 store ([testing.md](testing.md#results-on-a-b200)).
+  The other forms have no record of a device run. The SM89 GPU's driver refuses to encode
+  tensor maps. The simulator models TMA from
   the PTX ISA with its own descriptor encoding, so it cannot catch a difference between that
   and the driver's opaque format (`tensormap.replace` field units, say). Only the tile mode
   without interleave is simulated. The im2col, gather4/scatter4, byte-mask and FP4/FP6
@@ -588,11 +611,12 @@
   needs an architecture-specific target (sm_90a, sm_100a, sm_110a, sm_120a or their
   families); its fields other than the address, extents and strides are not exposed.
 * SM90: WGMMA (`warpgroup`), `stmatrix`, `setmaxnreg`, distributed shared memory and
-  TMA are verified only by the simulator (whose models come from the PTX ISA,
+  TMA are verified by the simulator (whose models come from the PTX ISA,
   independently of cute-rs's layout code, and are held to plain Rust) and by `ptxas` 12.8
-  for sm_90/sm_90a, `examples/hopper_gemm.rs` among them: no SM90 GPU has run any of it
-  (the SM89 GPU runs only the host-side descriptor encodings, `cp.async` paths and
-  mbarriers). `wgmma.mma_async` is inline assembly with every LLVM version (LLVM has no
+  for sm_90/sm_90a, `examples/hopper_gemm.rs` among them. An H100 runs them in the
+  Hopper ports (`tests/gpu_hopper.rs`, [testing.md](testing.md#results-on-an-h100)); the
+  SM89 GPU runs only the host-side descriptor encodings, `cp.async` paths and
+  mbarriers. `wgmma.mma_async` is inline assembly with every LLVM version (LLVM has no
   intrinsic for it), its accumulators tied and fenced so LLVM cannot move their reads and
   writes across it; on LLVM 21 `stmatrix` is inline assembly too, which LLVM does not treat
   as convergent (LLVM 22 and 23 lower `nvvm.stmatrix` to the convergent intrinsic). LLVM 21
@@ -615,9 +639,14 @@
   (no installed LLVM or ptxas knows PTX 9.4); their qualifier order is unverified.
 * Blackwell: every `tcgen05` instruction, TMEM operation, UMMA MMA, `tcgen05.cp`, CLC
   and CTA-pair form is verified by the simulator (whose models come from the PTX ISA and are held
-  to plain Rust) and, for sm_100a and sm_120a, by `ptxas` 12.8; **none has run on a Blackwell
-  GPU** (the only GPU here is SM89), so timing, throughput, the hardware's accumulation order and
-  any instruction-level behaviour the PTX ISA does not state are unchecked. The toolchain
+  to plain Rust) and, for sm_100a and sm_120a, by `ptxas` 12.8. A B200 has run the dense,
+  CTA-pair, multicast, block-scaled (NVFP4), mixed-input, CLC, custom-epilogue and `cute_ext`
+  GEMMs (`tests/gpu_blackwell.rs`, `tests/gpu_blackwell_more.rs`), probes of the MMA's scale
+  factors and N steps (`tests/gpu_tcgen05_probe.rs`, `tests/gpu_tcgen05_n_steps.rs`) and random
+  tcgen05 kernels, and its timings and accumulation order were measured
+  ([testing.md](testing.md#results-on-a-b200)). The accumulation order of `kind::mxf4` and
+  `kind::mxf4nvf4` is not modelled exactly. No sm_103, sm_107 or sm_110 GPU has run anything.
+  The toolchain
   ceilings: ptxas 12.8 stops at PTX 8.7 and LLVM 21 at PTX 8.8 (no sm_110), LLVM 22 knows sm_110
   and PTX 9.0 and LLVM 23 PTX 9.3, and none knows sm_107 (PTX 9.4). So everything of the sm_107
   family (the Rubin MMAs and collector buffers, `tcgen05.ld.red.spcompress` and

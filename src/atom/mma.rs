@@ -998,6 +998,46 @@ impl TiledMma {
         self.make_fragment_ab(input, Operand::A)
     }
 
+    /// The A fragment of a 2:4 sparse tcgen05 MMA from A as a tensor of the
+    /// sparse element type (CuTe DSL's `make_fragment_A` of a tensor of
+    /// `get_sparse_elem_type(2, 1, ab)` elements): `input` is A's partition
+    /// ([`ThrMma::partition_a_sparse`]) or A in the MMA shape, counted in
+    /// logical K. The fragment is the one
+    /// [`make_fragment_a`](Self::make_fragment_a) makes from the same bytes
+    /// as a plain tensor of stored elements, `(MMA_M, K / 2)` per MMA.
+    /// Panics if the atom is not a sparse tcgen05 MMA or `input`'s type is
+    /// not 2 logical elements in 1 physical one of the atom's A type.
+    #[track_caller]
+    pub fn make_fragment_a_sparse<T: Numeric>(&self, input: &crate::SparseTensor<T>) -> Tensor<T> {
+        self.check_sparse_a_type("make_fragment_a_sparse", input.ty());
+        self.make_desc(&input.physical(), Operand::A, "make_fragment")
+    }
+
+    /// The type check of a sparse-typed A: the atom must be a sparse tcgen05
+    /// MMA and `ty` 2 logical elements in 1 physical one of its A type.
+    #[track_caller]
+    fn check_sparse_a_type(&self, what: &str, ty: crate::SparseElemType) {
+        let name = match self.atom.op {
+            MmaOp::Sm100(kind) if kind.sparse => {
+                if kind.kind == crate::ir::UmmaDataKind::F8F6F4 {
+                    "MmaFP8SparseOp"
+                } else {
+                    "MmaF16BF16SparseOp"
+                }
+            }
+            _ => panic!(
+                "cute: {what}: {:?} is not a sparse tcgen05 MMA, so its A is not a sparse-typed tensor",
+                self.atom.op
+            ),
+        };
+        let (a, _, _) = self.atom.dtypes();
+        assert!(
+            ty.num_logical() == 2 && ty.num_phys() == 1 && ty.elem_type() == a,
+            "cute: tcgen05.{name}: {what}: A is a {ty} tensor; the 2:4 sparse MMA's A is 2 logical elements in 1 \
+             physical {a} element (get_sparse_elem_type(2, 1, {a}))"
+        );
+    }
+
     /// The B fragment of `input` (`(MMA, MMA_N, MMA_K, ...)`), as
     /// [`make_fragment_a`](Self::make_fragment_a) for A.
     #[track_caller]
@@ -1214,6 +1254,26 @@ impl ThrMma {
     #[track_caller]
     pub fn partition_a<U>(&self, t: &Tensor<U>) -> Tensor<U> {
         self.partition(t, Operand::A)
+    }
+
+    /// This thread's part of a sparse-typed `(M, K, ...)` tile of A (counted
+    /// in logical K), as [`partition_a`](Self::partition_a) gives it:
+    /// `(MMA, MMA_M, MMA_K, ...)`, over the same physical data. The type is
+    /// checked as [`TiledMma::make_fragment_a_sparse`] does.
+    #[track_caller]
+    pub fn partition_a_sparse<T: Numeric>(&self, t: &crate::SparseTensor<T>) -> crate::SparseTensor<T> {
+        self.mma.check_sparse_a_type("partition_a_sparse", t.ty());
+        let layout = self.mma.thrfrg(t.layout(), Operand::A);
+        let coord = self.thrfrg_coord(&layout, Operand::A);
+        let (part, off) = layout.slice_checked(&coord, "partition_a_sparse");
+        let ratio = t.ty().num_logical() / t.ty().num_phys();
+        assert!(
+            off.is_multiple_of(ratio),
+            "cute: partition_a_sparse: this thread's part starts at logical element {off}, which is not a whole number \
+             of physical elements"
+        );
+        let ptr = t.ptr().offset(IndexExpr::quotient(off, ratio.into()));
+        crate::SparseTensor::new(t.ty(), &ptr, part)
     }
 
     /// This thread's part of an `(N, K, ...)` tile: `(MMA, MMA_N, MMA_K, ...)`.

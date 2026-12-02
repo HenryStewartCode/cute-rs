@@ -128,6 +128,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- A sparse-typed A for the 2:4 sparse tcgen05 MMAs: `ThrMma::partition_a_sparse` partitions a
+  `SparseTensor` in logical K and `TiledMma::make_fragment_a_sparse` makes the descriptor
+  fragment from it, the one `make_fragment_a` makes from compressed A in stored elements. A type
+  that is not 2 logical elements in 1 physical one of the atom's A type panics.
 - A time limit in the comparison of the simulator with a GPU (`CUTE_RS_CROSSCHECK_GPU`): a
   launch with no answer after `CUTE_RS_CROSSCHECK_TIMEOUT` seconds (60 by default) gets a
   `HANG` line in the log and the process ends, as a running kernel cannot be cancelled; a
@@ -268,6 +272,13 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- `docs/limitations.md` agrees with the hardware runs again: it said that no SM90 or Blackwell
+  GPU had run the Hopper and Blackwell instructions, that the launcher had run on one GPU, and
+  that cluster barriers and the block-scaled `mma.sync` forms were missing. Each such statement
+  now says what ran where, or what is implemented, with the test that shows it.
+- The `cute-flashinfer` crate carries a README and the Apache-2.0 text of its own and depends
+  on `cute-rs` by version as well as by path, so that it can be packaged: `cargo package`
+  builds both crates from their packages.
 - The Blackwell epilogue (`epilogue_tma_store`) stores 16-byte vectors where its store atom is
   the plain one: the dense GEMM is 704 machine instructions where it was 960. Timed from a
   trial build on a B200 it was worth 0 to 3%; this form has not run on a GPU.

@@ -19,13 +19,22 @@
 //! of each group of four in order, so an A tile has half the
 //! instruction's K. The atoms partition A in logical K, as CuTe DSL's do
 //! (`tv_A` is `(128, K)` for K = 32 or 64: `partition_shape_a` of an `(M,
-//! K)` tile has one k-block per MMA); CuTe DSL addresses that logical K
-//! through a sparse element pointer, which a cute-rs [`Tensor`](crate::Tensor)
-//! does not have, so the descriptor fragment is made from compressed A in
-//! stored elements, `(MMA_M, K / 2)` per MMA
+//! K)` tile has one k-block per MMA). CuTe DSL addresses that logical K
+//! through a tensor of a sparse element type
+//! ([`get_sparse_elem_type`](crate::get_sparse_elem_type)`(2, 1, ab)`), which here is a
+//! [`SparseTensor`](crate::SparseTensor):
+//! [`ThrMma::partition_a_sparse`](crate::ThrMma::partition_a_sparse)
+//! partitions it and
+//! [`TiledMma::make_fragment_a_sparse`](crate::TiledMma::make_fragment_a_sparse)
+//! makes the descriptor fragment from the partition or from A in the MMA
+//! shape. A type other than 2 logical elements in 1 physical one of the
+//! atom's A type panics. A plain [`Tensor`](crate::Tensor) holds stored
+//! elements, so [`make_fragment_a`](crate::TiledMma::make_fragment_a) takes
+//! compressed A, `(MMA_M, K / 2)` per MMA
 //! ([`make_sparse_smem_layout_a`](crate::utils::sm100::make_sparse_smem_layout_a)'s
-//! layout), the dense descriptor of the compressed tile; `make_fragment_a`
-//! of a logical-K partition of a plain tensor panics. The metadata, one 4-bit field per group of four (the
+//! layout), and gives the same fragment; it panics for a logical-K partition
+//! of a plain tensor.
+//! The metadata, one 4-bit field per group of four (the
 //! position of the first kept value in bits 0-1, of the second in bits
 //! 2-3, the first lower), lives in tensor memory in the layout of
 //! [`make_sparse_tmem_layout_e`](crate::utils::sm100::make_sparse_tmem_layout_e)

@@ -509,9 +509,9 @@ What the differences were, and what is left:
 * **The sparse A operand of tcgen05 (45, now the same):** CuTe DSL counts A in logical
   elements of a sparse type, `(128,32)` for K = 32, where cute-rs partitioned compressed A as
   a plain tensor of the stored type, `(M, K/2)`. The tcgen05 sparse atoms now partition A in
-  logical K as CuTe DSL does; the PTX of the sparse kernels is unchanged. What cute-rs still
-  lacks is a sparse-typed tensor to make a descriptor from (CuTe DSL's `make_fragment_A` of
-  one), which no recorded case uses.
+  logical K as CuTe DSL does; the PTX of the sparse kernels is unchanged. A sparse-typed A
+  (`SparseTensor`) goes through `ThrMma::partition_a_sparse` and
+  `TiledMma::make_fragment_a_sparse`, which make the fragment the compressed route makes.
 * **Settled on a B200 (3):** the accumulator of an M = 64, one-CTA tcgen05 MMA with A in tensor
   memory, over more than one MMA tile. cute-rs put the second tile in lanes 16 to 31 (C++
   CuTe's interleaved `tmem_frg_1sm`), CuTe DSL in the columns after the first. The device

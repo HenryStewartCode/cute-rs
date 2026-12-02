@@ -5,6 +5,9 @@ edition = "2024"
 description = "FlashInfer's LLM-serving kernels (attention, sampling, normalisation, RoPE, ...) ported to cute-rs."
 license = "Apache-2.0 AND BSD-3-Clause"
 repository = "https://github.com/HenryStewartCode/cute-rs"
+readme = "README.md"
+keywords = ["gpu", "cuda", "llm", "attention", "inference"]
+categories = ["science", "hardware-support"]
 
 [lib]
 name = "flashinfer"
@@ -15,4 +18,5 @@ path = "src/lib.rs"
 cuda = ["cute-rs/cuda"]
 
 [dependencies]
-cute-rs = { path = ".." }
+# The version is what a published crate depends on; the path is used inside this repository.
+cute-rs = { path = "..", version = "0.1.0" }

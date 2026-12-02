@@ -27,7 +27,7 @@ use cute::tcgen05::{
     SmemLayoutAtomKind, SparseMetadataFormat,
 };
 use cute::utils::sm100::{
-    make_smem_layout_b, make_sparse_e_dtype, make_sparse_gmem_layout_e, make_sparse_smem_layout_a,
+    make_smem_layout_b, make_sparse_a_dtype, make_sparse_e_dtype, make_sparse_gmem_layout_e, make_sparse_smem_layout_a,
     make_sparse_smem_layout_e, make_sparse_tmem_layout_e,
 };
 
@@ -111,9 +111,20 @@ fn fill(g: &Tensor<u8>, s: &Tensor<u8>, row0: Int32, rows: usize, kb: usize) {
     });
 }
 
+/// The stored-element tensor `sa` as a tensor of sparse elements over logical K.
+fn sparse_a<T: Numeric>(sa: &Tensor<T>, fmt: Fmt) -> SparseTensor<T> {
+    let ty = make_sparse_a_dtype(fmt.dtype());
+    recast_tensor_sparse::<T, T>(sa, ty)
+}
+
 /// The tile `C = A B^T` for 2:4-sparse A, C `(m, n)` row-major Float32, by one CTA or a CTA
 /// pair of four warps each.
 fn sp_kernel<T: Numeric>(name: &str, c: Case, fault: Fault) -> Kernel {
+    sp_kernel_route::<T>(name, c, fault, false)
+}
+
+/// [`sp_kernel`] with A's descriptor fragment made from a sparse-typed tensor when `typed`.
+fn sp_kernel_route<T: Numeric>(name: &str, c: Case, fault: Fault, typed: bool) -> Kernel {
     let atom = atom_of(c);
     let kb = atom.shape_mnk()[2];
     let Case { m, n, pair, fmt, fields, target } = c;
@@ -167,7 +178,7 @@ fn sp_kernel<T: Numeric>(name: &str, c: Case, fault: Fault) -> Kernel {
         let te = make_tensor(tmem8.clone() + (4 * e_col) as i32, te_bytes);
         let acc =
             make_tensor(tmem.clone(), mma.make_fragment_c::<f32>(&mma.partition_shape_c((m, n))).layout().clone());
-        let fa = mma.make_fragment_a(&sa);
+        let fa = if typed { mma.make_fragment_a_sparse(&sparse_a(&sa, fmt)) } else { mma.make_fragment_a(&sa) };
         let fb = mma.make_fragment_b(&sb);
         if_(warp.eq(0) & leader, || {
             let catom = make_copy_atom::<u8>(Cp128x128bOp::new(group));
@@ -491,4 +502,81 @@ fn a_is_partitioned_in_logical_k() {
         });
     });
     assert!(e.contains("logical K") && e.contains("make_sparse_smem_layout_a"), "{e}");
+}
+
+/// The fragment from a sparse-typed A is the one the compressed route makes, for a whole MMA-shaped
+/// tile and for the partition of an `(M, K)` tile in logical K.
+fn fragments_agree<T: Numeric>(c: Case) {
+    let atom = atom_of(c);
+    let Case { m, n, pair, fmt, .. } = c;
+    let name = format!("sp_fragments_{m}_{n}_{:?}", fmt);
+    Kernel::builder(&name).block_dim([128, 1, 1]).target(c.target).build(move || {
+        let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
+        let layout = make_sparse_smem_layout_a(&mma, (m, n, K), fmt.dtype(), 1, 2);
+        let sa = make_smem_tensor_aligned::<T>(layout, 1024).slice((.., .., .., 0));
+        let compressed = mma.make_fragment_a(&sa);
+        let typed = mma.make_fragment_a_sparse(&sparse_a(&sa, fmt));
+        assert_eq!(typed.layout(), compressed.layout(), "{name}");
+        assert_eq!(format!("{typed:?}"), format!("{compressed:?}"), "{name}");
+        // The partition of an (M, K) logical tile, K / 2 stored per row, is the same fragment.
+        let atom = tcgen05::make_smem_layout_atom::<T>(if fmt.bytes() == 1 {
+            SmemLayoutAtomKind::K_SW64
+        } else {
+            SmemLayoutAtomKind::K_SW128
+        });
+        let stored = make_smem_tensor_aligned::<T>(tile_to_shape_swizzled(&atom, (m, K / 2)), 1024);
+        let tile = sparse_a(&stored, fmt);
+        let part = mma.get_slice(0).partition_a_sparse(&tile);
+        let from_part = mma.make_fragment_a_sparse(&part);
+        assert_eq!(from_part.layout(), compressed.layout(), "{name}");
+        assert_eq!(format!("{from_part:?}"), format!("{compressed:?}"), "{name}");
+        let _ = pair;
+    });
+}
+
+#[test]
+fn sparse_typed_fragments_equal_the_compressed_route() {
+    fragments_agree::<F16>(case(128, 64, Fmt::F16));
+    fragments_agree::<F8E4M3FN>(case(128, 64, Fmt::E4M3));
+    fragments_agree::<F16>(Case { pair: true, ..case(256, 64, Fmt::F16) });
+    fragments_agree::<F8E4M3FN>(Case { pair: true, ..case(256, 64, Fmt::E4M3) });
+}
+
+#[test]
+fn sparse_typed_kernel_equals_the_compressed_kernel() {
+    let c = case(128, 64, Fmt::F16);
+    let plain = sp_kernel::<F16>("sp_route", c, Fault::None);
+    let typed = sp_kernel_route::<F16>("sp_route", c, Fault::None, true);
+    assert_eq!(plain.to_mlir(), typed.to_mlir());
+    if let Some(tc) = Toolchain::discover() {
+        let opts = CompileOptions::new().gpu_arch(Arch::Sm100a);
+        let (p, t) = (plain.compile_with(&tc, &opts).unwrap(), typed.compile_with(&tc, &opts).unwrap());
+        assert_eq!(p.ptx(), t.ptx());
+    }
+    let h = host(c, 11);
+    let e = metadata_image(c, &h.codes);
+    let (mut a, mut b) = (args(c, &h, &e), args(c, &h, &e));
+    plain.simulate(launch(c), &mut a).unwrap();
+    typed.simulate(launch(c), &mut b).unwrap();
+    assert_eq!(a[3].to_vec::<f32>(), b[3].to_vec::<f32>());
+}
+
+#[test]
+fn a_sparse_type_of_the_wrong_kind_panics() {
+    fn wrong<T: Numeric>(ty: SparseElemType) -> String {
+        panic_text(move || {
+            Kernel::builder("sp_wrong_type").block_dim([128, 1, 1]).build(move || {
+                let c = case(128, 64, Fmt::F16);
+                let mma = make_tiled_mma(atom_of(c), Layout::col_major((1, 1, 1)));
+                let layout = make_sparse_smem_layout_a(&mma, (128, 64, K), c.fmt.dtype(), 1, 2);
+                let sa = make_smem_tensor_aligned::<T>(layout, 1024).slice((.., .., .., 0));
+                let _ = mma.make_fragment_a_sparse(&SparseTensor::new(ty, &sa.ptr(), sa.layout().clone()));
+            });
+        })
+    }
+    // A ratio of 4 to 1, and a physical type that is not the atom's.
+    let e = wrong::<F16>(get_sparse_elem_type(4, 1, DType::F16));
+    assert!(e.contains("cute: tcgen05.MmaF16BF16SparseOp") && e.contains("make_fragment_a_sparse"), "{e}");
+    let e = wrong::<BF16>(get_sparse_elem_type(2, 1, DType::BF16));
+    assert!(e.contains("cute: tcgen05.MmaF16BF16SparseOp"), "{e}");
 }
