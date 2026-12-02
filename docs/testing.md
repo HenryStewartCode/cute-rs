@@ -861,11 +861,18 @@ Each successful `Kernel::simulate` (or `simulate_with`) then compiles the kernel
 runs it there on the arguments as they were before the simulation, and appends one line to
 the log: `SAME` when every buffer equals the simulator's bit for bit, `DIFF` with the
 argument, the number of differing elements and (for floats) the largest difference, `SKIP`
-when the device cannot run the kernel (with the reason), or `FAIL` when the launch failed. A
-`RUN` line is written before each launch, so a kernel that never returns on the device is
-the last line of the log (the run waits on it: there is no time limit, so end that test and
-run the rest). Nothing panics, and the tests' own results are unchanged, so the
-whole simulator suite becomes a check of the simulator's model of that GPU.
+when the device cannot run the kernel (with the reason), or `FAIL` when the launch failed.
+Nothing panics, and the tests' own results are unchanged, so the whole simulator suite
+becomes a check of the simulator's model of that GPU.
+
+A kernel that never returns on the device cannot be cancelled, and every later launch waits
+behind it. A launch with no answer after `CUTE_RS_CROSSCHECK_TIMEOUT` seconds (60 by
+default, 0 for no limit) gets a `HANG` line and the process ends, which loses the rest of
+that test binary. A second run of the same command into the same log skips the kernels with
+a `HANG` line and so covers what the first run lost; use `--no-fail-fast` so the other test
+binaries run. (The limit was added after the runs below and has not run on a GPU yet: its
+timer and its reading of the log are tested, the ending of a process with a kernel still
+running is not.)
 (`cute::cuda::crosscheck` describes what can legitimately differ.)
 
 `CUTE_RS_CROSSCHECK_DUMP=<directory>` also saves the buffers of every kernel that differs
@@ -1551,8 +1558,8 @@ None of the differences is an error. They are of these kinds:
 
 One kernel never finishes on the device: `no_back_pressure` of `tests/schedules.rs`, which is
 faulty on purpose (its producer laps the consumer, which the test shows the simulator
-reporting). The cross-check has no time limit, so that test file was run test by test with
-one.
+reporting). The cross-check had no time limit then, so that test file was run test by test
+with one.
 
 **Again on 2026-11-29.** The core package's suite was cross-checked again on an H100, with the
 simulator as corrected since: 18,924 runs identical, 707 different, 142 failed to launch and
@@ -1645,8 +1652,8 @@ below): 18,666 of 19,339 kernel runs gave the simulator's buffers exactly, 672 d
 failed to launch (a kernel oversized on purpose) and 2,922 were skipped for instructions the
 card lacks. One kernel never returns on the device, as on the H100: `no_back_pressure` of
 `tests/schedules.rs`, whose pipeline is wrong on purpose and which the simulator completes
-under its default schedule. The comparison has no time limit, so the two tests that launch it
-were stopped by hand. Test for test against the B200 and H100 runs, the differences are of
+under its default schedule. The comparison had no time limit then, so the two tests that
+launch it were stopped by hand. Test for test against the B200 and H100 runs, the differences are of
 the known kinds (approximate functions, fused multiply-adds, sums whose order is not fixed,
 kernels that are racy on purpose, the compiler-pattern reproducers) but for one.
 

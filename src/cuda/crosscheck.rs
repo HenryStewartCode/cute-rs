@@ -12,16 +12,23 @@
 //!   and, for floating-point buffers, the largest absolute and relative difference;
 //! * `SKIP`: the kernel did not run on the device, with the reason (the device cannot run the
 //!   architecture the kernel was built for, or the compile or the load failed);
-//! * `FAIL`: the launch itself failed.
+//! * `FAIL`: the launch itself failed;
+//! * `HANG`: the device gave no answer within the time limit.
 //!
-//! A `RUN` line is written before each launch, so a kernel that never returns on the device
-//! can be found from the last line of the log (there is no time limit: the run waits on such a
-//! kernel until its test is ended). Nothing here panics and the simulation's own
-//! result is returned unchanged, so a whole simulator test suite can be run against a GPU:
+//! Nothing here panics and the simulation's own result is returned unchanged, so a whole
+//! simulator test suite can be run against a GPU:
 //!
 //! ```text
-//! CUTE_RS_CROSSCHECK_GPU=/tmp/crosscheck.log cargo test --release --features cuda
+//! CUTE_RS_CROSSCHECK_GPU=/tmp/crosscheck.log cargo test --release --features cuda --no-fail-fast
 //! ```
+//!
+//! A kernel can be correct under the schedule the simulator ran and still never return on the
+//! device, and CUDA has no call that cancels a running kernel. So a launch that has not
+//! returned after `CUTE_RS_CROSSCHECK_TIMEOUT` seconds (60 without the variable; 0 for no
+//! limit) gets a `HANG` line and the process is ended, which ends that test binary. A later
+//! run into the same log does not launch a kernel with a `HANG` line again (a `SKIP` line
+//! says so), so running the same command a second time covers what the first one lost. A
+//! `RUN` line is written before each launch, one launch at a time.
 //!
 //! `CUTE_RS_CROSSCHECK_DUMP=<directory>` also saves the buffers of every kernel that differs
 //! (before the run, after the device and after the simulator), for looking at afterwards;
@@ -67,9 +74,11 @@
 //!   device's NaN keeps its sign and payload.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::Write;
 use std::panic::Location;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 use super::CudaContext;
 use crate::ir::DType;
@@ -103,6 +112,60 @@ fn toolchain() -> Option<&'static Toolchain> {
     TOOLCHAIN.get_or_init(Toolchain::discover).as_ref()
 }
 
+/// `CUTE_RS_CROSSCHECK_TIMEOUT`: the seconds a launch may take (60 without it; 0 for no limit).
+fn time_limit() -> Option<Duration> {
+    static LIMIT: OnceLock<Option<Duration>> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let seconds = std::env::var("CUTE_RS_CROSSCHECK_TIMEOUT").ok().and_then(|s| s.trim().parse::<f64>().ok());
+        Some(seconds.unwrap_or(60.0)).filter(|s| *s > 0.0).and_then(|s| Duration::try_from_secs_f64(s).ok())
+    })
+}
+
+/// Calls `late` from another thread unless it is dropped within `limit`.
+struct Watch {
+    _armed: mpsc::Sender<()>,
+}
+
+fn watch(limit: Option<Duration>, late: impl FnOnce() + Send + 'static) -> Option<Watch> {
+    let limit = limit?;
+    let (armed, dropped) = mpsc::channel::<()>();
+    let waiting = move || {
+        if dropped.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+            late()
+        }
+    };
+    std::thread::Builder::new().name("crosscheck-watch".into()).spawn(waiting).ok()?;
+    Some(Watch { _armed: armed })
+}
+
+/// The tags of the `HANG` lines of a log.
+fn hung_tags(log: &str) -> HashSet<String> {
+    log.lines()
+        .filter_map(|l| l.strip_prefix("HANG ")?.split_once(HANG_SUFFIX))
+        .map(|(tag, _)| tag.to_string())
+        .collect()
+}
+
+const HANG_SUFFIX: &str = ": no answer";
+
+/// The kernels an earlier run into this log got no answer from.
+fn hung_before() -> &'static HashSet<String> {
+    static HUNG: OnceLock<HashSet<String>> = OnceLock::new();
+    HUNG.get_or_init(|| hung_tags(&log_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()))
+}
+
+/// The device is still running `tag` after `limit`. A running kernel cannot be cancelled and
+/// everything launched after it waits behind it, so the process ends.
+fn give_up(tag: &str, limit: Duration) -> ! {
+    let seconds = limit.as_secs_f64();
+    log(&format!("HANG {tag}{HANG_SUFFIX} from the device in {seconds} s"));
+    eprintln!(
+        "cute-rs: the device gave no answer for {tag} in {seconds} s (CUTE_RS_CROSSCHECK_TIMEOUT). A running \
+         kernel cannot be cancelled, so this process ends; a second run into the same log skips this kernel."
+    );
+    std::process::abort()
+}
+
 thread_local! {
     /// This thread's handle on device 0's primary context.
     static CONTEXT: RefCell<Option<Result<CudaContext, String>>> = const { RefCell::new(None) };
@@ -115,6 +178,9 @@ pub(crate) fn run(kernel: &Kernel, cfg: LaunchConfig, before: Vec<KernelArg>, si
     let tag = format!("{} [{}] {}:{}", kernel.name(), thread.name().unwrap_or("?"), at.file(), at.line());
     if let Some(dir) = replay_dir() {
         return replay(dir, kernel.name(), &tag, &before, sim);
+    }
+    if hung_before().contains(&tag) {
+        return log(&format!("SKIP {tag}: no answer from the device in an earlier run (its HANG line in this log)"));
     }
     let Some(toolchain) = toolchain() else { return log(&format!("SKIP {tag}: no mlir-opt")) };
     CONTEXT.with(|slot| {
@@ -148,8 +214,18 @@ pub(crate) fn run(kernel: &Kernel, cfg: LaunchConfig, before: Vec<KernelArg>, si
         };
         let inputs = dump_dir().map(|_| before.clone());
         let mut gpu = before;
-        log(&format!("RUN  {tag}"));
-        if let Err(e) = ctx.launch(kernel, &function, cfg, &mut gpu) {
+        // One launch at a time (they queue on the device's default stream anyway), so the
+        // kernel a time limit names is the one the device is running.
+        static LAUNCH: Mutex<()> = Mutex::new(());
+        let launched = {
+            let _one = LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
+            log(&format!("RUN  {tag}"));
+            let limit = time_limit();
+            let late = tag.clone();
+            let _watch = watch(limit, move || give_up(&late, limit.unwrap_or_default()));
+            ctx.launch(kernel, &function, cfg, &mut gpu)
+        };
+        if let Err(e) = launched {
             return log(&format!("FAIL {tag}: launch: {}", first_line(&e.to_string())));
         }
         match compare(&gpu, sim) {
@@ -302,4 +378,29 @@ fn float_gap(elem: DType, gpu: &[u8], sim: &[u8], differing: &[usize], width: us
         rel = rel.max(d / s.abs().max(f64::MIN_POSITIVE));
     }
     Some((abs, rel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watch_calls_only_after_its_limit() {
+        let (tx, rx) = mpsc::channel();
+        let late = tx.clone();
+        let kept = watch(Some(Duration::from_millis(20)), move || late.send("late").unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok("late"));
+        drop(kept);
+        // Dropped in time, the watching thread ends and drops its sender unused.
+        drop(watch(Some(Duration::from_secs(3600)), move || tx.send("late").unwrap()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Disconnected));
+        assert!(watch(None, || unreachable!()).is_none());
+    }
+
+    #[test]
+    fn hang_lines_name_the_kernels_to_skip() {
+        let log = "RUN  a [t::one] tests/x.rs:3\nSAME a [t::one] tests/x.rs:3\nRUN  b [t::two] tests/x.rs:9\n\
+                   HANG b [t::two] tests/x.rs:9: no answer from the device in 60 s\nSKIP c [t] tests/x.rs:12: load: x\n";
+        assert_eq!(hung_tags(log), HashSet::from(["b [t::two] tests/x.rs:9".to_string()]));
+    }
 }

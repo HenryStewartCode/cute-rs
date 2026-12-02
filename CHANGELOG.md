@@ -128,6 +128,10 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Added
 
+- A time limit in the comparison of the simulator with a GPU (`CUTE_RS_CROSSCHECK_GPU`): a
+  launch with no answer after `CUTE_RS_CROSSCHECK_TIMEOUT` seconds (60 by default) gets a
+  `HANG` line in the log and the process ends, as a running kernel cannot be cancelled; a
+  second run into the same log skips that kernel. Not yet run on a GPU.
 - From a B200 on 2026-12-01 (`docs/testing.md`): 95 more output runs compared with CuTe DSL's
   builds (83 identical, 12 by rounding), the FlashInfer Blackwell prefill check (43 cases, all
   within their rule), the speed table with `elect.sync`, and the probes of scale-factor columns
