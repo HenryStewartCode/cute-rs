@@ -272,6 +272,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- The README is shorter and written for a first visit: the demos and how to run them first,
+  then a summary of what has been checked. Its full tables of comparisons, known gaps and
+  sizes are in the new `docs/evidence.md`.
 - `docs/limitations.md` agrees with the hardware runs again: it said that no SM90 or Blackwell
   GPU had run the Hopper and Blackwell instructions, that the launcher had run on one GPU, and
   that cluster barriers and the block-scaled `mma.sync` forms were missing. Each such statement
