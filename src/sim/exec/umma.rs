@@ -65,7 +65,7 @@
 //!   ISA's metadata layouts for 128 rows per CTA, written as a formula
 //!   here ([`sparse_meta_place`]) and not from the library's layouts; the
 //!   ISA figures could not be checked when this was written.
-//! * **Prims forms**. An MMA from `cute::prims` is
+//! * **Prims forms**. An MMA from `cute_rs::prims` is
 //!   issued by each thread that executes it (inside `elect_one`), with no
 //!   convergence or uniformity rule. `.ws` (weight stationary) writes D by
 //!   the data-path layouts of CuTe C++'s `UMMA::tmem_frg_ws` (Layout G for

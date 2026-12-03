@@ -5,7 +5,7 @@
 //! groups 4, 8 and 16, page sizes, one CTA per sequence and the multi-block path (partials
 //! merged by the last CTA), sliding window and attention sinks.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::xqa::*;
 
 fn check(p: &Problem, nb_sub: usize) {

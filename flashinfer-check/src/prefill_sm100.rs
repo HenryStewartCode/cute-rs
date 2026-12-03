@@ -50,8 +50,8 @@ pub fn run_simulated(case: &Case, num_ctas: usize) -> Res<()> {
 
 /// On the device: a B200.
 pub fn run(gpu: &'static Gpu, case: &Case) -> Res<()> {
-    use cute::cuda::DeviceArg;
-    use cute::prelude::*;
+    use cute_rs::cuda::DeviceArg;
+    use cute_rs::prelude::*;
     use flashinfer::prefill_sm100::gpu::Kernels;
     use std::cell::RefCell;
 

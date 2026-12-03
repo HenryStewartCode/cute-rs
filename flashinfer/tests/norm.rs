@@ -3,7 +3,7 @@
 //! RMSNorm and fused add + RMSNorm on the simulator (with cute-rs's race and alignment
 //! checks) against the f64 reference, for Float16 and BFloat16, and the PTX they lower to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::norm::*;
 
 /// Rows that are a whole number of rounds (`d = 1024`, 128 threads), a partial last round

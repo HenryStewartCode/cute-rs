@@ -13,11 +13,11 @@ use blackwell_mixed_input_gemm::{
     MIXED_K_MAJOR_CONVERT, MIXED_K_MAJOR_SCALE, MIXED_M_MAJOR_2CTA, MIXED_M_MAJOR_2CTA_SCALE, MIXED_M_MAJOR_CONVERT,
     MIXED_M_MAJOR_SCALE, MixedInputGemm, run, run_with,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, OperandSource, Repetition, St16x256bOp, St32x32bOp};
-use cute::utils::LayoutEnum;
-use cute::utils::mixed_input_helpers::{self, *};
-use cute::utils::sm100::{Sm100TmaLoadOp, make_trivial_tiled_mma};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, OperandSource, Repetition, St16x256bOp, St32x32bOp};
+use cute_rs::utils::LayoutEnum;
+use cute_rs::utils::mixed_input_helpers::{self, *};
+use cute_rs::utils::sm100::{Sm100TmaLoadOp, make_trivial_tiled_mma};
 
 const K: OperandMajorMode = OperandMajorMode::K;
 const MN: OperandMajorMode = OperandMajorMode::MN;
@@ -476,8 +476,8 @@ fn epilog_gmem_copy_and_partition_shapes() {
     let _ = Kernel::builder("mixed_epilog_partitions").block_dim([128, 1, 1]).target(Arch::Sm100a).build(|| {
         let c = param_tensor_aligned::<f32>("c", Layout::new((256, 128), (128, 1)), 32);
         let s_c = make_smem_tensor_aligned::<f32>(Layout::new((64, 32), (32, 1)), 1024);
-        let (tma_atom_c, tma_tensor_c): (CopyAtom<f32>, Tensor<Ident>) = cute::cpasync::make_tiled_tma_atom(
-            cute::cpasync::CopyBulkTensorTileS2GOp,
+        let (tma_atom_c, tma_tensor_c): (CopyAtom<f32>, Tensor<Ident>) = cute_rs::cpasync::make_tiled_tma_atom(
+            cute_rs::cpasync::CopyBulkTensorTileS2GOp,
             &c,
             s_c.layout().clone(),
             (64, 32),

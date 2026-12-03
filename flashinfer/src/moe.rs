@@ -68,7 +68,7 @@
 //! `examples/moe.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`, on the
 //! GPU against the f64 reference, then benchmarks it on FlashInfer's benchmark shapes.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::gemm::Tile;
 pub use crate::norm::Dtype;
@@ -189,8 +189,8 @@ fn mainloop<AB: Numeric>(
 
 /// `silu(x) = x / (1 + exp(-x))` with `ex2.approx.ftz` and a fast divide.
 fn silu(x: Float32) -> Float32 {
-    let e = cute::math::exp2(x * Float32::from(-std::f32::consts::LOG2_E), true);
-    cute::math::div(x, e + Float32::from(1.0f32), true)
+    let e = cute_rs::math::exp2(x * Float32::from(-std::f32::consts::LOG2_E), true);
+    cute_rs::math::div(x, e + Float32::from(1.0f32), true)
 }
 
 /// A MoE layer's sizes.
@@ -476,8 +476,8 @@ fn route_of<T: Numeric>(routing: Routing, score: ScoreType, num_experts: usize, 
         let token = block_idx().x * ROUTE_WARPS as i32 + warp_idx();
         let ninf = Float32::from(f32::NEG_INFINITY);
         let one = Float32::from(1.0f32);
-        let exp = |x: Float32| cute::math::exp2(x * Float32::from(std::f32::consts::LOG2_E), true);
-        let sig = |v: Float32| cute::math::div(one, one + exp(Float32::from(0.0f32) - v), true);
+        let exp = |x: Float32| cute_rs::math::exp2(x * Float32::from(std::f32::consts::LOG2_E), true);
+        let sig = |v: Float32| cute_rs::math::div(one, one + exp(Float32::from(0.0f32) - v), true);
         if_(token.lt(num_tokens), || {
             let base = lane * c as i32;
             let row = token * e_n as i32;
@@ -511,14 +511,14 @@ fn route_of<T: Numeric>(routing: Routing, score: ScoreType, num_experts: usize, 
                     } else {
                         warp_reduction_sum(local, 32)
                     };
-                    picks.iter().map(|p| cute::math::div(p.1, denom, true)).collect()
+                    picks.iter().map(|p| cute_rs::math::div(p.1, denom, true)).collect()
                 }
                 Routing::Renormalize => {
                     topk(x.clone(), &x);
                     let top = picks[0].1;
                     let ex: Vec<Float32> = picks.iter().map(|p| exp(p.1 - top)).collect();
                     let sum = ex.iter().skip(1).fold(ex[0], |a, &b| a + b);
-                    ex.iter().map(|&e| cute::math::div(e, sum, true)).collect()
+                    ex.iter().map(|&e| cute_rs::math::div(e, sum, true)).collect()
                 }
                 Routing::DeepSeekV3 { n_group, topk_group } => {
                     let g = e_n / n_group;
@@ -555,7 +555,7 @@ fn route_of<T: Numeric>(routing: Routing, score: ScoreType, num_experts: usize, 
                     let masked: Vec<Float32> = (0..c).map(|j| select(mine & valid[j], b[j], ninf)).collect();
                     topk(masked, &s);
                     let sum = picks.iter().skip(1).fold(picks[0].1, |a, p| a + p.1);
-                    let k = cute::math::div(scale, sum + Float32::from(1e-20f32), true);
+                    let k = cute_rs::math::div(scale, sum + Float32::from(1e-20f32), true);
                     picks.iter().map(|p| p.1 * k).collect()
                 }
                 Routing::TopK => {
@@ -573,7 +573,7 @@ fn route_of<T: Numeric>(routing: Routing, score: ScoreType, num_experts: usize, 
                         picks.iter().map(|p| p.1).collect()
                     } else {
                         let sum = picks.iter().skip(1).fold(picks[0].1, |a, p| a + p.1);
-                        let k = cute::math::div(one, sum + Float32::from(1e-20f32), true);
+                        let k = cute_rs::math::div(one, sum + Float32::from(1e-20f32), true);
                         picks.iter().map(|p| p.1 * k).collect()
                     }
                 }
@@ -587,7 +587,7 @@ fn route_of<T: Numeric>(routing: Routing, score: ScoreType, num_experts: usize, 
                         .collect();
                     topk(b, &s);
                     let sum = picks.iter().skip(1).fold(picks[0].1, |a, p| a + p.1);
-                    let k = cute::math::div(scale, sum + Float32::from(1e-20f32), true);
+                    let k = cute_rs::math::div(scale, sum + Float32::from(1e-20f32), true);
                     picks.iter().map(|p| p.1 * k).collect()
                 }
             };
@@ -1281,9 +1281,9 @@ pub mod gpu {
     use std::error::Error;
     use std::rc::Rc;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, DeviceBuffer};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, DeviceBuffer};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Dtype, MoeShape, Problem, RouteProblem, Tile, buf, buffer_lens, pipeline};
 
@@ -1457,7 +1457,7 @@ pub mod gpu {
         let ctx = ks.ctx;
         let only: Option<Vec<usize>> =
             std::env::var("MOE_STEPS").ok().map(|v| v.split(',').map(|x| x.trim().parse().unwrap()).collect());
-        let run = |st: &cute::cuda::CudaStream<'_>, all: bool| -> Result<(), Box<dyn Error>> {
+        let run = |st: &cute_rs::cuda::CudaStream<'_>, all: bool| -> Result<(), Box<dyn Error>> {
             for (i, (l, launch, args)) in loaded.iter().enumerate() {
                 if all || only.as_ref().is_none_or(|o| o.contains(&i)) {
                     ctx.launch_builder(&l.0, &l.1, *launch).stream(st).args(args).submit()?;
@@ -1471,7 +1471,7 @@ pub mod gpu {
         Ok(match time {
             Some(iterations) => {
                 let opts = BenchmarkOptions::new().warmup_iterations(3).iterations(iterations).use_cuda_graphs(true);
-                Some(benchmark(&stream, &opts, &mut |st: &cute::cuda::CudaStream<'_>, _w: usize| run(st, false))?)
+                Some(benchmark(&stream, &opts, &mut |st: &cute_rs::cuda::CudaStream<'_>, _w: usize| run(st, false))?)
             }
             None => None,
         })
@@ -1492,7 +1492,7 @@ pub mod gpu {
         let mut args: Vec<DeviceArg> = bufs.iter().map(DeviceArg::Buffer).collect();
         args.extend(host[4..].iter().cloned().map(DeviceArg::Scalar));
         let launch = p.launch();
-        let mut go = |st: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut go = |st: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&l.0, &l.1, launch).stream(st).args(&args).submit()?;
             Ok(())
         };

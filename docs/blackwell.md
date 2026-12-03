@@ -69,14 +69,14 @@ checked assembler.
 
 ## SM120 block-scaled warp MMAs
 
-`cute::warp::{MmaMXF4Op, MmaMXF4NVF4Op, MmaMXF8Op, MmaMXF8F6F4Op}` issue the GeForce Blackwell
+`cute_rs::warp::{MmaMXF4Op, MmaMXF4NVF4Op, MmaMXF8Op, MmaMXF8F6F4Op}` issue the GeForce Blackwell
 `mma.sync ... .block_scale` forms (sm_120a/sm_121a with PTX 8.7, the sm_120f family with 8.8):
 MXF4 and NVFP4 at m16n8k64, MXF8 and the mixed FP4 x FP8 pairs (`MXF8F6F4_SUPPORTED_PAIRS`) at
 m16n8k32, all accumulating in Float32. `gemm` takes each operand with its scale factors,
 `gemm(&mma, &d, (&a, &sfa), (&b, &sfb), &c)` (CuTe DSL's `[a, sfa]` lists), or reads them from the
-atom's `Field::SFA`/`SFB` (`set_tensor`). `cute::utils::sm120` has `get_permutation_mnk`,
+atom's `Field::SFA`/`SFB` (`set_tensor`). `cute_rs::utils::sm120` has `get_permutation_mnk`,
 `thrfrg_sfa/sfb`, `partition_fragment_sfa/sfb` (plus `partition_sfa/sfb` for the matching source
-view), `get_layout_sfa_tv/sfb_tv` and `sm120_get_smem_store_op`; `cute::utils` has
+view), `get_layout_sfa_tv/sfb_tv` and `sm120_get_smem_store_op`; `cute_rs::utils` has
 `sm120_make_smem_layout_sfa/sfb`. The FP4 operand of the mixed form is an `F4E2M1FN` fragment like
 the others; `gemm` puts it in the 8-bit containers the instruction reads (CuTe DSL kernels shift
 the bytes themselves). The MMA lowers to `nvvm.mma.block_scale` (LLVM 22) or, with
@@ -169,7 +169,7 @@ Not covered: a multi-consumer kernel on a cluster (its signalling is checked, no
 | `tcgen05.Cp128x256bOp`, `Cp128x128bOp`, `Cp4x256bOp`, `Cp4x32x128bOp`, `Cp2x64x128b0213Op`, `Cp2x64x128b0123Op` (`cta_group`, `broadcast_factor`) | `tcgen05::Cp128x256bOp::new(CtaGroup::ONE)` and peers (`broadcast_factor()`), into `CopyOp::TmemCp`; `make_copy_atom::<T>(op)` (8-, 16- or 32-bit `T`). `copy(atom, desc_tensor, tmem)` is called by a converged warp and elects the lane that issues each `tcgen05.cp.cta_group::{1,2}.<shape>` (inline PTX; do not wrap it in `elect_one`); completion through `tcgen05::commit` |
 | `tcgen05.make_s2t_copy(atom, tmem_tensor)`, `tcgen05.get_s2t_smem_desc_tensor(atom, smem_tensor)` | `tcgen05::make_s2t_copy(&atom, &tmem)` (CuTe C++'s `make_utccp_copy`, after `filter_zeros`; one thread per CTA of the group, `get_slice(0)`) and `tcgen05::get_s2t_smem_desc_tensor(&tiled, &partitioned_smem)` (`get_utccp_smem_desc_tensor`: the core matrices checked as a canonical K-major UMMA layout, descriptors in 16-byte steps; 15-bit fields on sm_107) |
 | `tcgen05.append_s2t_broadcast_mode(op, smem_tensor)` | `tcgen05::append_s2t_broadcast_mode(op, &smem)`: `((MN..., b:0), K)` for the broadcast ops, the tensor unchanged otherwise; panics (CuTe DSL's `ValueError`) for a non-S2T op or a mode 0 that is not `(MN, K)`. A broadcast copy whose partitioned source lacks the zero-stride mode is refused, naming it |
-| `cutlass.block.block_copy(tiled_copy, src, dst, **kwargs)`, `cutlass.utils.block.block_copy` (deprecated) | `cute::block::block_copy(&atom_or_tiled_copy, &src, &dst, CopyArgs)` (`cute::utils::block::block_copy` deprecated): TMA atoms through `tma_partition` for one CTA, S2T tiled copies through slice 0 and the descriptor view (a broadcast copy's source gets its broadcast mode back after `filter_zeros`). `tma_multicast` is not supported |
+| `cutlass.block.block_copy(tiled_copy, src, dst, **kwargs)`, `cutlass.utils.block.block_copy` (deprecated) | `cute_rs::block::block_copy(&atom_or_tiled_copy, &src, &dst, CopyArgs)` (`cute_rs::utils::block::block_copy` deprecated): TMA atoms through `tma_partition` for one CTA, S2T tiled copies through slice 0 and the descriptor view (a broadcast copy's source gets its broadcast mode back after `filter_zeros`). `tma_multicast` is not supported |
 
 The simulator (`src/sim/exec/tmem_cp.rs`) decodes each descriptor with `UmmaOperandMap`, writes
 TMEM by the PTX shapes (the broadcast forms replicate each row into 2 or 4 lane quadrants),
@@ -220,7 +220,7 @@ through mlir-opt only.
 | `tcgen05.SM107MmaFP8Op(a_dtype, b_dtype, acc_dtype, instruction_shape, cta_group, a_src, a_major_mode, b_major_mode, a_collector_op, b_collector_op)` | `tcgen05::SM107MmaFP8Op::new(...)`: `.kind::f8f6f4`, E4M3/E5M2 each, Float16 or Float32 accumulator, K = 64 (the default; instruction-descriptor bit 29) or 32; M 64/128 on one CTA, 128/256 on a pair; MN-major A and B allowed |
 | `tcgen05.SM107BlockScaledMmaMXF8F6F4Op(a_dtype, b_dtype, sf_dtype, sf_vec_size, instruction_shape, cta_group, a_src, a_major_mode, b_major_mode, a_collector_op, b_collector_op)` | `tcgen05::SM107BlockScaledMmaMXF8F6F4Op::new(...)`: `.kind::mxf8f6f4.block_scale`, K = 64 (bit 31), UE8M0 per 32 elements; M = 128 on one CTA, 256 on a pair. FloatNV8E5M3FNU operands are accepted by the constructor but `gemm` refuses them: no published source gives their descriptor format code |
 | `tcgen05.SM107MmaMXF4NVF4Op(sf_dtype, sf_vec_size, instruction_shape, cta_group, a_src, a_collector_op, b_collector_op)` | `tcgen05::SM107MmaMXF4NVF4Op::new(...)`: `.kind::mxf4nvf4.block_scale.block16` / `.block32` (CUTLASS's spelling), K = 128 (descriptor K-size 2: bit 3), UE8M0, UE4M3 or UE5M3 (`FloatNV8E5M3FNU`, scale format 2) per 16 or 32 elements; a row's eight factors take two four-column groups in TMEM |
-| `tcgen05.CollectorOp.DISCARD/LASTUSE/FILL/USE` | `tcgen05::CollectorOp::{DISCARD, LASTUSE, FILL, USE}` (also `cute::CollectorOp`); `.collector::a::<op>` / `.collector::b::<op>` after the kind's qualifiers, nothing for `DISCARD`. `op.with_collectors(a, b)` changes them (CuTe C++'s `MMA_Traits::with`) |
+| `tcgen05.CollectorOp.DISCARD/LASTUSE/FILL/USE` | `tcgen05::CollectorOp::{DISCARD, LASTUSE, FILL, USE}` (also `cute_rs::CollectorOp`); `.collector::a::<op>` / `.collector::b::<op>` after the kind's qualifiers, nothing for `DISCARD`. `op.with_collectors(a, b)` changes them (CuTe C++'s `MMA_Traits::with`) |
 
 All three are the sm_107f family's (sm_107f and sm_107a, PTX ISA 9.4); `check_target` refuses
 them elsewhere, naming the K or collector form. Their shared-memory descriptors use the sm_107

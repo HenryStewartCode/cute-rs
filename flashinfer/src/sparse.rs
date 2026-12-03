@@ -56,7 +56,7 @@
 //! `examples/sparse.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`,
 //! checks it on the GPU and benchmarks it against `examples/sparse_flashinfer_bench.py`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use crate::prefill::{self, CtaCoords, KernelSpec, Params, Plan, TileConfig, Variant};
 
@@ -738,9 +738,9 @@ pub mod gpu {
     use std::error::Error;
     use std::rc::Rc;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Problem, Spec, kernel, max_error, merge_kernel};
     use crate::prefill::{Plan, p as pp};
@@ -853,7 +853,7 @@ pub mod gpu {
             dev(pp::LSE),
             DeviceArg::Scalar(KernelArg::ScalarI32(p.num_qo_heads() as i32)),
         ];
-        let mut run = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut run = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&loaded.0, &loaded.1, p.launch(plan)).stream(s).args(&args).submit()?;
             if plan.split {
                 ctx.launch_builder(&merge.0, &merge.1, p.merge_launch()).stream(s).args(&margs).submit()?;

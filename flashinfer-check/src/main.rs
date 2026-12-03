@@ -38,8 +38,8 @@ mod xqa;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use case::{Case, Gpu, Res};
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 
 /// The port of a case's module.
 fn run(gpu: &'static Gpu, case: &Case) -> Res<()> {

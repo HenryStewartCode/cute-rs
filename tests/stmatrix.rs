@@ -7,8 +7,8 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::ir::Op;
-use cute::prelude::*;
+use cute_rs::ir::Op;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");
@@ -107,23 +107,23 @@ fn stmatrix_and_setmaxnreg_ptx() {
 #[test]
 fn setmaxnreg_needs_an_architecture_specific_target() {
     let k = feature_kernels::setmaxnreg_warp_specialized().kernel;
-    let e = cute::validate::check_target(k.ir(), Arch::Sm90).unwrap_err().to_string();
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm90).unwrap_err().to_string();
     assert!(e.contains("setmaxnreg") && e.contains("sm_90a"), "{e}");
-    assert!(cute::validate::check_target(k.ir(), Arch::Sm90a).is_ok());
-    assert!(cute::validate::check_target(k.ir(), Arch::Sm100a).is_ok());
+    assert!(cute_rs::validate::check_target(k.ir(), Arch::Sm90a).is_ok());
+    assert!(cute_rs::validate::check_target(k.ir(), Arch::Sm100a).is_ok());
     let b8 = feature_kernels::stmatrix_b8_forms().kernel;
-    let e = cute::validate::check_target(b8.ir(), Arch::Sm90a).unwrap_err().to_string();
+    let e = cute_rs::validate::check_target(b8.ir(), Arch::Sm90a).unwrap_err().to_string();
     assert!(e.contains("stmatrix.m16n8"), "{e}");
-    let e = cute::validate::check_target(feature_kernels::stmatrix_forms().kernel.ir(), Arch::Sm89).unwrap_err();
+    let e = cute_rs::validate::check_target(feature_kernels::stmatrix_forms().kernel.ir(), Arch::Sm89).unwrap_err();
     assert!(e.to_string().contains("stmatrix"), "{e}");
 }
 
 #[test]
 fn initial_register_budget() {
-    assert_eq!(cute::sim::setmaxnreg_initial_budget(384), 168);
-    assert_eq!(cute::sim::setmaxnreg_initial_budget(128), 248);
-    assert_eq!(cute::sim::setmaxnreg_initial_budget(256), 248);
-    assert_eq!(cute::sim::setmaxnreg_initial_budget(1024), 64);
+    assert_eq!(cute_rs::sim::setmaxnreg_initial_budget(384), 168);
+    assert_eq!(cute_rs::sim::setmaxnreg_initial_budget(128), 248);
+    assert_eq!(cute_rs::sim::setmaxnreg_initial_budget(256), 248);
+    assert_eq!(cute_rs::sim::setmaxnreg_initial_budget(1024), 64);
 }
 
 /// stmatrix by half a warp.

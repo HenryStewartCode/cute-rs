@@ -427,13 +427,13 @@ pub struct UmmaKind {
     /// The Rubin (sm_107) forms: the doubled K and the
     /// collector-buffer qualifiers.
     pub sm107: Option<Sm107Umma>,
-    /// The forms and modifiers only `cute::prims`
+    /// The forms and modifiers only `cute_rs::prims`
     /// issues (weight-stationary `.ws`, `.collector::a`, `.ashift`,
     /// `scale-input-d`).
     pub prims: UmmaPrims,
 }
 
-/// The parts of a `tcgen05.mma` only `cute::prims` issues. The default is none of them.
+/// The parts of a `tcgen05.mma` only `cute_rs::prims` issues. The default is none of them.
 ///
 /// * `thread_issue`: issued by each thread that executes it (a prims call
 ///   inside `elect_one`), not by a warp that elects a lane (`gemm`).

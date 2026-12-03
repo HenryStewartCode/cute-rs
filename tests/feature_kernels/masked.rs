@@ -11,8 +11,8 @@
 //! Masked whole-tensor loads and stores, gather and scatter along a mode,
 //! and the `cutlass.Pointer` methods on `Ptr`, held to plain Rust.
 
-use cute::prelude::*;
-use cute::tensor::{gather, scatter};
+use cute_rs::prelude::*;
+use cute_rs::tensor::{gather, scatter};
 
 use super::Case;
 

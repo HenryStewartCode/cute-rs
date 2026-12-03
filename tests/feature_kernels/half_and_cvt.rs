@@ -112,8 +112,8 @@ impl HalfFormat {
     /// clamps to `[0, 1]` (NaN and `-0` to `+0`), `.relu` makes a negative
     /// result `+0`, and `.oob` gives `+0` for a multiplicand that is the out-of-bounds NaN
     /// `0x7fff` (any other NaN gives the canonical NaN, as a B200 does).
-    pub fn op(&self, func: cute::ir::HalfFn, mods: cute::ir::HalfModifiers, a: u16, b: u16, c: u16) -> u16 {
-        use cute::ir::HalfFn;
+    pub fn op(&self, func: cute_rs::ir::HalfFn, mods: cute_rs::ir::HalfModifiers, a: u16, b: u16, c: u16) -> u16 {
+        use cute_rs::ir::HalfFn;
         if mods.oob && (a == 0x7fff || b == 0x7fff) {
             return 0;
         }
@@ -170,7 +170,7 @@ impl HalfFormat {
     }
 
     /// [`HalfFormat::op`] on both elements of packed words.
-    pub fn op2(&self, func: cute::ir::HalfFn, mods: cute::ir::HalfModifiers, a: u32, b: u32, c: u32) -> u32 {
+    pub fn op2(&self, func: cute_rs::ir::HalfFn, mods: cute_rs::ir::HalfModifiers, a: u32, b: u32, c: u32) -> u32 {
         let half = |w: u32, k: u32| (w >> (16 * k)) as u16;
         (0..2).fold(0, |d, k| d | (self.op(func, mods, half(a, k), half(b, k), half(c, k)) as u32) << (16 * k))
     }
@@ -178,15 +178,15 @@ impl HalfFormat {
     /// `a * b + c` rounded once, as `fma.rn` computes it (and `fma` on
     /// Float16 and BFloat16 values).
     pub fn fma(&self, a: u16, b: u16, c: u16) -> u16 {
-        let rn = cute::ir::HalfModifiers { rn: true, ..cute::ir::HalfModifiers::default() };
-        self.op(cute::ir::HalfFn::Fma, rn, a, b, c)
+        let rn = cute_rs::ir::HalfModifiers { rn: true, ..cute_rs::ir::HalfModifiers::default() };
+        self.op(cute_rs::ir::HalfFn::Fma, rn, a, b, c)
     }
 }
 
 /// The PTX modifiers of `HalfOptions` for the reference (fma always `.rn`).
-pub fn half_mods(func: cute::ir::HalfFn, opts: HalfOptions) -> cute::ir::HalfModifiers {
-    let fma = func == cute::ir::HalfFn::Fma;
-    cute::ir::HalfModifiers { rn: opts.rn || fma, oob: opts.oob, ftz: opts.ftz, sat: opts.sat, relu: opts.relu }
+pub fn half_mods(func: cute_rs::ir::HalfFn, opts: HalfOptions) -> cute_rs::ir::HalfModifiers {
+    let fma = func == cute_rs::ir::HalfFn::Fma;
+    cute_rs::ir::HalfModifiers { rn: opts.rn || fma, oob: opts.oob, ftz: opts.ftz, sat: opts.sat, relu: opts.relu }
 }
 
 /// Options for the kernels: `rn`, `ftz`, `sat` and `relu`.
@@ -317,7 +317,7 @@ pub fn half_f16() -> Case {
         }
     });
     fn check(args: &[KernelArg]) {
-        use cute::ir::HalfFn::{Add, Fma, Sub};
+        use cute_rs::ir::HalfFn::{Add, Fma, Sub};
         const COLS: usize = (HALF_ROUNDS + 1) * HALF_F16_COLS;
         let (xs, ys, zs) = (args[0].to_vec::<i32>(), args[1].to_vec::<i32>(), args[2].to_vec::<i32>());
         let out = args[3].to_vec::<u32>();
@@ -422,7 +422,7 @@ pub fn half_bf16() -> Case {
         }
     });
     fn check(args: &[KernelArg]) {
-        use cute::ir::HalfFn::Fma;
+        use cute_rs::ir::HalfFn::Fma;
         const SETS: usize = HALF_ROUNDS + 2;
         const COLS: usize = SETS * HALF_BF16_COLS;
         let (xs, ys, zs) = (args[0].to_vec::<i32>(), args[1].to_vec::<i32>(), args[2].to_vec::<i32>());
@@ -954,8 +954,14 @@ pub fn packed_half_and_conversions() -> Vec<Case> {
 /// from `a[i]`, `b[i]` and `c[i]`; the packed forms, or with `scalar` the
 /// scalar fma (`fma_f16`, `fma_bf16`) on the low halves, or with `plain` the
 /// `fma` of `Value`s.
-pub fn half_sweep(func: cute::ir::HalfFn, elem: DType, form: SweepForm, options: &[HalfOptions], n: usize) -> Kernel {
-    use cute::ir::HalfFn;
+pub fn half_sweep(
+    func: cute_rs::ir::HalfFn,
+    elem: DType,
+    form: SweepForm,
+    options: &[HalfOptions],
+    n: usize,
+) -> Kernel {
+    use cute_rs::ir::HalfFn;
     let options = options.to_vec();
     let name = format!("sweep_{}_{}_{:?}", func.ptx(), elem.name(), form).to_lowercase();
     Kernel::builder(name).block_dim([256, 1, 1]).build(move || {

@@ -431,7 +431,7 @@ fn shuffle_narrow<T: Numeric, U: Integer>(value: Value<T>, word: impl Fn(Uint32)
 /// any other width panics (see [`Shuffle`]).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("segments").block_dim([32, 1, 1]).build(|| {
 ///     let x = param_tensor::<f64>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -445,7 +445,7 @@ fn shuffle_narrow<T: Numeric, U: Integer>(value: Value<T>, word: impl Fn(Uint32)
 /// so does cute-rs, when the kernel is built (Int4 values too):
 ///
 /// ```should_panic
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("broadcast", || {
 ///     let x = Uint128::constant(1 << 70);
 ///     let _ = shuffle_sync(x, 0); // panics: a 128-bit value
@@ -619,7 +619,7 @@ pub fn shuffle_sync_bfly_with<S: Shuffle>(
 /// so a commutative `op` gives every lane the same result.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("row_sums").block_dim([32, 1, 1]).build(|| {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -726,7 +726,7 @@ pub fn vote_ballot_sync(pred: Boolean) -> Uint32 {
 /// simulator checks.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("same_keys").block_dim([32, 1, 1]).build(|| {
 ///     let keys = param_tensor::<u64>("keys", Layout::col_major(32));
 ///     let peers = param_tensor::<u32>("peers", Layout::col_major(32));
@@ -738,7 +738,7 @@ pub fn vote_ballot_sync(pred: Boolean) -> Uint32 {
 /// Other types do not compile (CuTe DSL converts them to Int32):
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("same_floats").block_dim([32, 1, 1]).build(|| {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -1503,7 +1503,7 @@ fn store_impl<T: Numeric>(ptr: &Ptr<T>, values: &[ValueId], opts: StoreOptions) 
 /// must use an ordered load: a plain one may be read once and kept.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("handoff").block_dim([64, 1, 1]).build(|| {
 ///     let out = param_tensor::<u32>("out", Layout::col_major(64));
 ///     let flag = alloc_smem::<u32>(1, 4);
@@ -1709,8 +1709,8 @@ pub fn map_dsmem_ptr<T: Numeric>(smem_ptr: &Ptr<T>, cta_rank_in_cluster: impl In
     Ptr { peer: Some(peer), ..smem_ptr.clone() }
 }
 
-/// `printf` moved to [`crate::print`] (`cute::printf`); this path is kept
-/// for code written against the earlier `cute::arch::printf`, whose
+/// `printf` moved to [`crate::print`] (`cute_rs::printf`); this path is kept
+/// for code written against the earlier `cute_rs::arch::printf`, whose
 /// `&[x.into(), ...]` operands still convert.
 pub use crate::print::printf;
 
@@ -1756,7 +1756,7 @@ pub fn bfe<T: Integer>(value: impl IntoValue<T>, start: impl IntoValue<i32>, len
 /// the PTX ISA's results for every start and length.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("insert", || {
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));
 ///     let y = param_tensor::<u32>("y", Layout::col_major(32));
@@ -1769,7 +1769,7 @@ pub fn bfe<T: Integer>(value: impl IntoValue<T>, start: impl IntoValue<i32>, len
 /// this does not compile:
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("mixed", || {
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));
 ///     let y = param_tensor::<i32>("y", Layout::col_major(32));
@@ -1801,7 +1801,7 @@ pub fn bfi<T: Integer>(
 /// Uint32, of one type.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("majority", || {
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -1815,7 +1815,7 @@ pub fn bfi<T: Integer>(
 /// does not compile:
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("runtime_lut", || {
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -1835,7 +1835,7 @@ pub fn lop3<T: Integer>(a: impl IntoValue<T>, b: impl IntoValue<T>, c: impl Into
 /// defines it.
 ///
 /// ```
-/// use cute::lop3_lut;
+/// use cute_rs::lop3_lut;
 /// assert_eq!(lop3_lut(|a, b, c| a & b & !c), 0x40);
 /// assert_eq!(lop3_lut(|a, b, c| a ^ b ^ c), 0x96);
 /// assert_eq!(lop3_lut(|a, b, c| (a & b) | (b & c) | (a & c)), 0xe8);
@@ -2006,7 +2006,7 @@ pub fn sub_sat_int(a: impl IntoValue<i32>, b: impl IntoValue<i32>) -> Int32 {
 /// CuTe DSL's [`clz`], [`brev`] and [`bfind`] take.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("highest_bit", || {
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -2017,7 +2017,7 @@ pub fn sub_sat_int(a: impl IntoValue<i32>, b: impl IntoValue<i32>) -> Int32 {
 /// Other types do not compile, as CuTe DSL rejects them:
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("highest_bit", || {
 ///     let x = param_tensor::<u16>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -2190,7 +2190,7 @@ pub struct ReduxOptions {
 /// sm_100f family (checked when compiling).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("warp_sums").block_dim([64, 1, 1]).build(|| {
 ///     let x = param_tensor::<i32>("x", Layout::col_major(64));
 ///     let t = thread_idx().x;
@@ -2284,7 +2284,7 @@ pub fn fmin(a: impl IntoValue<f32>, b: impl IntoValue<f32>) -> Float32 {
 /// `cute.arch.fmax(a, b, abs=True)`.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::builder("magnitudes").block_dim([32, 1, 1]).build(|| {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -2338,7 +2338,7 @@ fn carry_inst<T: Word>(op: CarryOp, carry_in: bool, carry_out: bool, args: Vec<V
 /// top word):
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// // A 128-bit sum of four 32-bit words per thread, low word first.
 /// Kernel::build("add128", || {
 ///     let a = param_tensor::<u32>("a", Layout::row_major((32, 4)));
@@ -2357,7 +2357,7 @@ fn carry_inst<T: Word>(op: CarryOp, carry_in: bool, carry_out: bool, args: Vec<V
 /// compile:
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("narrow", || {
 ///     let x = param_tensor::<u16>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -2434,7 +2434,7 @@ pub fn subc_cc<T: Word>(a: impl IntoValue<T>, b: impl IntoValue<T>) -> Value<T> 
 /// of the product does not depend on the signedness.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// // The 128-bit product of two 64-bit numbers held as 32-bit words.
 /// Kernel::build("mul64x64", || {
 ///     let a = param_tensor::<u32>("a", Layout::row_major((32, 2)));
@@ -2615,7 +2615,7 @@ fn cp_async_mbarrier_arrive_impl(mbar_ptr: &Ptr<u64>, noinc: bool) {
 /// that would complete with tracked copies in flight.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// // Warp 0 copies 128 words into shared memory; warp 1 waits on the
 /// // mbarrier and reads them.

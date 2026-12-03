@@ -11,7 +11,7 @@
 // Shared by several test binaries; each uses part of it.
 #![allow(dead_code)]
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// A C struct of every scalar width at natural alignment: `a` at 0, `b` at 4, `c` at 8, `d` at
 /// 16, `e` at 24; 32 bytes aligned to 8.

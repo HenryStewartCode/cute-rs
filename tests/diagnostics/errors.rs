@@ -10,23 +10,23 @@ use super::*;
 fn errors_carry_code_frames() {
     let k = Kernel::builder("framed").block_dim([1, 1, 1]).build(|| {
         let x = param_scalar::<i32>("x");
-        cute::testing::assert_(x.lt(3), "x must be below 3");
+        cute_rs::testing::assert_(x.lt(3), "x must be below 3");
     });
     let e = k.simulate(LaunchConfig::new([1, 1, 1], [1, 1, 1]), &mut [KernelArg::scalar(7i32)]).unwrap_err();
     let plain = e.to_string();
-    let e = cute::Error::from(e);
+    let e = cute_rs::Error::from(e);
     assert_eq!(e.to_string(), plain);
     let loc = e.loc().expect("a location");
     assert_eq!(loc.file, file!());
     let framed = format!("{e:#}");
     assert!(framed.starts_with(&plain), "{framed}");
     assert!(
-        framed.contains("cute::testing::assert_(x.lt(3), \"x must be below 3\");") && framed.contains("^"),
+        framed.contains("cute_rs::testing::assert_(x.lt(3), \"x must be below 3\");") && framed.contains("^"),
         "{framed}"
     );
     assert_eq!(framed, e.render());
     // A file that cannot be read has no frame.
-    let missing = cute::SourceLoc { file: "no/such/file.rs".into(), line: 1, column: 1 };
+    let missing = cute_rs::SourceLoc { file: "no/such/file.rs".into(), line: 1, column: 1 };
     assert!(missing.code_frame().is_none());
 }
 
@@ -64,7 +64,7 @@ fn mlir_opt_errors_name_the_line() {
     let e = k.compile_ptx(&tc, Arch::Sm80).unwrap_err();
     let loc = e.loc().unwrap_or_else(|| panic!("no location in {e}"));
     assert_eq!((loc.file.as_str(), loc.line), (file!(), line), "{e}");
-    let rendered = cute::Error::from(e).render();
+    let rendered = cute_rs::Error::from(e).render();
     assert!(rendered.contains("MlirOp::new(\"nvvm.cp.async"), "{rendered}");
 }
 
@@ -135,8 +135,8 @@ fn simulated_assertions() {
     let line = line!() + 4;
     let k = Kernel::builder("asserts").block_dim([4, 1, 1]).build(|| {
         let t = thread_idx().x;
-        cute::testing::assert_(t.lt(4), "every thread is below 4");
-        cute::testing::assert_(t.ne(2), "thread 2 is not welcome");
+        cute_rs::testing::assert_(t.lt(4), "every thread is below 4");
+        cute_rs::testing::assert_(t.ne(2), "thread 2 is not welcome");
     });
     let cfg = LaunchConfig::new([1, 1, 1], [4, 1, 1]);
     let e = k.simulate(cfg, &mut []).unwrap_err();
@@ -148,7 +148,7 @@ fn simulated_assertions() {
     assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
     assert!(report.diagnostics[0].message.contains("thread 2 is not welcome"));
     // Validation: the condition is a Boolean.
-    let ok = Kernel::build("assert_ok", || cute::testing::assert_(true, "fine"));
+    let ok = Kernel::build("assert_ok", || cute_rs::testing::assert_(true, "fine"));
     ok.simulate(LaunchConfig::new([1, 1, 1], [1, 1, 1]), &mut []).unwrap();
 }
 
@@ -160,7 +160,7 @@ fn assertions_compile_only_when_enabled() {
     let k = Kernel::builder("asserting").block_dim([32, 1, 1]).build(|| {
         let x = param_ptr::<i32>("x");
         let t = thread_idx().x;
-        cute::testing::assert_(x.load_at(t).ge(0), "negative input");
+        cute_rs::testing::assert_(x.load_at(t).ge(0), "negative input");
     });
     assert!(!k.to_mlir().contains("cf.assert"));
     let on = MlirOptions { assertions: true, line_info: true, locations: true, ..Default::default() };
@@ -196,8 +196,8 @@ fn assertions_under_divergence() {
         let x = param_ptr::<i32>("x");
         let n = param_scalar::<i32>("n");
         let t = thread_idx().x;
-        if_(t.lt(4), || cute::testing::assert_(x.load_at(t).ge(0), "low threads read non-negative values"));
-        for_range(0, n, 1, |i| cute::testing::assert_(x.load_at(i).ne(99), "no 99 in the first n"));
+        if_(t.lt(4), || cute_rs::testing::assert_(x.load_at(t).ge(0), "low threads read non-negative values"));
+        for_range(0, n, 1, |i| cute_rs::testing::assert_(x.load_at(i).ne(99), "no 99 in the first n"));
     });
     let mlir = k.to_mlir_with(&MlirOptions { assertions: true, ..Default::default() });
     // Each cf.assert is nested deeper than the function body: inside the
@@ -236,7 +236,7 @@ fn assertions_under_divergence() {
 /// declare nothing.
 #[test]
 fn runtime_assertions_on_the_simulator() {
-    use cute::testing::{DeviceAssertions, RuntimeAssertion};
+    use cute_rs::testing::{DeviceAssertions, RuntimeAssertion};
     let ra = RuntimeAssertion::new(3);
     let spec = ra.spec();
     let line = line!() + 4;
@@ -280,7 +280,7 @@ fn module_level_error_reports_its_steps() {
         let x = param_scalar::<i32>("x");
         sync_threads();
         sync_threads();
-        cute::testing::assert_(x.lt(3), "x must be below 3");
+        cute_rs::testing::assert_(x.lt(3), "x must be below 3");
     });
     let cfg = LaunchConfig::new([1, 1, 1], [32, 1, 1]);
     let direct = k.simulate(cfg, &mut [KernelArg::scalar(7i32)]).unwrap_err();

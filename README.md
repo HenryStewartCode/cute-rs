@@ -78,7 +78,7 @@ A kernel is a Rust closure. Building it records what each thread does, and the r
 simulated, compiled, or both:
 
 ```rust
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 const N: usize = 1024;
 
@@ -215,7 +215,7 @@ each pattern, the PTX files and a test that runs them.
 cute-rs = { git = "https://github.com/HenryStewartCode/cute-rs" }
 ```
 
-The library is imported as `cute`. What you need depends on how far you go:
+In code the library is `cute_rs`. What you need depends on how far you go:
 
 | To | You need |
 | --- | --- |
@@ -296,7 +296,7 @@ Licensed under either of
 
 at your option.
 
-The precise `cute::math` expansions in `src/math/` are ported from FreeBSD's
+The precise `cute_rs::math` expansions in `src/math/` are ported from FreeBSD's
 msun (Sun's fdlibm). Each of those files keeps Sun Microsystems' permissive
 copyright notice, which applies to that code.
 

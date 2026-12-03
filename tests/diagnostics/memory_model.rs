@@ -51,15 +51,15 @@ fn dynamic_shared_memory_misuse() {
         let out = param_tensor::<i32>("out", Layout::col_major(32));
         out.store(thread_idx().x, aggr_smem_size());
     });
-    let e = cute::validate::check_target(aggr.ir(), Arch::Sm89).unwrap_err();
+    let e = cute_rs::validate::check_target(aggr.ir(), Arch::Sm89).unwrap_err();
     assert!(e.message.contains("%aggr_smem_size (aggr_smem_size) needs sm_90 or newer"), "{e}");
     assert!(e.to_string().contains("tests/diagnostics/memory_model.rs"), "{e}");
-    assert_eq!(cute::validate::check_target(aggr.ir(), Arch::Sm90).unwrap(), 81, "%aggr_smem_size needs PTX 8.1");
+    assert_eq!(cute_rs::validate::check_target(aggr.ir(), Arch::Sm90).unwrap(), 81, "%aggr_smem_size needs PTX 8.1");
     let sizes = Kernel::build("sizes", || {
         let out = param_tensor::<i32>("out", Layout::col_major(32));
         out.store(thread_idx().x, dynamic_smem_size() + get_dyn_smem_size() + total_smem_size());
     });
-    assert_eq!(cute::validate::check_target(sizes.ir(), Arch::Sm80).unwrap(), 70);
+    assert_eq!(cute_rs::validate::check_target(sizes.ir(), Arch::Sm80).unwrap(), 70);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -288,10 +288,13 @@ fn cp_async_tracked_by_an_mbarrier() {
         assert!(e.to_string().contains("tests/diagnostics/memory_model.rs"), "{mode:?}: {e}");
     }
     let kernel = tracked_handoff(Track::Correct);
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm80).unwrap(), 71, "test_wait.parity needs 7.1");
-    let arrive =
-        cute::ir::Op::CpAsyncMbarrierArrive { buffer: cute::ir::BufferId(0), index: cute::ir::ValueId(0), noinc: true };
-    let need = cute::validate::target_requirement(&arrive).map(|r| (r.sm, r.ptx));
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm80).unwrap(), 71, "test_wait.parity needs 7.1");
+    let arrive = cute_rs::ir::Op::CpAsyncMbarrierArrive {
+        buffer: cute_rs::ir::BufferId(0),
+        index: cute_rs::ir::ValueId(0),
+        noinc: true,
+    };
+    let need = cute_rs::validate::target_requirement(&arrive).map(|r| (r.sm, r.ptx));
     assert_eq!(need, Some((80, 70)));
 }
 
@@ -783,7 +786,7 @@ fn memory_attributes_follow_ptx_rules() {
 /// What each memory attribute needs from the target, from the PTX ISA.
 #[test]
 fn memory_attribute_target_requirements() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let kernel = |opts: LoadOptions| {
         Kernel::build("attribute_target", move || {
             let g = param_tensor::<u32>("g", Layout::col_major(64));
@@ -929,7 +932,7 @@ fn global_copy_atom_misuse() {
         copy(&make_copy_atom::<f32>(CopyOp::G2R { bits: 128, attrs }), &local_tile(&g, 4, t), &frag);
         g.store(t * 4, frag.load(0) + frag.load(3));
     });
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm80).unwrap_err();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm80).unwrap_err();
     assert!(e.message.contains("an ordered load or store with cluster scope needs sm_90 or newer"), "{e}");
     assert!(e.to_string().contains("tests/diagnostics/memory_model.rs"), "the error should point at the copy: {e}");
 }
@@ -1487,7 +1490,7 @@ fn reductions_race_only_with_plain_accesses() {
 /// unsigned min.
 #[test]
 fn atomic_misuse() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let red_kernel = |f: fn(&Ptr<u32>, &Ptr<f32>)| {
         Kernel::builder("red_misuse").block_dim([32, 1, 1]).build(move || {
             let g = param_tensor::<u32>("g", Layout::col_major(4));

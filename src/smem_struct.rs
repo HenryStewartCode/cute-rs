@@ -606,7 +606,7 @@ impl<T: Numeric> MemRange<T> {
 /// [`StructLayout`](crate::StructLayout).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// cute_struct! {
 ///     /// Two f32s.
@@ -677,7 +677,7 @@ macro_rules! cute_struct {
 /// buffers with the epilogue's staging buffers.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// cute_union! {
 ///     pub struct Scratch { halves: MemRange<F16>[4096], words: MemRange<f32>[1024], #[align(16)] tag: u64 }

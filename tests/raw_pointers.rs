@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");
@@ -94,7 +94,7 @@ fn raw_pointer_lowering() {
 
 #[test]
 fn raw_vector_copy_is_one_vector_each_way() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let case = feature_kernels_raw_vector_copy();
     let wide = |load: bool| {
         case.ir().count_ops(|op| match op {
@@ -136,7 +136,7 @@ fn vector_copy(align: usize) -> Kernel {
 /// alignment comes from the pointer, not from the buffer it was made from.
 #[test]
 fn vector_width_follows_the_assumed_alignment() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let k = vector_copy(4);
     assert_eq!(k.ir().count_ops(|op| matches!(op, Op::Load { results, .. } if results.len() > 1)), 0);
     assert_eq!(k.ir().count_ops(|op| matches!(op, Op::Load { .. })), 4);
@@ -309,7 +309,7 @@ fn printf_of_pointers() {
     });
     let mut args = [KernelArg::f32(vec![0.0; 4])];
     let report = k.simulate(LaunchConfig::new([1, 1, 1], [1, 1, 1]), &mut args).unwrap();
-    let want = format!("{} 8 {}\n", cute::sim::SIM_GLOBAL_BASE + 8, cute::sim::SIM_SHARED_WINDOW);
+    let want = format!("{} 8 {}\n", cute_rs::sim::SIM_GLOBAL_BASE + 8, cute_rs::sim::SIM_SHARED_WINDOW);
     assert_eq!(report.printed, vec![want]);
 }
 

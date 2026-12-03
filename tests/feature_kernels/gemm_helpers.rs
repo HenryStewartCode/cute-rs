@@ -11,8 +11,8 @@
 //! the atom `utils::sm90::get_smem_store_op` selects, `stmatrix` for a 16-bit D (sm_90) and
 //! the universal copy for f32 D (any target).
 
-use cute::prelude::*;
-use cute::utils::sm90::get_smem_store_op;
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90::get_smem_store_op;
 
 use super::Case;
 

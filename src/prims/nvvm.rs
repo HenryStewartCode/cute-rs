@@ -1,4 +1,4 @@
-//! The NVVM layer of CuTe DSL's `cutlass.experimental.primitives`: the operations that have no `cute::arch`
+//! The NVVM layer of CuTe DSL's `cutlass.experimental.primitives`: the operations that have no `cute_rs::arch`
 //! counterpart, and the map from every primitives name to the cute-rs
 //! function that does its job.
 //!
@@ -39,11 +39,11 @@
 //!
 //! # From primitives names to cute-rs
 //!
-//! Names marked *here* are in this module and re-exported as `cute::prims::*`,
+//! Names marked *here* are in this module and re-exported as `cute_rs::prims::*`,
 //! except `mbarrier_arrive`, `mbarrier_test_wait`, `mbarrier_try_wait` and
 //! `mbarrier_wait`, whose names the crate root has for its parity-based
-//! forms: those are `cute::prims::nvvm::*` only. The others are
-//! crate-root functions (`cute::*`, from `cute::arch` and the atoms) unless
+//! forms: those are `cute_rs::prims::nvvm::*` only. The others are
+//! crate-root functions (`cute_rs::*`, from `cute_rs::arch` and the atoms) unless
 //! a path is given.
 //!
 //! | primitives | cute-rs |
@@ -57,7 +57,7 @@
 //! | `shfl_sync` | `shuffle_sync_op` (width and clamp in `mask_and_clamp`); the `is_valid` output is not provided |
 //! | `vote_sync`, `match_sync`, `redux_sync` | `vote_{all,any,uni,ballot}_sync`, `match_sync`, `warp_redux_sync` |
 //! | `mbarrier_init`, `fence_mbarrier_init` | `mbarrier_init`, `mbarrier_init_fence` |
-//! | `mbarrier_arrive` | [`mbarrier_arrive`] *here* (returns the state token); `cute::mbarrier_arrive_with` for counts, peers and scopes |
+//! | `mbarrier_arrive` | [`mbarrier_arrive`] *here* (returns the state token); `cute_rs::mbarrier_arrive_with` for counts, peers and scopes |
 //! | `mbarrier_arrive_expect_tx`, `mbarrier_expect_tx` | `mbarrier_arrive_and_expect_tx`, `mbarrier_expect_tx` (and their `_with` forms) |
 //! | `mbarrier_arrive_drop`, `mbarrier_arrive_drop_expect_tx`, `mbarrier_arrive_drop_nocomplete`, `mbarrier_arrive_nocomplete`, `mbarrier_complete_tx`, `mbarrier_inval` | the same names *here* |
 //! | `mbarrier_test_wait`, `mbarrier_try_wait`, `mbarrier_try_wait_parity`, `mbarrier_try_wait_timelimit`, `mbarrier_wait` | the same names *here* (on a parity or a state token) |
@@ -88,7 +88,7 @@
 //! | `make_tmem_ptr`, `make_tmem_ptr_from_warp_row_col` | `retrieve_tmem_ptr`; `prims::TmemAddr` |
 //! | `clusterlaunchcontrol_query_cancel` | `issue_clc_query`, `clc_response` |
 //! | the packed arithmetic (`add_packed_*`, `sub_packed_*`, `mul_packed_*`, `fma_packed_*`, `mul_bf16x2`, `mul`) | `add_packed_f32x2`, `add_packed_f16x2`, `add_packed_bf16x2`, `sub_packed_*`, `mul_packed_f32x2`, `fma_packed_*`, `fma_f16`, `fma_bf16`; the mixed-type forms are not supported |
-//! | the conversions (`convert*`, `cvt_*`, `cvt_packfloat*`, `convert_and_pack_integer`) | the `cvt_*` functions of `cute::arch` (`cvt_f32x2_to_f8x2`, `cvt_f32x2_to_f4e2m1x2`, `cvt_f32_tf32`, ...) and `Value::to`; the scaled `cvt_packfloat_*_sf` forms are not supported |
+//! | the conversions (`convert*`, `cvt_*`, `cvt_packfloat*`, `convert_and_pack_integer`) | the `cvt_*` functions of `cute_rs::arch` (`cvt_f32x2_to_f8x2`, `cvt_f32x2_to_f4e2m1x2`, `cvt_f32_tf32`, ...) and `Value::to`; the scaled `cvt_packfloat_*_sf` forms are not supported |
 //! | `prmt` | `prmt`, `prmt_with` |
 //! | `dot_accumulate_2way`, `dot_accumulate_4way` | the same names *here* |
 //! | `nanosleep`, `pmevent`, `breakpoint`, `ptx_add_comment`, `exit` | the same names *here* |
@@ -219,7 +219,7 @@ fn mbarrier_ext(mbarrier: &Ptr<u64>, kind: MbarrierExtKind, value: Option<Int32>
 /// Arrive once at an mbarrier and return the state token of the phase it
 /// arrived in (`mbarrier.arrive.shared.b64 state, [addr]`, sm_80), which the
 /// waits of this module take in place of a parity. The arrival count,
-/// peer-CTA and scope forms are `cute::mbarrier_arrive_with`.
+/// peer-CTA and scope forms are `cute_rs::mbarrier_arrive_with`.
 #[track_caller]
 pub fn mbarrier_arrive(mbarrier: &Ptr<u64>) -> Int64 {
     mbarrier_ext(mbarrier, MbarrierExtKind::ArriveState, None).expect("a state")
@@ -378,7 +378,7 @@ pub fn nanosleep(duration: impl IntoValue<u32>) {
 /// Trigger performance-monitor event `event_id` (0 to 15; `pmevent`).
 #[track_caller]
 pub fn pmevent(event_id: u32) {
-    assert!(event_id < 16, "cute::prims::pmevent: event {event_id} is out of range (0 to 15)");
+    assert!(event_id < 16, "cute_rs::prims::pmevent: event {event_id} is out of range (0 to 15)");
     marker(PrimMarker::Pmevent(1 << event_id));
 }
 
@@ -398,7 +398,7 @@ pub fn breakpoint() {
 /// A `// comment` line in the PTX, where this call is (one line of text).
 #[track_caller]
 pub fn ptx_add_comment(comment: &str) {
-    assert!(!comment.contains(['\n', '\r']), "cute::prims::ptx_add_comment: a comment is one line");
+    assert!(!comment.contains(['\n', '\r']), "cute_rs::prims::ptx_add_comment: a comment is one line");
     marker(PrimMarker::Comment(comment.to_string()));
 }
 
@@ -513,7 +513,7 @@ pub fn dot_accumulate_2way(
 pub fn mov_b32<T: Numeric, U: Numeric>(a: impl IntoValue<T>) -> Value<U> {
     assert!(
         T::DTYPE.bits() == 32 && U::DTYPE.bits() == 32,
-        "cute::prims::mov_b32 moves 32-bit values, not {} to {}",
+        "cute_rs::prims::mov_b32 moves 32-bit values, not {} to {}",
         T::DTYPE,
         U::DTYPE
     );

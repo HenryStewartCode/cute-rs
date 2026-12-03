@@ -88,17 +88,17 @@
 //! The cute-rs simulator models tcgen05 (MMA, TMEM loads and stores, commits), so the
 //! kernel is checked there against an f64 reference, and on a B200 again.
 
-use cute::cpasync;
-use cute::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineAsync, PipelineAsyncOptions, PipelineBarriers,
     PipelineOrder, PipelineOrderOptions, PipelineState, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync,
     PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition, St32x32bOp};
-use cute::utils::sm100::{Sm100TmaLoadOp, make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition, St32x32bOp};
+use cute_rs::utils::sm100::{Sm100TmaLoadOp, make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 
 /// Head dimension (of Q, K and V).
 pub const HEAD_DIM: usize = 128;
@@ -628,7 +628,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
                 let mut words: Vec<Int32> = Vec::with_capacity(TILE_KV / 2);
                 for i in (0..TILE_KV).step_by(2) {
                     let (a, b) = fma_packed_f32x2((s[i], s[i + 1]), (scale, scale), (neg, neg), pk);
-                    let (a, b) = (cute::math::exp2(a, true), cute::math::exp2(b, true));
+                    let (a, b) = (cute_rs::math::exp2(a, true), cute_rs::math::exp2(b, true));
                     s[i] = a;
                     s[i + 1] = b;
                     words.push(pack2(a, b));
@@ -645,7 +645,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
                 // P is ready for the tensor core.
                 pipe_s.consumer_release(&take(&s_c));
                 pipe_c.producer_acquire(&c_p.get(), None);
-                let acc_scale = cute::math::exp2(scale * (old_max - safe), true);
+                let acc_scale = cute_rs::math::exp2(scale * (old_max - safe), true);
                 let mut sums = [(Float32::from(0.0f32), Float32::from(0.0f32)); 4];
                 for i in (0..TILE_KV).step_by(8) {
                     for (u, sum) in sums.iter_mut().enumerate() {
@@ -703,7 +703,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
         let rescale_step = |i: usize| {
             wait_c(i);
             let vstat = tmem_load(TMEM_V[i], 2);
-            let scale = cute::math::exp2(sm_scale_log2 * (vstat[0] - vstat[1]), true);
+            let scale = cute_rs::math::exp2(sm_scale_log2 * (vstat[0] - vstat[1]), true);
             let should = vote_any_sync(scale.ne(1.0f32));
             let o_st = o_c.get();
             pipe_o.consumer_wait(&o_st, None);
@@ -738,7 +738,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
                 });
             }
             if_(in_range, || {
-                let l = cute::math::log2(sum, true) + sm_scale_log2 * mx;
+                let l = cute_rs::math::log2(sum, true) + sm_scale_log2 * mx;
                 lse.store((wk.qs + row, wk.h), l);
             });
             fence_view_async_tmem_load();
@@ -1058,9 +1058,9 @@ pub fn simulate(p: &Problem, num_ctas: usize) -> (f32, f32) {
 pub mod gpu {
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Config, Problem};
 
@@ -1113,7 +1113,7 @@ pub mod gpu {
             })
             .collect();
         let (k, f) = (&ks.kernel.0, &ks.kernel.1);
-        let launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch(&plan)).stream(s).args(&args).submit()?;
             Ok(())
         };

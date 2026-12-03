@@ -34,15 +34,15 @@ fn math_options_follow_cute_dsl_rules() {
     let msg = build_panic(|| {
         math_kernel(|x, _| math::tanh_with(x, MathOptions::APPROX.with_ftz()));
     });
-    assert!(msg.contains("cute::math::tanh takes no ftz option"), "{msg}");
+    assert!(msg.contains("cute_rs::math::tanh takes no ftz option"), "{msg}");
     let msg = build_panic(|| {
         math_kernel(|x, y| math::add_with(x, y, MathOptions::APPROX));
     });
-    assert!(msg.contains("cute::math::add takes no approx option"), "{msg}");
+    assert!(msg.contains("cute_rs::math::add takes no approx option"), "{msg}");
     let msg = build_panic(|| {
         math_kernel(|x, y| math::min_with(x, y, MathOptions::FASTMATH));
     });
-    assert!(msg.contains("cute::math::min takes no fastmath option"), "{msg}");
+    assert!(msg.contains("cute_rs::math::min takes no fastmath option"), "{msg}");
     let msg = build_panic(|| {
         math_kernel(|x, y| {
             math::div_with(x, y, MathOptions { approx: true, ..MathOptions::rounding(RoundingMode::Up) })
@@ -86,14 +86,14 @@ fn math_instruction_options_must_exist_in_ptx() {
     let msg = double(|x| math::sqrt_with(x, MathOptions::rounding(RoundingMode::Up).with_ftz()));
     assert!(msg.contains("sqrt.rp.ftz.f64 is not a PTX instruction"), "{msg}");
     let msg = double(|x| math::min_with(x, x, MathOptions::rounding(RoundingMode::NearestEven).with_ftz()));
-    assert!(msg.contains("cute::math::min takes no rounding option"), "{msg}");
+    assert!(msg.contains("cute_rs::math::min takes no rounding option"), "{msg}");
     let msg = double(|x| math::min_with(x, x, MathOptions { ftz: true, ..MathOptions::default() }));
     assert!(msg.contains("min.ftz.f64 is not a PTX instruction: ftz applies to Float32 only"), "{msg}");
     let msg = double(|x| math::add_with(x, x, MathOptions { ftz: true, ..MathOptions::default() }));
     assert!(msg.contains("add.rn.ftz.f64 is not a PTX instruction"), "{msg}");
     // The plain approximations of `Value` are Float32 only too.
     let msg = double(|x| x.exp2());
-    assert!(msg.contains("ex2.approx") && msg.contains("cute::math::exp2 computes Float64"), "{msg}");
+    assert!(msg.contains("ex2.approx") && msg.contains("cute_rs::math::exp2 computes Float64"), "{msg}");
 }
 
 /// Errors inside a math expansion point at the user's call, not at
@@ -113,7 +113,7 @@ fn math_expansion_errors_point_at_the_caller() {
     // Every instruction of the expansion is attributed to this file.
     let ir = kernel.ir();
     let mut files = std::collections::BTreeSet::new();
-    fn walk(r: &cute::ir::Region, files: &mut std::collections::BTreeSet<String>) {
+    fn walk(r: &cute_rs::ir::Region, files: &mut std::collections::BTreeSet<String>) {
         for inst in &r.insts {
             files.insert(inst.loc.file().to_string());
             for region in inst.op.regions() {
@@ -310,7 +310,7 @@ fn redux_kinds_follow_the_value_type() {
 /// modifiers.
 #[test]
 fn float_redux_is_architecture_specific() {
-    use cute::validate::{check_target, target_requirement};
+    use cute_rs::validate::{check_target, target_requirement};
     let line = line!() + 5;
     let kernel = Kernel::builder("float_redux").block_dim([32, 1, 1]).build(|| {
         let x = param_tensor::<f32>("x", Layout::col_major(32));
@@ -329,7 +329,7 @@ fn float_redux_is_architecture_specific() {
         assert!(e.to_string().contains(&format!("tests/diagnostics/arithmetic.rs:{line}:")), "{e}");
     }
     assert_eq!(check_target(kernel.ir(), Arch::Sm100a).unwrap(), 86);
-    let redux = kernel.ir().body.insts.iter().find(|i| matches!(i.op, cute::ir::Op::Redux { .. })).unwrap();
+    let redux = kernel.ir().body.insts.iter().find(|i| matches!(i.op, cute_rs::ir::Op::Redux { .. })).unwrap();
     let need = target_requirement(&redux.op).unwrap();
     assert_eq!((need.sm, need.ptx), (100, 86));
     assert!(need.arch_specific.is_some());
@@ -349,7 +349,7 @@ fn float_redux_is_architecture_specific() {
 /// sm_80, and `ftz` nothing.
 #[test]
 fn fmax_abs_needs_sm86() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let line = line!() + 5;
     let kernel = Kernel::builder("fmax_abs").block_dim([32, 1, 1]).build(|| {
         let x = param_tensor::<f32>("x", Layout::col_major(32));
@@ -498,7 +498,7 @@ fn half_precision_options_follow_cute_dsl() {
 /// raises sm_90's PTX version to 8.1.
 #[test]
 fn bf16x2_add_needs_sm90() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let line = line!() + 1;
     let kernel = packed_kernel(|a, b| add_packed_bf16x2(a, b, HalfOptions::default()));
     let e = check_target(kernel.ir(), Arch::Sm89).unwrap_err();
@@ -530,7 +530,7 @@ fn bf16x2_add_needs_sm90() {
 /// have it and the user's line.
 #[test]
 fn s2f6x2_path_needs_an_arch_specific_target() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let line = line!() + 6;
     let kernel = Kernel::builder("s2f6x2").block_dim([32, 1, 1]).build(|| {
         let q = param_tensor::<i8>("q", Layout::col_major(128));
@@ -642,7 +642,7 @@ fn pack_widths_must_match() {
 /// widths.
 #[test]
 fn validator_checks_half_instructions_and_packing() {
-    use cute::ir::{HalfFn, Op, Region};
+    use cute_rs::ir::{HalfFn, Op, Region};
     fn edit(r: &mut Region, f: &mut dyn FnMut(&mut Op)) {
         for inst in &mut r.insts {
             f(&mut inst.op);
@@ -665,7 +665,7 @@ fn validator_checks_half_instructions_and_packing() {
     ir.value_types.push(DType::Bool);
     edit(&mut ir.body, &mut |op| {
         if let Op::HalfInst { predicate, .. } = op {
-            *predicate = Some(cute::ir::ValueId(p as u32));
+            *predicate = Some(cute_rs::ir::ValueId(p as u32));
         }
     });
     let e = Kernel::from_ir(ir).unwrap_err();

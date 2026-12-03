@@ -28,7 +28,7 @@
 //! Run with `cargo run --example split_kv_decode` (simulated);
 //! tests/gpu_multi_kernel.rs runs the module on a GPU.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Heads (blocks of the reduction; the second grid dimension of the split kernel).
 pub const HEADS: usize = 4;

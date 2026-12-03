@@ -60,7 +60,7 @@
 //! * The example swaps in a spin-limited wait for its mbarrier waits (up to three
 //!   `try_wait`s with a suspend-time hint of 10 ms, then a loop of them); here every
 //!   pipeline wait is one loop of such `try_wait`s
-//!   ([`cute::pipeline::with_wait_time_limit`]), the same waits
+//!   ([`cute_rs::pipeline::with_wait_time_limit`]), the same waits
 //!   without the first three unrolled.
 //! * Only 16-bit inputs (Float16, BFloat16), Float32 accumulators and the
 //!   `RESIDUAL_MASK`, `WINDOW_MASK` and `WINDOW_MASK_INFERENCE` masks are
@@ -77,15 +77,15 @@
 //!
 //! Run with `cargo run --release --example hopper_fmha` (on the simulator).
 
-use cute::cpasync;
-use cute::cute_struct;
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::cute_struct;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineOrder, PipelineOrderOptions, PipelineTmaAsync, PipelineTmaAsyncOptions,
     PipelineTmaStore, pipeline_init_arrive, pipeline_init_wait, with_wait_time_limit,
 };
-use cute::prelude::*;
-use cute::utils::sm90;
-use cute::warpgroup::{self, OperandSource};
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90;
+use cute_rs::warpgroup::{self, OperandSource};
 
 cute_struct! {
     /// The kernel's shared memory (`SharedStorage`): the barriers of the Q
@@ -1171,13 +1171,13 @@ impl HopperFusedMultiHeadAttentionForward {
                 let x = acc_qk.load(mn(i, j));
                 // `exp2(.., fastmath=True)`: `ex2.approx.ftz.f32`, without
                 // the subnormal handling the plain `ex2.approx.f32` costs.
-                acc_qk.store(mn(i, j), cute::math::exp2(scale_softmax_log2 * x - scale_max, true));
+                acc_qk.store(mn(i, j), cute_rs::math::exp2(scale_softmax_log2 * x - scale_max, true));
             }
 
             let mut prev_sum = zero;
             if !is_first_iter {
                 let s_max_cur = local_max;
-                let scale_pv = cute::math::exp2((s_max_prev[i] - s_max_cur) * scale_softmax_log2, true);
+                let scale_pv = cute_rs::math::exp2((s_max_prev[i] - s_max_cur) * scale_softmax_log2, true);
                 sum_t.store(i, sum_t.load(i) * scale_pv);
                 let pv = pv_t.as_ref().expect("acc_pv");
                 let pv_cols = pv.size() / rows;
@@ -1236,7 +1236,7 @@ impl HopperFusedMultiHeadAttentionForward {
             let bad = sum.eq(0.0f32) | sum.ne(sum);
             let inv_sum = select(bad, one, sum.rcp());
             // The precise logarithm, as the example's `_math.log` (not `lg2.approx`).
-            let log_sum = cute::math::log(sum, false);
+            let log_sum = cute_rs::math::log(sum, false);
             let lse_i = select(bad, Float32::constant(f32::INFINITY), max_t.load(i) * scale_softmax + log_sum);
             lse.store(i, lse_i);
             let scale = inv_sum;
@@ -1291,7 +1291,7 @@ impl HopperFusedMultiHeadAttentionForward {
             // O's staging tiles are this warpgroup's Q stage: every warp of
             // the warpgroup is done reading Q (the example relies on the
             // MMAs having finished in step).
-            cute::pipeline::arrive_and_wait(warp_group_idx, self.num_threads_per_warp_group as i32);
+            cute_rs::pipeline::arrive_and_wait(warp_group_idx, self.num_threads_per_warp_group as i32);
         }
         for epi_idx in 0..epi_tile_num {
             // Copy from accumulators to D registers
@@ -1311,7 +1311,7 @@ impl HopperFusedMultiHeadAttentionForward {
                 FenceProxyKind::AsyncShared,
                 FenceProxyOptions { space: Some(SharedSpace::Cta), ..Default::default() },
             );
-            cute::pipeline::arrive_and_wait(warp_group_idx, self.num_threads_per_warp_group as i32);
+            cute_rs::pipeline::arrive_and_wait(warp_group_idx, self.num_threads_per_warp_group as i32);
 
             // only one warp in each warpgroup copy shared memory to global memory
             if_(warp_idx.eq(4) | warp_idx.eq(8), || {
@@ -1320,7 +1320,7 @@ impl HopperFusedMultiHeadAttentionForward {
                 tma_store_pipeline.producer_acquire();
             });
 
-            cute::pipeline::arrive_and_wait(warp_group_idx, self.num_threads_per_warp_group as i32);
+            cute_rs::pipeline::arrive_and_wait(warp_group_idx, self.num_threads_per_warp_group as i32);
         }
     }
 }

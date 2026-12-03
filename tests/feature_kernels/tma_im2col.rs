@@ -10,8 +10,8 @@
 //! (`dense_implicit_gemm_fprop.py`) scaled down. They need sm_90 and run in the
 //! simulator.
 
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 use super::Case;
 

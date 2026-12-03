@@ -18,7 +18,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 #[path = "../../examples/activation_custom_epilogue_dense_gemm.rs"]
 mod activation_epilogue;
@@ -121,7 +121,7 @@ pub(crate) const fn pair(name: &'static str, arch: Arch, build: fn() -> Kernel) 
 
 /// The pairs, with the configuration each DSL example is run with in `gen_ptx.py`.
 fn pairs() -> Vec<Pair> {
-    use cute::utils::LayoutEnum;
+    use cute_rs::utils::LayoutEnum;
     vec![
         // sm_80
         pair("elementwise_add", Arch::Sm80, || elementwise_add::dynamic().kernel().clone()),
@@ -204,7 +204,7 @@ fn pairs() -> Vec<Pair> {
                 (128, 128),
                 (1, 1),
                 2,
-                cute::utils::TensorMapUpdateMode::SMEM,
+                cute_rs::utils::TensorMapUpdateMode::SMEM,
             )
             .setup(DType::F16, DType::F16, DType::F16, g::Majors::KKN)
             .build()
@@ -216,7 +216,7 @@ fn pairs() -> Vec<Pair> {
                 (128, 128),
                 (2, 1),
                 2,
-                cute::utils::TensorMapUpdateMode::SMEM,
+                cute_rs::utils::TensorMapUpdateMode::SMEM,
             )
             .setup(DType::F16, DType::F16, DType::F16, g::Majors::KKN)
             .build()

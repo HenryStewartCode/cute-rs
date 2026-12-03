@@ -5,8 +5,8 @@
 //! The port's `Problem` makes its own random data; a case builds one for its shape and then
 //! replaces the query, cache, page table, sequence lengths and sinks with the case's bytes.
 
-use cute::cuda::DeviceArg;
-use cute::prelude::*;
+use cute_rs::cuda::DeviceArg;
+use cute_rs::prelude::*;
 use flashinfer::xqa::gpu::XqaKernel;
 use flashinfer::xqa::{CacheDtype, Config, InputDtype, Problem, p as arg};
 

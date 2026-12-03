@@ -15,16 +15,16 @@
 //! ([`cp_async_data`], [`tma_async_data`]), and `sched.clc` runs the cluster launch control
 //! scheduler's loop ([`clc_sched`]).
 
-use cute::cpasync;
-use cute::cute_struct;
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::cute_struct;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions, PipelineAsyncUmma, PipelineBarriers,
     PipelineClcFetchAsync, PipelineClcFetchAsyncOptions, PipelineCpAsync, PipelineState, PipelineTmaAsync,
     PipelineTmaAsyncOptions, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
     PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::utils::{ClcDynamicPersistentTileScheduler, ClcDynamicPersistentTileSchedulerParams};
+use cute_rs::prelude::*;
+use cute_rs::utils::{ClcDynamicPersistentTileScheduler, ClcDynamicPersistentTileSchedulerParams};
 
 use crate::ptx::{Pair, pair};
 

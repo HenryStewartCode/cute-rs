@@ -30,7 +30,7 @@
 //! python examples/tvm_ffi/error_reporting.py target/release/examples/libtvm_ffi_add.so
 //! ```
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The kernel's parameters: `a` and `b`, each a DLPack tensor whose host value is `H`
 /// (a [`DlpackTensor`] for the TVM-FFI call; any [`DlpackSource`] for the simulator).
@@ -64,10 +64,10 @@ fn callable(len: Option<usize>) -> Result<TvmFfiFunction<AddOneParams<DlpackTens
     Ok(f.with_arg_names(&["a", "b"]))
 }
 
-cute::tvm_ffi_export!(add_one, callable(None));
-cute::tvm_ffi_export!(add_one_static, callable(Some(10)));
+cute_rs::tvm_ffi_export!(add_one, callable(None));
+cute_rs::tvm_ffi_export!(add_one_static, callable(Some(10)));
 
 // `ctypes.CDLL(path).cute_tvm_ffi_register_all()` after `import tvm_ffi` makes the two functions
 // global (`tvm_ffi.get_global_func("cute_rs.add_one")`), the counterpart of
 // `tvm_ffi.register_global_func(name, compiled)`.
-cute::tvm_ffi_register_all!("cute_rs.add_one" => add_one, "cute_rs.add_one_static" => add_one_static);
+cute_rs::tvm_ffi_register_all!("cute_rs.add_one" => add_one, "cute_rs.add_one_static" => add_one_static);

@@ -18,7 +18,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// A tensor of `m x n` f32 elements, row-major, with `m` a multiple of 16 and `n` any size,
 /// both known at launch.

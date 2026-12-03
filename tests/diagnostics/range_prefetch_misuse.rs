@@ -1,8 +1,8 @@
 //! Software-pipelined loops (range prefetch): misuse diagnostics.
 
 use super::{build_panic, simulate_err};
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions};
-use cute::prelude::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions};
+use cute_rs::prelude::*;
 
 /// One warp both produces into and consumes from a 2-stage
 /// `PipelineCpAsync` over 6 tiles, `ahead` tiles apart (bounded by the

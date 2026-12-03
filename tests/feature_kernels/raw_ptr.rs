@@ -7,7 +7,7 @@
 //! address to an output the GPU test compares: addresses differ between the
 //! simulator and the GPU.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

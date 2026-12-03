@@ -36,7 +36,7 @@
 //!
 //! Run with `cargo run --release --example block_reduce`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Rows per block (`_ROWS_PER_CTA`).
 pub const ROWS_PER_CTA: usize = 4;

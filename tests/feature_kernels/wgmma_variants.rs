@@ -12,9 +12,9 @@
 //! the simulator's documented order (each MMA adds its 32 products to C in Float32 and
 //! rounds once), which the reference repeats.
 
-use cute::prelude::*;
-use cute::utils::sm90::make_trivial_tiled_mma;
-use cute::warpgroup::{self, OperandSource, SmemLayoutAtomKind};
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90::make_trivial_tiled_mma;
+use cute_rs::warpgroup::{self, OperandSource, SmemLayoutAtomKind};
 
 use super::{Case, operand_layout};
 

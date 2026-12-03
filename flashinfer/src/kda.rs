@@ -58,7 +58,7 @@
 //! frozen-verify kernels (`disable_state_update` with correction/kg caches), the Cake and
 //! Blackwell backends, the `q`/`k` head count unequal to a divisor of `HV` and strided inputs.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::gdn::Plan;
 pub use crate::mamba::StateDtype;
@@ -266,7 +266,7 @@ fn kernel_of<T: Numeric, S: Numeric>(
         let a_exp = if o.gate == Gate::Precomputed {
             c(0.0)
         } else {
-            cute::math::exp2(a_log.load_at(qhead) * c(std::f32::consts::LOG2_E), true)
+            cute_rs::math::exp2(a_log.load_at(qhead) * c(std::f32::consts::LOG2_E), true)
         };
         let bias: Vec<Float32> = if o.gate != Gate::Precomputed && o.has_dt_bias {
             let n = vs.min(4);
@@ -288,7 +288,7 @@ fn kernel_of<T: Numeric, S: Numeric>(
         for t in 0..nt {
             let bx = beta.load_at(tok(t) * hv + vhead).to::<f32>();
             betas.push(if o.beta_is_logit {
-                cute::math::div(c(1.0), c(1.0) + cute::math::exp2(bx * c(-std::f32::consts::LOG2_E), true), true)
+                cute_rs::math::div(c(1.0), c(1.0) + cute_rs::math::exp2(bx * c(-std::f32::consts::LOG2_E), true), true)
             } else {
                 bx
             });
@@ -299,24 +299,24 @@ fn kernel_of<T: Numeric, S: Numeric>(
                     .map(|(i, x)| {
                         let x = if bias.is_empty() { *x } else { *x + bias[i] };
                         match o.gate {
-                            Gate::Precomputed => cute::math::exp2(x * c(std::f32::consts::LOG2_E), true),
+                            Gate::Precomputed => cute_rs::math::exp2(x * c(std::f32::consts::LOG2_E), true),
                             Gate::Softplus => {
                                 // softplus(x) = log(1 + exp(x)), x itself above 20.
-                                let e = cute::math::exp2(x * c(std::f32::consts::LOG2_E), true);
+                                let e = cute_rs::math::exp2(x * c(std::f32::consts::LOG2_E), true);
                                 let sp = select(
                                     x.le(20.0f32),
-                                    cute::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2),
+                                    cute_rs::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2),
                                     x,
                                 );
-                                cute::math::exp2(-a_exp * sp * c(std::f32::consts::LOG2_E), true)
+                                cute_rs::math::exp2(-a_exp * sp * c(std::f32::consts::LOG2_E), true)
                             }
                             Gate::LowerBound => {
-                                let sig = cute::math::div(
+                                let sig = cute_rs::math::div(
                                     c(1.0),
-                                    c(1.0) + cute::math::exp2(-a_exp * x * c(std::f32::consts::LOG2_E), true),
+                                    c(1.0) + cute_rs::math::exp2(-a_exp * x * c(std::f32::consts::LOG2_E), true),
                                     true,
                                 );
-                                cute::math::exp2(lower_bound * sig * c(std::f32::consts::LOG2_E), true)
+                                cute_rs::math::exp2(lower_bound * sig * c(std::f32::consts::LOG2_E), true)
                             }
                         }
                     })
@@ -806,9 +806,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::Problem;
 
@@ -866,7 +866,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };

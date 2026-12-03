@@ -85,7 +85,7 @@ impl<T: Numeric> Tensor<T> {
     /// register fragment's elements are selected.
     ///
     /// ```
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     /// Kernel::build("masked_tail", || {
     ///     let x = param_tensor::<f32>("x", Layout::col_major(6));
     ///     let out = param_tensor::<f32>("out", Layout::col_major(8));
@@ -270,8 +270,8 @@ fn gather_coord(shape: &crate::IntTuple, k: usize, mode: usize, pos: IndexExpr) 
 /// one that reaches outside the buffer.
 ///
 /// ```
-/// use cute::prelude::*;
-/// use cute::tensor::gather;
+/// use cute_rs::prelude::*;
+/// use cute_rs::tensor::gather;
 /// Kernel::build("gather_rows", || {
 ///     let x = param_tensor::<f32>("x", Layout::col_major((8, 4)));
 ///     let rows = param_tensor::<i32>("rows", Layout::col_major((2, 4)));

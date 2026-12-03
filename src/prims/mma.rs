@@ -118,7 +118,7 @@ impl<T: Numeric> From<&Ptr<T>> for TmemOperand {
     fn from(p: &Ptr<T>) -> Self {
         assert!(
             p.memspace() == AddressSpace::Tmem,
-            "cute::prims: this operand is a tensor-memory address, but the pointer is in {:?}",
+            "cute_rs::prims: this operand is a tensor-memory address, but the pointer is in {:?}",
             p.memspace()
         );
         TmemOperand(p.toint_i32())
@@ -309,11 +309,11 @@ fn decode(
 ) -> UmmaKind {
     let Some(bits) = bits.as_static() else {
         panic!(
-            "cute::prims::{what}: the instruction descriptor is a runtime value; cute-rs needs its shape and format \
+            "cute_rs::prims::{what}: the instruction descriptor is a runtime value; cute-rs needs its shape and format \
              fields when the kernel is built (build it from constants)"
         )
     };
-    let fail = |why: String| -> ! { panic!("cute::prims::{what}: instruction descriptor {bits:#010x}: {why}") };
+    let fail = |why: String| -> ! { panic!("cute_rs::prims::{what}: instruction descriptor {bits:#010x}: {why}") };
     let scaled = kind.is_block_scaled();
     if scaled != scale.is_some() {
         fail(if scaled {
@@ -417,10 +417,10 @@ fn issue(
 ) {
     let loc = std::panic::Location::caller();
     if let Some(why) = kind.form_error() {
-        panic!("cute::prims::{what}: {}: {why}", kind.ptx());
+        panic!("cute_rs::prims::{what}: {}: {why}", kind.ptx());
     }
     if !kind.two_cta && kind.m == 32 && !kind.prims.ws {
-        panic!("cute::prims::{what}: M = 32 is a .ws shape");
+        panic!("cute_rs::prims::{what}: M = 32 is a .ws shape");
     }
     let desc_a = match a {
         MmaOperandA::Smem(v) => v.checked(),
@@ -478,7 +478,7 @@ pub fn tcgen05_mma(
     let a_tmem = matches!(a, MmaOperandA::Tmem(_));
     let mut kind = decode("tcgen05_mma", mma_kind.data_kind(), idesc, cta_group, a_tmem, false, None, prims);
     if let Err(why) = super::descriptors::check_shape(kind.kind, kind.m, kind.n, cta_group, kind.trans_b) {
-        panic!("cute::prims::tcgen05_mma: {why}");
+        panic!("cute_rs::prims::tcgen05_mma: {why}");
     }
     // .collector::b::* is the sm_107 form.
     if let Some(bop) = options.b_collector_op {
@@ -492,7 +492,7 @@ pub fn tcgen05_mma(
         options.write_disable_mask.unwrap_or_default().into_iter().map(|v| v.checked()).collect();
     if !disable_lane.is_empty() && disable_lane.len() != kind.disable_lane_words() {
         panic!(
-            "cute::prims::tcgen05_mma: write_disable_mask has {} words; cta_group::{} takes {}",
+            "cute_rs::prims::tcgen05_mma: write_disable_mask has {} words; cta_group::{} takes {}",
             disable_lane.len(),
             cta_group as u32,
             kind.disable_lane_words()
@@ -637,12 +637,12 @@ pub fn tcgen05_mma_sp_block_scale(
         UmmaDataKind::Mxf8f6f4 => (64, Tcgen05MmaScaleVec::X1),
         UmmaDataKind::Mxf4 => (128, Tcgen05MmaScaleVec::X2),
         UmmaDataKind::Mxf4Nvf4 => (128, Tcgen05MmaScaleVec::X4),
-        _ => panic!("cute::prims::{what}: .kind::{} is not block-scaled (mxf8f6f4, mxf4 or mxf4nvf4)", data.ptx()),
+        _ => panic!("cute_rs::prims::{what}: .kind::{} is not block-scaled (mxf8f6f4, mxf4 or mxf4nvf4)", data.ptx()),
     };
     let sv = options.scale_vec_size.unwrap_or(default_vec);
     assert!(
         sv == default_vec,
-        "cute::prims::{what}: .kind::{} takes .scale_vec::{}X when sparse (cute-rs models CuTe C++'s sparse forms), \
+        "cute_rs::prims::{what}: .kind::{} takes .scale_vec::{}X when sparse (cute-rs models CuTe C++'s sparse forms), \
          not {}X",
         data.ptx(),
         default_vec.count(),
@@ -663,7 +663,7 @@ pub fn tcgen05_mma_sp_block_scale(
     let idesc = idesc.into().0;
     let mut kind = decode(what, data, idesc, cta_group, a_tmem, true, Some((sv, k / sv.count())), prims);
     if let Err(why) = super::descriptors::check_shape(kind.kind, kind.m, kind.n, cta_group, kind.trans_b) {
-        panic!("cute::prims::{what}: {why}");
+        panic!("cute_rs::prims::{what}: {why}");
     }
     if let Some(bop) = options.b_collector_op {
         kind.sm107 = Some(crate::ir::Sm107Umma {
@@ -783,7 +783,7 @@ pub fn mma_sp_block_scale(
         bid_b: sb.byte_id,
         tid_b: sb.thread_id,
     };
-    let fail = |why: String| -> ! { panic!("cute::prims::mma_sp_block_scale: {why}") };
+    let fail = |why: String| -> ! { panic!("cute_rs::prims::mma_sp_block_scale: {why}") };
     if let Some(why) = sp_block_scale_error(k) {
         fail(why);
     }
@@ -827,8 +827,8 @@ pub fn mma_sp_block_scale(
 /// `32 (j / (N/4))` onwards), M = 64 Layout E (2x2), M = 128 Layout D.
 #[track_caller]
 pub fn tmem_frg_ws_layout(m: usize, n: usize, rest: &[usize], bits: usize) -> Layout {
-    assert!([32, 64, 128].contains(&m), "cute::prims::tmem_frg_ws_layout: M is 32, 64 or 128, not {m}");
-    assert!([64, 128, 256].contains(&n), "cute::prims::tmem_frg_ws_layout: N is 64, 128 or 256, not {n}");
+    assert!([32, 64, 128].contains(&m), "cute_rs::prims::tmem_frg_ws_layout: M is 32, 64 or 128, not {m}");
+    assert!([64, 128, 256].contains(&n), "cute_rs::prims::tmem_frg_ws_layout: N is 64, 128 or 256, not {n}");
     let atom = match m {
         32 => Layout::new((32, (n / 4, 4)), (1, (128, 32))),
         64 => Layout::new((64, (n / 2, 2)), (1, (128, 64))),

@@ -24,8 +24,8 @@
 //! Everything is SM80-level, so it runs on the simulator and the SM89 GPU.
 //! Run with `cargo run --release --example ts_copy_grid_stride`.
 
-use cute::prelude::*;
-use cute::task_scheduling::*;
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
 
 /// The problem the test and `main` run (the tutorial's default is 2^24
 /// entries over 256 blocks of 8 warps).

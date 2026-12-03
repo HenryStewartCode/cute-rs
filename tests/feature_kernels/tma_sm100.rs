@@ -8,7 +8,7 @@
 //! stores over a tensor with ragged edges. They run in the simulator; the sm_100a ones
 //! compile for sm_100a, the override ones only to MLIR text (no toolchain has sm_107f).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

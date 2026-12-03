@@ -13,7 +13,7 @@
 #[path = "../examples/hopper_gemm.rs"]
 mod hopper_gemm;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use hopper_gemm::{Data, HopperWgmmaGemmKernel, Majors, Problem, run};
 
 fn gemm(
@@ -307,15 +307,15 @@ fn tile_m_must_be_64_or_128() {
 /// TMA stores, and the mbarrier arrivals on peer CTAs; it needs sm_90a.
 #[test]
 fn kernel_ir_and_target() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let kernel = f16(Majors::KKN, (128, 128), (2, 2)).build();
     let ir = kernel.ir();
     assert!(ir.count_ops(|op| matches!(op, Op::Wgmma { .. })) > 0);
     assert!(ir.count_ops(|op| matches!(op, Op::StMatrix { .. })) > 0);
     assert!(ir.count_ops(|op| matches!(op, Op::MbarrierArrive { peer: Some(_), .. })) > 0);
-    let e = cute::validate::check_target(ir, Arch::Sm90).unwrap_err().to_string();
+    let e = cute_rs::validate::check_target(ir, Arch::Sm90).unwrap_err().to_string();
     assert!(e.contains("sm_90a"), "{e}");
-    cute::validate::check_target(ir, Arch::Sm90a).unwrap();
+    cute_rs::validate::check_target(ir, Arch::Sm90a).unwrap();
 }
 
 /// The sm_90a PTX of a kernel per type family and cluster shape with each

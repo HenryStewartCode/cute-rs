@@ -10,14 +10,14 @@
 //! CUTLASS's `sm100_blockscaled_layout.hpp`) and the PTX ISA, independently
 //! of cute-rs's layout algebra.
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     SmemDescriptor, SmemLayoutAtomKind, SmemLayoutAtomKind::*, UmmaDescEncoding, UmmaLayoutType, UmmaOperandMap,
     make_smem_layout_atom, make_smem_layout_atom_dtype, make_sparse_smem_layout_atom_dtype, make_umma_smem_desc,
     tile_to_mma_shape, umma_desc_fields,
 };
-use cute::utils::sm100::{compute_acc_tmem_cols_per_stage, compute_epilogue_tile_size};
-use cute::utils::{
+use cute_rs::utils::sm100::{compute_acc_tmem_cols_per_stage, compute_epilogue_tile_size};
+use cute_rs::utils::{
     BlockScaledBasicChunk, LayoutEnum, Sm103BlockScaledBasicChunk, compute_epilogue_tile_shape, tile_atom_to_shape_sf,
 };
 
@@ -81,7 +81,7 @@ fn atoms_match_the_cpp_definitions() {
             }
             // The shared kinds are the SM90 atoms.
             if let Some(k) = kind.sm90() {
-                assert_eq!(atom, cute::warpgroup::make_smem_layout_atom_dtype(k, dtype));
+                assert_eq!(atom, cute_rs::warpgroup::make_smem_layout_atom_dtype(k, dtype));
             }
         }
     }

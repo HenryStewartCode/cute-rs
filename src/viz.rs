@@ -19,8 +19,8 @@
 //! [`write_latex_tv`] write either into any [`fmt::Write`].
 //!
 //! ```
-//! use cute::prelude::*;
-//! use cute::viz::{print_latex, print_latex_tv};
+//! use cute_rs::prelude::*;
+//! use cute_rs::viz::{print_latex, print_latex_tv};
 //!
 //! let doc = print_latex(&make_layout((2, 2), (1, 2)));
 //! assert!(doc.contains("\\node[fill=black!00] at (0,0) {0};"));

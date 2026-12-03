@@ -3,7 +3,7 @@
 
 mod feature_kernels;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use feature_kernels::Case;
 
 fn simulate(case: &Case, small: bool) -> Vec<KernelArg> {
@@ -34,7 +34,7 @@ fn sm100_kernels_match_the_rust_reference() {
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::tma::{Im2colParams, TensorMapDataType, TensorMapSwizzle};
+use cute_rs::tma::{Im2colParams, TensorMapDataType, TensorMapSwizzle};
 use feature_kernels::{conv_2d, conv_2d_strided};
 
 fn build_panic(f: impl FnOnce()) -> String {
@@ -99,12 +99,12 @@ fn im2col_descriptor_fields_follow_cute() {
     }
 }
 
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 /// The instructions' PTX text, and the targets that take them.
 #[test]
 fn modes_emit_their_ptx_and_need_their_targets() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let text = |c: &Case| c.kernel.to_mlir();
     let im2col = text(&feature_kernels::tma_im2col_2d_fprop());
     assert!(
@@ -360,5 +360,5 @@ fn im2col_and_gather4_prefetches() {
     let mut args = feature_kernels::inputs(&kernel, true);
     let report = kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap();
     assert_eq!(report.prefetches, 3);
-    cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
 }

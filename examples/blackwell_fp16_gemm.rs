@@ -82,7 +82,7 @@
 //!   [`Scheduling`] is the tutorial's `use_clc_dynamic_scheduler` switch;
 //! - [`FP16_GEMM_4`] (`fp16_gemm_4.py`): preferred `(2, 4, 1)` and fallback `(2, 1, 1)`
 //!   clusters, with CLC ([`FP16_GEMM_4_STATIC`] with the static scheduler). The kernel body
-//!   is built once per cluster shape by `cute::utils::mixed_cluster_arms`, which branches on
+//!   is built once per cluster shape by `cute_rs::utils::mixed_cluster_arms`, which branches on
 //!   `is_preferred_cluster` (the cluster's `%cluster_nctaid`); each arm has its static
 //!   cluster layout, multicast TMA atoms, pipelines and scheduler params, and the shared
 //!   memory is allocated once for both (`smem_merge_branch_allocs`).
@@ -105,27 +105,27 @@
 //! The epilogue is a hook: [`Fp16GemmConfig::build_with`]
 //! takes the declaration of C and a closure that drains the accumulator
 //! ([`EpilogueCtx`] holds what the mainloop leaves it), so that the packaged epilogues of
-//! `cute::utils::gemm::sm100` run on the same mainloop; [`Fp16GemmConfig::build`] is the
+//! `cute_rs::utils::gemm::sm100` run on the same mainloop; [`Fp16GemmConfig::build`] is the
 //! tutorial's own epilogue.
 //!
 //! Run with `cargo run --release --example blackwell_fp16_gemm`.
 
-use cute::cpasync;
-use cute::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineBarriers, PipelineClcFetchAsync,
     PipelineClcFetchAsyncOptions, PipelineState, PipelineTmaStore, PipelineTmaUmma, PipelineTmaUmmaOptions,
     PipelineUmmaAsync, PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, make_tmem_copy};
-use cute::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
-use cute::utils::sm100::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, make_tmem_copy};
+use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
+use cute_rs::utils::sm100::{
     Sm100TmaLoadOp, cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
     make_smem_layout_epi,
 };
-use cute::utils::{
+use cute_rs::utils::{
     ClcDynamicPersistentTileScheduler, ClcDynamicPersistentTileSchedulerOptions,
     ClcDynamicPersistentTileSchedulerParams, LayoutEnum, PersistentTileSchedulerParams, StaticPersistentTileScheduler,
     WorkTileInfo, check_cluster_shape_in_arm, check_mixed_cluster_shapes, compute_epilogue_tile_shape,

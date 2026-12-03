@@ -20,19 +20,21 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::experimental::{
+use cute_rs::experimental::{
     self, ArrivalCountOptions, ArrivalMask, AsyncToUMMAPipeline, GenericPipeline, OperationType, PipelineClass,
     PipelineLocale, Side, StageToken, TMAToAsyncPipeline, TMAToUMMACircularPipeline, TMAToUMMAPipeline,
     UMMAtoAsyncPipeline,
 };
-use cute::memory::{TmemAllocator, TmemAllocatorOptions, TmemBufferPool, compute_tmem_cols_from_layout};
-use cute::pipeline::{
+use cute_rs::memory::{TmemAllocator, TmemAllocatorOptions, TmemBufferPool, compute_tmem_cols_from_layout};
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, NamedBarrier, PipelineAsync, PipelineAsyncOptions, PipelineAsyncUmma,
     PipelineClcFetchAsync, PipelineClcFetchAsyncOptions, PipelineTmaAsync, PipelineTmaAsyncOptions, PipelineTmaUmma,
     PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
 };
-use cute::prelude::*;
-use cute::tcgen05::{self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
+    self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind,
+};
 
 use OperationType::*;
 
@@ -153,7 +155,7 @@ fn generic_pipeline_tokens_take_both_paths() {
 #[cfg(feature = "cuda")]
 #[test]
 fn generic_pipeline_on_the_gpu() {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     let Ok(ctx) = CudaContext::new(0).map_err(|e| eprintln!("skipping: {e}")) else { return };
     let Some(tc) = Toolchain::discover() else {
         eprintln!("skipping: no mlir-opt found (set CUTE_MLIR_OPT)");
@@ -833,7 +835,7 @@ fn arrival_counts_agree_with_the_classes() {
     let pair = Layout::col_major((2usize, 1usize, 1usize, 1usize));
     let mcast = Layout::col_major((1usize, 2usize, 2usize, 1usize));
     Kernel::builder("cute_ext_pipe_counts").block_dim([256, 1, 1]).target(Arch::Sm100a).build(move || {
-        let static_count = |a: &cute::pipeline::MbarrierArray| a.arrive_count().as_static().expect("static");
+        let static_count = |a: &cute_rs::pipeline::MbarrierArray| a.arrive_count().as_static().expect("static");
         let warps = |n: i32| CooperativeGroup::new(Agent::Warp, n);
         let threads = |n: i32| CooperativeGroup::new(Agent::Thread, n);
         // Thread kinds -> thread kinds: PipelineAsync counts its groups' threads.

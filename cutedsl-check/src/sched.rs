@@ -12,8 +12,8 @@
 //! scheduler walking its groups. Their second field names the CuTe DSL copy that answered
 //! (`cutlass.utils` or the examples' helpers); cute-rs's answer is the same for both.
 
-use cute::prelude::*;
-use cute::utils::{
+use cute_rs::prelude::*;
+use cute_rs::utils::{
     ClcDynamicPersistentTileScheduler, ClcDynamicPersistentTileSchedulerOptions,
     ClcDynamicPersistentTileSchedulerParams, PersistentTileSchedulerOptions, PersistentTileSchedulerParams,
     StaticPersistentGroupTileScheduler, StaticPersistentTileScheduler, create_initial_search_state,

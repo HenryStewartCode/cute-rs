@@ -22,8 +22,8 @@
 //!
 //! Run with `cargo run --example cute_ext_memcpy [M N L]`.
 
-use cute::experimental;
-use cute::prelude::*;
+use cute_rs::experimental;
+use cute_rs::prelude::*;
 
 /// The kernel parameters: A, D and the addend.
 pub type Params = (Tensor<F16>, Tensor<F16>, Float16);

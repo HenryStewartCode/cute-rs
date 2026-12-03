@@ -36,8 +36,8 @@
 //!
 //! Run with `cargo run --example cute_ext_sgemm [M N K L]`.
 
-use cute::experimental::{self, partition, partition_and_copy, predicated_tensor_origin};
-use cute::prelude::*;
+use cute_rs::experimental::{self, partition, partition_and_copy, predicated_tensor_origin};
+use cute_rs::prelude::*;
 
 /// The example's default problem (M, N, K, L).
 pub const DEFAULT_MNKL: (usize, usize, usize, usize) = (64, 32, 32, 2);

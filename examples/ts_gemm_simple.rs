@@ -65,14 +65,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cute::pipeline::{Agent, CooperativeGroup};
-use cute::prelude::*;
-use cute::prims::{
+use cute_rs::pipeline::{Agent, CooperativeGroup};
+use cute_rs::prelude::*;
+use cute_rs::prims::{
     self, Tcgen05InstrDesc, Tcgen05MmaKind, Tcgen05MmaOptions, Tcgen05SmemDesc, Tcgen05SmemDescFields,
     Tcgen05SmemSwizzle,
 };
-use cute::task_scheduling::*;
-use cute::tcgen05::{self, CtaGroup, Ld32x32bOp, Repetition, SmemLayoutAtomKind};
+use cute_rs::task_scheduling::*;
+use cute_rs::tcgen05::{self, CtaGroup, Ld32x32bOp, Repetition, SmemLayoutAtomKind};
 
 /// The per-instruction tcgen05 MMA shape (`mma_inst_shape_mnk`).
 pub const MMA_INST_SHAPE_MNK: (usize, usize, usize) = (128, 256, 16);

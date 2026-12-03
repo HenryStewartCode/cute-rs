@@ -739,7 +739,7 @@ fn check_packing(what: &str, part: DType, n: usize, whole: DType) {
 /// up to `R`'s. [`unpack`] is the inverse.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("pairs", || {
 ///     let x = param_tensor::<F16>("x", Layout::col_major(64));
 ///     let out = param_tensor::<i32>("out", Layout::col_major(32));

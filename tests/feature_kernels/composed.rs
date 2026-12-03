@@ -3,7 +3,7 @@
 //! Tensors over CuTe's general composed layouts (`inner o offset o outer`
 //! with a layout inner) and over swizzled pointers, held to plain Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

@@ -25,8 +25,8 @@
 #[path = "efc/mod.rs"]
 pub mod efc;
 
-use cute::prelude::*;
-use cute::utils::LayoutEnum;
+use cute_rs::prelude::*;
+use cute_rs::utils::LayoutEnum;
 use efc::dense_gemm::{DenseGemmEfc, EFC_GEMM_1CTA, EFC_GEMM_2CTA, EfcRun, GemmConfig, small_ints};
 use efc::{Efc, EfcError, HostArgs};
 

@@ -18,8 +18,8 @@
 
 use std::collections::HashMap;
 
-use cute::ir::ValueId;
-use cute::{
+use cute_rs::ir::ValueId;
+use cute_rs::{
     Coord, IndexExpr, Layout, Shape, StrideLeaf, Tiler, Tree, blocked_product, cosize, crd2idx, flat_product, idx2crd,
     logical_product, make_ordered_layout, raked_product, size, tile_to_shape_ordered, tiled_product, zipped_product,
 };

@@ -17,10 +17,10 @@
 //! SM80-level: the staged resource uses an `AsyncAsync` pipeline (threads on
 //! both sides) where the tutorial uses TMA.
 
-use cute::pipeline::{Agent, CooperativeGroup};
-use cute::prelude::*;
-use cute::task_scheduling::*;
-use cute::utils::{PersistentTileSchedulerParams, WorkTileInfo};
+use cute_rs::pipeline::{Agent, CooperativeGroup};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
+use cute_rs::utils::{PersistentTileSchedulerParams, WorkTileInfo};
 
 // ---------------------------------------------------------------------------
 // 01_copy_grid_stride: every thread copies one element per iteration.

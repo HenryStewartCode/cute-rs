@@ -148,8 +148,8 @@
 //! The grid-stride copy of `01_copy_grid_stride.py`, captured:
 //!
 //! ```
-//! use cute::prelude::*;
-//! use cute::task_scheduling::*;
+//! use cute_rs::prelude::*;
+//! use cute_rs::task_scheduling::*;
 //!
 //! let item = TaskLocalVariable::<Int16>::scalar("item", 0, "the element of this iteration");
 //! let input = MemoryResource::new("inputGmemResource")

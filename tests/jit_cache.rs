@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use cute::backend::cache::{self, DiskEntry};
-use cute::prelude::*;
+use cute_rs::backend::cache::{self, DiskEntry};
+use cute_rs::prelude::*;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 

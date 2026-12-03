@@ -441,7 +441,7 @@ fill_from_host!(
 /// DSL's `cute.full(shape, fill_value, dtype)`).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("full", || {
 ///     let out = param_tensor::<f32>("out", Layout::col_major((4, 8)));
 ///     let t = full::<f32>((4, 8), 1);
@@ -495,7 +495,7 @@ impl<T: Numeric> Tensor<T> {
     /// [`Tensor::coord`]):
     ///
     /// ```compile_fail
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     /// Kernel::build("load_identity", || {
     ///     let _ = make_identity_tensor((4, 4)).load_ssa();
     /// });

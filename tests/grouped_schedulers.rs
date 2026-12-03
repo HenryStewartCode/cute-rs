@@ -6,7 +6,7 @@
 
 mod grouped_kernels;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use grouped_kernels::*;
 
 /// Every problem (1 to 70 groups, empty groups, clusters of 1 and 2 CTAs,

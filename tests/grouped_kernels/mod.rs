@@ -7,8 +7,8 @@
 // Tests the deprecated `GroupedGemmTileSchedulerHelper`, which still has to work.
 #![allow(deprecated)]
 
-use cute::prelude::*;
-use cute::utils::{
+use cute_rs::prelude::*;
+use cute_rs::utils::{
     GroupedGemmTileSchedulerHelper, PersistentTileSchedulerParams, StaticPersistentGroupTileScheduler,
     StaticPersistentTileScheduler, contiguous_group_search, create_initial_contiguous_group_search_state,
     create_initial_search_state,
@@ -202,7 +202,7 @@ pub fn grouped_enumeration_kernel(p: &GroupedProblem, mode: SearchMode) -> Kerne
         let b = block_idx();
         let cta = b.x + b.y * cm as i32 + b.z * (cm * cn) as i32;
         let rank = b.x + b.y * cm as i32;
-        let record = |linear: Int32, r: &cute::utils::GroupSearchResult| {
+        let record = |linear: Int32, r: &cute_rs::utils::GroupSearchResult| {
             if_(thread_idx().x.eq(0), || {
                 let row = linear * (cm * cn) as i32 + rank;
                 let fields = [

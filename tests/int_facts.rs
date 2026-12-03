@@ -5,7 +5,7 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");
@@ -118,7 +118,7 @@ fn assume_enables_a_vector_copy() {
     });
     assert!(msg.contains("cannot prove that the source offset"), "{msg}");
     let case = feature_kernels::assume_vector_copy();
-    assert_eq!(case.kernel.ir().count_ops(|op| matches!(op, cute::ir::Op::Assume { .. })), 1);
+    assert_eq!(case.kernel.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Assume { .. })), 1);
     let mlir = case.kernel.to_mlir();
     assert!(mlir.contains("vector<4xf32>"), "{mlir}");
     // A power-of-two divisor is passed on to LLVM.
@@ -146,7 +146,7 @@ fn unused_assumption_is_removed() {
         let _ = assume(n, Some(4), false);
         out.store(0, n);
     });
-    assert_eq!(kernel.ir().count_ops(|op| matches!(op, cute::ir::Op::Assume { .. })), 0);
+    assert_eq!(kernel.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Assume { .. })), 0);
 }
 
 /// `int64_strides` computes its offsets in 64 bits and the thread's

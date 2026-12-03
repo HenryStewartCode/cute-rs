@@ -87,7 +87,7 @@
 //! `examples/gdn.rs` runs both on the simulator and, with `--features cuda` and `GPU=1`, on
 //! the GPU against the reference, then benchmarks them (`ONLY=prefill`, `SKIP_CHECKS`).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::mamba::StateDtype;
 pub use crate::norm::Dtype;
@@ -288,18 +288,18 @@ fn kernel_of<T: Numeric, S: Numeric>(
             let ab = tok(t) * hv + vhead;
             let x = a.load_at(ab).to::<f32>() + dt_bias.load_at(vhead);
             // softplus(x) = log(1 + exp(x)), x itself above 20.
-            let e = cute::math::exp2(x * c(std::f32::consts::LOG2_E), true);
-            let sp = select(x.le(20.0f32), cute::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2), x);
-            decays.push(cute::math::exp2(
-                -(cute::math::exp2(a_log.load_at(vhead) * c(std::f32::consts::LOG2_E), true))
+            let e = cute_rs::math::exp2(x * c(std::f32::consts::LOG2_E), true);
+            let sp = select(x.le(20.0f32), cute_rs::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2), x);
+            decays.push(cute_rs::math::exp2(
+                -(cute_rs::math::exp2(a_log.load_at(vhead) * c(std::f32::consts::LOG2_E), true))
                     * sp
                     * c(std::f32::consts::LOG2_E),
                 true,
             ));
             let bx = b.load_at(ab).to::<f32>();
-            betas.push(cute::math::div(
+            betas.push(cute_rs::math::div(
                 c(1.0),
-                c(1.0) + cute::math::exp2(bx * c(-std::f32::consts::LOG2_E), true),
+                c(1.0) + cute_rs::math::exp2(bx * c(-std::f32::consts::LOG2_E), true),
                 true,
             ));
             let qk_base = (tok(t) * hq + qhead) * kdim as i32;
@@ -540,16 +540,17 @@ fn kv_tile_kernel_of<T: Numeric, S: Numeric>(input: Dtype, state_dtype: StateDty
         // Gates (the same scalars in every thread).
         let ab = batch * hv + vhead;
         let x = a.load_at(ab).to::<f32>() + dt_bias.load_at(vhead);
-        let e = cute::math::exp2(x * c(std::f32::consts::LOG2_E), true);
-        let sp = select(x.le(20.0f32), cute::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2), x);
-        let decay = cute::math::exp2(
-            -(cute::math::exp2(a_log.load_at(vhead) * c(std::f32::consts::LOG2_E), true))
+        let e = cute_rs::math::exp2(x * c(std::f32::consts::LOG2_E), true);
+        let sp = select(x.le(20.0f32), cute_rs::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2), x);
+        let decay = cute_rs::math::exp2(
+            -(cute_rs::math::exp2(a_log.load_at(vhead) * c(std::f32::consts::LOG2_E), true))
                 * sp
                 * c(std::f32::consts::LOG2_E),
             true,
         );
         let bx = b.load_at(ab).to::<f32>();
-        let beta = cute::math::div(c(1.0), c(1.0) + cute::math::exp2(bx * c(-std::f32::consts::LOG2_E), true), true);
+        let beta =
+            cute_rs::math::div(c(1.0), c(1.0) + cute_rs::math::exp2(bx * c(-std::f32::consts::LOG2_E), true), true);
 
         // q and k, one element a thread, through shared memory (thread `i` of the block = column
         // `i`); the l2 norms are reduced over the warps' partial sums.
@@ -1156,7 +1157,7 @@ fn prefill_kernel_of<T: Numeric, S: Numeric>(
         };
         let to_t = |x: &[Float32]| -> Vec<Value<T>> { x.iter().map(|v| v.to::<T>()).collect() };
         let to_h = |x: &[Float32]| -> Vec<Value<F16>> { x.iter().map(|v| v.to::<F16>()).collect() };
-        let exp2 = |x: Float32| cute::math::exp2(x, true);
+        let exp2 = |x: Float32| cute_rs::math::exp2(x, true);
 
         // Lane patterns of `ldmatrix.x4`: P1 (rows `lane % 16`, vector `lane / 16`) reads an
         // A operand from `[m][k]` or, transposed, a B operand from `[k][n]`; P2 (rows
@@ -1259,8 +1260,8 @@ fn prefill_kernel_of<T: Numeric, S: Numeric>(
                 // ---- Gates: inclusive scan of log2(alpha) over the chunk (each warp; warp
                 // 0 publishes it).
                 let gv = gate_var.get();
-                let l0 = cute::math::log2(gv[0].max(1e-30f32), true);
-                let l1 = cute::math::log2(gv[2].max(1e-30f32), true);
+                let l0 = cute_rs::math::log2(gv[0].max(1e-30f32), true);
+                let l1 = cute_rs::math::log2(gv[2].max(1e-30f32), true);
                 let pair = l0 + l1;
                 let mut inc = pair;
                 for off in [1, 2, 4, 8, 16] {
@@ -1773,9 +1774,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Plan, PrefillProblem, Problem};
 
@@ -1838,7 +1839,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };
@@ -1846,7 +1847,7 @@ pub mod gpu {
         stream.synchronize()?;
         let mut err = (0.0, 0.0);
         if check {
-            let read_state = |buf: &cute::cuda::DeviceBuffer| -> Result<Vec<f32>, Box<dyn Error>> {
+            let read_state = |buf: &cute_rs::cuda::DeviceBuffer| -> Result<Vec<f32>, Box<dyn Error>> {
                 Ok(match p.state {
                     super::StateDtype::F16 => buf.to_vec::<F16>()?.into_iter().map(|x| x.to_f32()).collect(),
                     super::StateDtype::BF16 => {
@@ -1874,7 +1875,7 @@ pub mod gpu {
         Ok((err, t))
     }
 
-    fn read_floats(buf: &cute::cuda::DeviceBuffer, half: Option<super::Dtype>) -> Result<Vec<f32>, Box<dyn Error>> {
+    fn read_floats(buf: &cute_rs::cuda::DeviceBuffer, half: Option<super::Dtype>) -> Result<Vec<f32>, Box<dyn Error>> {
         Ok(match half {
             Some(super::Dtype::F16) => buf.to_vec::<F16>()?.into_iter().map(|x| x.to_f32()).collect(),
             Some(super::Dtype::BF16) => {
@@ -1912,7 +1913,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };

@@ -5,7 +5,7 @@
 //! barrier and the merge run too); the planner against FlashInfer's rules; and, when a
 //! toolchain is found, the PTX it lowers to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::mla::*;
 
 fn check(qo: &[usize], kv: &[usize], page: usize, heads: usize, causal: bool, num_sm: usize, split: bool) {

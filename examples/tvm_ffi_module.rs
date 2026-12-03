@@ -8,7 +8,7 @@
 //! Both kernels are compiled into one module (`KernelModule`), and each thread loads it once
 //! for both functions, so the second sees what the first left in the module's globals. The
 //! plain C function `cute_rs_tvm_ffi_module_loads` says how many loads there have been
-//! (`cute::tvm_ffi::shared_module_loads`). tests/gpu_multi_kernel.rs calls both from C:
+//! (`cute_rs::tvm_ffi::shared_module_loads`). tests/gpu_multi_kernel.rs calls both from C:
 //!
 //! ```text
 //! cargo build --release --features cuda --example tvm_ffi_module
@@ -16,7 +16,7 @@
 //!     cargo test --release --features cuda --test gpu_multi_kernel
 //! ```
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The most elements the module's globals hold.
 pub const CAPACITY: usize = 1024;
@@ -68,7 +68,7 @@ fn compiled() -> Result<CompiledModule, Box<dyn std::error::Error>> {
     let options = match options.get_gpu_arch() {
         Some(_) => options,
         None => {
-            let ctx = cute::cuda::CudaContext::new(0)?;
+            let ctx = cute_rs::cuda::CudaContext::new(0)?;
             options.gpu_arch(ctx.best_target(&toolchain).ok_or("no target runs on CUDA device 0")?)
         }
     };
@@ -87,11 +87,11 @@ fn unstash() -> Result<TvmFfiFunction<OneTensor<DlpackTensor>>, Box<dyn std::err
     Ok(TvmFfiFunction::from_module(unstash_kernel(), &compiled()?, one_thread)?.with_arg_names(&["b"]))
 }
 
-cute::tvm_ffi_export!(mk_stash, stash());
-cute::tvm_ffi_export!(mk_unstash, unstash());
+cute_rs::tvm_ffi_export!(mk_stash, stash());
+cute_rs::tvm_ffi_export!(mk_unstash, unstash());
 
 /// How many times this library has loaded a module for its TVM-FFI functions.
 #[unsafe(no_mangle)]
 pub extern "C" fn cute_rs_tvm_ffi_module_loads() -> u64 {
-    cute::tvm_ffi::shared_module_loads()
+    cute_rs::tvm_ffi::shared_module_loads()
 }

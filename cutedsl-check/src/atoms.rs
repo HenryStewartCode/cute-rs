@@ -10,13 +10,13 @@
 //! an integer, so that a partition prints the offset of its first element. A query or operation
 //! with no counterpart here panics with "unknown operation", which ends the replay with an error.
 
-use cute::nvgpu::tcgen05;
-use cute::nvgpu::warpgroup;
-use cute::nvgpu::{OperandMajorMode, warp};
-use cute::tensor::Ident;
+use cute_rs::nvgpu::tcgen05;
+use cute_rs::nvgpu::warpgroup;
+use cute_rs::nvgpu::{OperandMajorMode, warp};
+use cute_rs::tensor::Ident;
 
 use crate::ill_posed::Class;
-use cute::{
+use cute_rs::{
     BF16, CopyAtom, CopyOp, DType, F4E2M1FN, F6E2M3FN, F6E3M2FN, F8E4M3FN, F8E5M2, F8E8M0FNU, F16, IndexExpr, IntTuple,
     Kernel, Layout, MmaOp, Numeric, SliceCoord, TF32, Tensor, TiledCopy, TiledMma, Tiler, Tree, flat_divide,
     local_partition, local_partition_proj, local_tile, local_tile_proj, logical_divide, make_copy_atom,
@@ -272,9 +272,9 @@ pub(crate) fn mma_op(s: &str) -> MmaOp {
     let (name, a) = spec(s);
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     match name {
-        "warp.MmaF16BF16Op" => cute::MmaF16BF16Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
-        "warp.MmaTF32Op" => cute::MmaTF32Op::new(shape3(a[0])).into(),
-        "warp.MmaFP8Op" => cute::MmaFP8Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
+        "warp.MmaF16BF16Op" => cute_rs::MmaF16BF16Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
+        "warp.MmaTF32Op" => cute_rs::MmaTF32Op::new(shape3(a[0])).into(),
+        "warp.MmaFP8Op" => cute_rs::MmaFP8Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
         "MmaUniversalOp" => MmaOp::UniversalFma(dtype(a[0])),
         "warp.MmaMXF4Op" => warp::MmaMXF4Op::new(dtype(a[0]), dtype(a[1]), dtype(a[2])).into(),
         "warp.MmaMXF4NVF4Op" => warp::MmaMXF4NVF4Op::new(dtype(a[0]), dtype(a[1]), dtype(a[2])).into(),

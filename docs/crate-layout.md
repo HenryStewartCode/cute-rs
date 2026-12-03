@@ -6,7 +6,7 @@ src/
                closure-inner composed layouts, size_in_bytes
   viz.rs       LaTeX TikZ drawings of layouts and TV layouts (cute.viz)
   print.rs     printf with {} placeholders: PrintArg, the format resolution
-  diagnostics.rs  cute::Error, SourceLoc and code frames, Diagnostic,
+  diagnostics.rs  cute_rs::Error, SourceLoc and code frames, Diagnostic,
                ResourceUsage and the ptxas/JIT log parser
   testing.rs   device assertions: assert_, RuntimeAssertion; testing/:
                benchmark, get_workspace_count, tune and Autotuner
@@ -42,7 +42,7 @@ src/
   tensor_ssa/  TensorSsa (CuTe DSL's TensorSSA): load_ssa/store_ssa,
                operators, broadcasting, indexing, reductions, conversions,
                bitcast and print_tensor
-  vector.rs    Vector (cutlass.Vector) and cute::vector (cutlass.vector),
+  vector.rs    Vector (cutlass.Vector) and cute_rs::vector (cutlass.vector),
                TensorSsa interop
   masked.rs    masked loads and stores, gather/scatter, the cutlass.Pointer
                methods on Ptr

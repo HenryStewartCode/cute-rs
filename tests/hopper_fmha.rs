@@ -13,7 +13,7 @@
 #[path = "../examples/hopper_fmha.rs"]
 mod hopper_fmha;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use hopper_fmha::{MaskEnum, Problem, SIM_SMS, fmha_for, run};
 
 const F16: DType = DType::F16;
@@ -172,16 +172,16 @@ fn configuration_follows_the_example() {
 /// barrier's waits, TMA loads and stores, `stmatrix`, and it needs sm_90a.
 #[test]
 fn kernel_ir_and_target() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let p = Problem::new(1, 128, 128, 1, 1, 64);
     let kernel = fmha_for(&p, (64, 128), F16, F16, false).build();
     let ir = kernel.ir();
     assert!(ir.count_ops(|op| matches!(op, Op::Wgmma { .. })) > 0);
     assert!(ir.count_ops(|op| matches!(op, Op::StMatrix { .. })) > 0);
     assert!(ir.count_ops(|op| matches!(op, Op::TmaLoad { .. })) > 0);
-    let e = cute::validate::check_target(ir, Arch::Sm90).unwrap_err().to_string();
+    let e = cute_rs::validate::check_target(ir, Arch::Sm90).unwrap_err().to_string();
     assert!(e.contains("sm_90a"), "{e}");
-    cute::validate::check_target(ir, Arch::Sm90a).unwrap();
+    cute_rs::validate::check_target(ir, Arch::Sm90a).unwrap();
 }
 
 /// The sm_90a PTX of each configuration with each installed `mlir-opt`, and,

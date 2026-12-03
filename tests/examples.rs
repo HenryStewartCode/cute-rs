@@ -66,7 +66,7 @@ mod tma_copy;
 #[path = "../examples/tma_transpose.rs"]
 mod tma_transpose;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use tensorop_gemm::GemmConfig;
 
 #[test]
@@ -81,7 +81,7 @@ fn elementwise_add_tiled_with_partial_tiles() {
     let report = elementwise_add::run(&kernel, elementwise_add::TILED_GRID, [128, 1, 1]);
     // Each thread moves its 4x4 block with four 128-bit loads per input.
     let vector_loads =
-        kernel.ir().count_ops(|op| matches!(op, cute::ir::Op::Load { results, .. } if results.len() == 4));
+        kernel.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Load { results, .. } if results.len() == 4));
     assert_eq!(vector_loads, 8);
     assert_eq!(report.global_efficiency(), 1.0);
 }
@@ -103,7 +103,7 @@ fn elementwise_add_dynamic_one_kernel_for_every_size() {
         assert_eq!(report.blocks as usize, m.div_ceil(16) * n.div_ceil(128), "{m}x{n}");
     }
     let vector_loads =
-        kernel.ir().count_ops(|op| matches!(op, cute::ir::Op::Load { results, .. } if results.len() > 1));
+        kernel.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Load { results, .. } if results.len() > 1));
     assert_eq!(vector_loads, 0);
 }
 
@@ -141,7 +141,7 @@ fn ampere_sgemm_copy_width_follows_max_alignment() {
     for majors in SGEMM_MAJORS {
         let kernel = ampere_sgemm::build_for(majors);
         let cp_async =
-            |n: u32| kernel.ir().count_ops(|op| matches!(op, cute::ir::Op::CpAsync { elems, .. } if *elems == n));
+            |n: u32| kernel.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::CpAsync { elems, .. } if *elems == n));
         let (wide, narrow) = (cp_async(4), cp_async(1));
         let vectorized = majors.divisibility == 16;
         assert_eq!((wide > 0, narrow > 0), (vectorized, !vectorized), "{majors:?}: {wide} wide, {narrow} narrow");
@@ -155,8 +155,8 @@ fn ampere_sgemm_copy_width_follows_max_alignment() {
 fn elementwise_apply_ops() {
     use elementwise_apply::ApplyOp;
     let vectors = |k: &Kernel, lanes: usize| {
-        let load = k.ir().count_ops(|op| matches!(op, cute::ir::Op::Load { results, .. } if results.len() == lanes));
-        let store = k.ir().count_ops(|op| matches!(op, cute::ir::Op::Store { values, .. } if values.len() == lanes));
+        let load = k.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Load { results, .. } if results.len() == lanes));
+        let store = k.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Store { values, .. } if values.len() == lanes));
         (load, store)
     };
     for op in ApplyOp::F32 {
@@ -216,7 +216,7 @@ fn tensorop_gemm_grid_and_short_pipeline() {
 
 #[test]
 fn tensorop_gemm_bf16() {
-    let report = tensorop_gemm::run(GemmConfig { ab: cute::DType::BF16, ..GemmConfig::new(256, 128, 96) });
+    let report = tensorop_gemm::run(GemmConfig { ab: cute_rs::DType::BF16, ..GemmConfig::new(256, 128, 96) });
     assert_eq!(report.mma_instructions, 2 * 4 * 32 * 6);
     assert_eq!(report.bank_conflict_factor(), 1.0);
 }
@@ -241,7 +241,7 @@ fn tensorop_gemm_pointer_swizzle() {
 /// MMAs and bank conflicts as the separate buffers, f16 and FP8, swizzled or not.
 #[test]
 fn tensorop_gemm_struct_storage() {
-    for cfg in [GemmConfig::new(128, 128, 64), GemmConfig::fp8(128, 128, 128, cute::DType::F8E4M3FN)] {
+    for cfg in [GemmConfig::new(128, 128, 64), GemmConfig::fp8(128, 128, 128, cute_rs::DType::F8E4M3FN)] {
         for swizzle in [true, false] {
             let cfg = GemmConfig { swizzle, ..cfg };
             let (buffers, storage) =
@@ -281,12 +281,12 @@ fn tensorop_gemm_raster_and_register_pipeline() {
     for (m, n, k, stages) in [(128, 128, 64, 3), (256, 128, 96, 3), (128, 512, 160, 4), (256, 1024, 32, 4)] {
         tensorop_gemm::run(base(GemmConfig { stages, ..GemmConfig::new(m, n, k) }));
     }
-    tensorop_gemm::run(base(GemmConfig::fp8(256, 256, 192, cute::DType::F8E4M3FN)));
+    tensorop_gemm::run(base(GemmConfig::fp8(256, 256, 192, cute_rs::DType::F8E4M3FN)));
     // B four matrices per ldmatrix: the same MMAs, no bank conflicts, f16 and bf16.
     let permuted = tensorop_gemm::run(GemmConfig { permute_n: true, ..base(GemmConfig::new(256, 256, 128)) });
     assert_eq!(permuted.mma_instructions, plain.mma_instructions);
     assert_eq!(permuted.bank_conflict_factor(), 1.0);
-    tensorop_gemm::run(GemmConfig { permute_n: true, ab: cute::DType::BF16, ..GemmConfig::new(128, 256, 96) });
+    tensorop_gemm::run(GemmConfig { permute_n: true, ab: cute_rs::DType::BF16, ..GemmConfig::new(128, 256, 96) });
 }
 
 /// `block_smem_reduce.py`'s kernel for every dtype, operation and lane width
@@ -486,13 +486,16 @@ fn cooperative_launch_example() {
 /// exact sums rounded to E5M2 and E4M3).
 #[test]
 fn tensorop_gemm_fp8() {
-    let report = tensorop_gemm::run(GemmConfig::fp8(128, 128, 128, cute::DType::F8E4M3FN));
+    let report = tensorop_gemm::run(GemmConfig::fp8(128, 128, 128, cute_rs::DType::F8E4M3FN));
     // 4 warps x (4 x 8 m16n8k32 MMAs per 32-deep k-block) x 4 k-blocks.
     assert_eq!(report.mma_instructions, 4 * 32 * 4);
     eprintln!("FP8 tensorop_gemm: {:.2}x serialised by bank conflicts", report.bank_conflict_factor());
-    let e5m2 = GemmConfig { c: cute::DType::F8E5M2, ..GemmConfig::fp8(256, 128, 192, cute::DType::F8E5M2) };
+    let e5m2 = GemmConfig { c: cute_rs::DType::F8E5M2, ..GemmConfig::fp8(256, 128, 192, cute_rs::DType::F8E5M2) };
     tensorop_gemm::run(e5m2);
-    tensorop_gemm::run(GemmConfig { c: cute::DType::F8E4M3FN, ..GemmConfig::fp8(128, 128, 64, cute::DType::F8E4M3FN) });
+    tensorop_gemm::run(GemmConfig {
+        c: cute_rs::DType::F8E4M3FN,
+        ..GemmConfig::fp8(128, 128, 64, cute_rs::DType::F8E4M3FN)
+    });
 }
 
 /// `redux_sync.py`'s kernel 4, per-row abs-max and FP8 quantisation, with `redux.sync.max.abs.f32`
@@ -525,7 +528,7 @@ fn fp4_x2_tensor_recast() {
 /// static `(10,)`, which refuses 5 elements.
 #[test]
 fn tvm_ffi_add_one() {
-    use cute::external::dlpack::{DLDevice, device_type};
+    use cute_rs::external::dlpack::{DLDevice, device_type};
     use dlpack_alloc::{Owned, f32_type, managed};
     let cpu = DLDevice { device_type: device_type::KDL_CPU, device_id: 0 };
     let tensor = |v: &[f32]| managed(Owned::f32(v), f32_type(), &[v.len() as i64], None, 0, 0, cpu, true);
@@ -561,9 +564,9 @@ fn elementwise_add_autotune_candidates() {
             }
         }
     }
-    let mut tuner = cute::testing::Autotuner::new(CANDIDATES).update_on_change(&["M", "N"]);
+    let mut tuner = cute_rs::testing::Autotuner::new(CANDIDATES).update_on_change(&["M", "N"]);
     let mut pick = |m: usize, n: usize| -> TileConfig {
-        let key = cute::testing::TuneKey::new(&spec(1).cache_key()).part("M", m).part("N", n);
+        let key = cute_rs::testing::TuneKey::new(&spec(1).cache_key()).part("M", m).part("N", n);
         tuner
             .get_or_tune_by(&key, |&cfg| Ok(simulate(cfg, m, n)?.warp_instructions as f64))
             .unwrap_or_else(|e| panic!("{e}"))
@@ -1018,7 +1021,7 @@ fn blackwell_fp16_gemm_2_to_4_in_mlir_and_ptx_for_sm100a() {
 /// are reported on the host, and the simulator refuses such a launch.
 #[test]
 fn blackwell_fp16_gemm_4_cluster_shape_diagnostics() {
-    use cute::utils::check_mixed_cluster_shapes;
+    use cute_rs::utils::check_mixed_cluster_shapes;
     let e = check_mixed_cluster_shapes([2, 4, 1], [2, 3, 1], None).unwrap_err();
     assert!(e.contains("does not divide the preferred"), "{e}");
     let e = check_mixed_cluster_shapes([2, 4, 1], [2, 1, 1], Some([2, 6, 1])).unwrap_err();

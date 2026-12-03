@@ -19,8 +19,8 @@
 //! cluster reduction modelled on CuTe DSL's `cluster_reduce`, each CTA `st.async`-ing its
 //! partial into every CTA. They need sm_90 and run in the simulator.
 
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 use super::Case;
 

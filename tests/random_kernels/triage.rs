@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use cute::ir::{BufferId, DType, KernelIr, MemSpace, Op, Param, Region, ValueId};
+use cute_rs::ir::{BufferId, DType, KernelIr, MemSpace, Op, Param, Region, ValueId};
 
 use super::families::{Case, generate};
 use super::prog::{Tol, show};
@@ -350,8 +350,8 @@ fn root_key(
         matches!(defs.get(&x), Some(Op::Cast { x: y, .. }) if ir.dtype(*y).is_float() && ir.dtype(x).is_float())
     };
     let conversion_of_conversion = matches!(defs.get(&slot.value), Some(Op::Cast { x, .. }) if float_cast(x)
-        || matches!(defs.get(x), Some(Op::FloatInst { func: cute::ir::FloatFn::Abs, args, .. }) if float_cast(&args[0]))
-        || matches!(defs.get(x), Some(Op::Unary { op: cute::ir::UnaryOp::Abs | cute::ir::UnaryOp::Neg, x: y, .. }) if float_cast(y)));
+        || matches!(defs.get(x), Some(Op::FloatInst { func: cute_rs::ir::FloatFn::Abs, args, .. }) if float_cast(&args[0]))
+        || matches!(defs.get(x), Some(Op::Unary { op: cute_rs::ir::UnaryOp::Abs | cute_rs::ir::UnaryOp::Neg, x: y, .. }) if float_cast(y)));
     // Operands that are one value: the same SSA value, the same value converted twice, or a
     // select of which one side is the other operand.
     let root_of = |x: ValueId| match defs.get(&x) {
@@ -368,9 +368,9 @@ fn root_key(
     // A Float32 absolute value widened to Float64, after which the device's NaN keeps its sign
     // and payload, where the simulator's abs.f32 gives the canonical NaN.
     let widened_abs = matches!(defs.get(&slot.value), Some(Op::Cast { x, result }) if ir.dtype(*result) == DType::F64
-        && matches!(defs.get(x), Some(Op::FloatInst { func: cute::ir::FloatFn::Abs, .. })));
+        && matches!(defs.get(x), Some(Op::FloatInst { func: cute_rs::ir::FloatFn::Abs, .. })));
     // A product with a Boolean converted to a float, which LLVM turns into a select.
-    let times_bool = matches!(defs.get(&slot.value), Some(Op::Binary { op: cute::ir::BinaryOp::Mul, lhs, rhs, .. })
+    let times_bool = matches!(defs.get(&slot.value), Some(Op::Binary { op: cute_rs::ir::BinaryOp::Mul, lhs, rhs, .. })
         if [lhs, rhs].iter().any(|x| matches!(defs.get(x), Some(Op::Cast { x: y, .. }) if ir.dtype(*y) == DType::Bool)));
     // The device's NaN is one of the operands, unchanged: Float16, BFloat16 and Float32
     // arithmetic on the device gives the canonical NaN, so the compiler passed it on.
@@ -521,7 +521,7 @@ fn definitions(ir: &KernelIr) -> HashMap<ValueId, &Op> {
 /// Patterns the toolchain miscompiles, recognised from how the slot's operands were computed.
 fn special_pattern(case: &Case, slot: &super::prog::Slot, defs: &HashMap<ValueId, &Op>) -> String {
     let ir = case.kernel.ir();
-    use cute::ir::{BinaryOp, FloatFn, IntFn, UnaryOp};
+    use cute_rs::ir::{BinaryOp, FloatFn, IntFn, UnaryOp};
     // An approximate sine or cosine, perhaps converted to another float type.
     let sin_cos = |x: &ValueId| {
         let x = match defs.get(x) {
@@ -645,7 +645,7 @@ pub fn mma_samples(dir: &Path) -> String {
         let (gpu, inputs) = (load("gpu"), load("in"));
         // A run saved by an older generator: its kernel is not the one regenerated now.
         let regenerated = case.args.iter().enumerate().all(|(i, a)| match a {
-            cute::sim::KernelArg::Bytes { data, .. } => {
+            cute_rs::sim::KernelArg::Bytes { data, .. } => {
                 inputs[i].is_empty() || inputs[i] == *data || case.outs.iter().any(|o| o.arg == i)
             }
             _ => true,
@@ -658,7 +658,7 @@ pub fn mma_samples(dir: &Path) -> String {
             Ok(_) => args
                 .iter()
                 .map(|a| match a {
-                    cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
+                    cute_rs::sim::KernelArg::Bytes { data, .. } => data.clone(),
                     _ => Vec::new(),
                 })
                 .collect(),
@@ -736,7 +736,7 @@ pub fn wgmma_samples(dir: &Path) -> String {
         };
         let mut args = case.args.clone();
         let regenerated = [ARG_A, ARG_B, ARG_C].iter().zip([&a, &b, &c]).all(|(&i, saved)| match &args[i] {
-            cute::sim::KernelArg::Bytes { data, .. } => data == saved,
+            cute_rs::sim::KernelArg::Bytes { data, .. } => data == saved,
             _ => false,
         });
         if !regenerated {
@@ -744,7 +744,7 @@ pub fn wgmma_samples(dir: &Path) -> String {
         }
         let sim = match case.kernel.simulate(case.cfg, &mut args) {
             Ok(_) => match &args[ARG_D] {
-                cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
+                cute_rs::sim::KernelArg::Bytes { data, .. } => data.clone(),
                 _ => Vec::new(),
             },
             Err(_) => read(ARG_D, "sim").unwrap_or_default(),
@@ -814,7 +814,7 @@ pub fn tcgen05_samples_of(dir: &Path, generate: &dyn Fn(u64, u64) -> Case) -> St
             saved.extend([(ARG_SFA, sfa), (ARG_SFB, sfb)]);
         }
         let regenerated = saved.iter().all(|(i, saved)| match &args[*i] {
-            cute::sim::KernelArg::Bytes { data, .. } => data == saved,
+            cute_rs::sim::KernelArg::Bytes { data, .. } => data == saved,
             _ => false,
         });
         if !regenerated {
@@ -825,7 +825,7 @@ pub fn tcgen05_samples_of(dir: &Path, generate: &dyn Fn(u64, u64) -> Case) -> St
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case.kernel.simulate(case.cfg, &mut args)));
         let sim = match run {
             Ok(Ok(_)) => match &args[ARG_D] {
-                cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
+                cute_rs::sim::KernelArg::Bytes { data, .. } => data.clone(),
                 _ => Vec::new(),
             },
             _ => read(ARG_D, "sim").unwrap_or_default(),
@@ -915,7 +915,7 @@ pub fn triage(dir: &Path) -> String {
             Ok(_) => args
                 .iter()
                 .map(|a| match a {
-                    cute::sim::KernelArg::Bytes { data, .. } => data.clone(),
+                    cute_rs::sim::KernelArg::Bytes { data, .. } => data.clone(),
                     _ => Vec::new(),
                 })
                 .collect(),
@@ -925,7 +925,7 @@ pub fn triage(dir: &Path) -> String {
             }
         };
         for (i, a) in case.args.iter().enumerate() {
-            if let cute::sim::KernelArg::Bytes { data, .. } = a
+            if let cute_rs::sim::KernelArg::Bytes { data, .. } = a
                 && !inputs[i].is_empty()
                 && inputs[i] != *data
                 && case.outs.iter().all(|o| o.arg != i)

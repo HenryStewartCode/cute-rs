@@ -1,8 +1,8 @@
 # bindings-check
 
 Calls cute-rs kernels through the **real** `tvm_ffi` (apache-tvm-ffi) and `jax.ffi` packages on a
-GPU, and compares the results with numpy and torch. The Rust tests of `cute::tvm_ffi` and
-`cute::xla_ffi` use stand-ins written in this repository; these scripts are the check against
+GPU, and compares the results with numpy and torch. The Rust tests of `cute_rs::tvm_ffi` and
+`cute_rs::xla_ffi` use stand-ins written in this repository; these scripts are the check against
 the libraries themselves.
 
 | File | What it is |
@@ -76,7 +76,7 @@ XLA FFI (`cute_rs_jax.cutlass_call(...)` over `jax.ffi.ffi_call`, under `jax.jit
 * the `nograph` handler, and the default handler under XLA's command-buffer flags;
 * whether XLA records the call into a CUDA graph: the handler counts its launches and asks the
   driver (`cuStreamIsCapturing`) whether XLA's stream is capturing at each one
-  (`cute::xla_ffi::launch_stats`, read from Python as `cute_rs_launch_stats`). A function with
+  (`cute_rs::xla_ffi::launch_stats`, read from Python as `cute_rs_launch_stats`). A function with
   six calls runs eight times: with the command-buffer trait and `CUSTOM_CALL` among the
   command types, the handler runs for the first executions (the first directly, the next two
   inside a capture) and not at all afterwards, while the results stay right for new inputs;
@@ -127,7 +127,7 @@ Faults found and fixed by this run:
   `SystemError: nanobind::detail::nb_func_error_except(): exception could not be translated!`
   (before or after the backend started), and with the lower-case `"cuda"` the registration was
   silently never applied (`NOT_FOUND: No FFI handler registered for cute_rs_cutlass_call_v2 on a
-  platform CUDA`). `cute::xla_ffi` now answers the query (API 0.1, the command-buffer trait for
+  platform CUDA`). `cute_rs::xla_ffi` now answers the query (API 0.1, the command-buffer trait for
   `cute_xla_cutlass_call` and none for `cute_xla_cutlass_call_nograph`);
   `src/xla_ffi.rs` has unit tests for it and for the struct sizes of `c_api.h`.
 

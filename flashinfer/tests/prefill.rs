@@ -5,7 +5,7 @@
 //! race and `cp.async` checks; the planner against FlashInfer's rules; and, when a
 //! toolchain is found, the PTX the kernel lowers to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::prefill::*;
 
 /// Simulate and check one problem, whole (a one-wave grid of one CTA per KV head, which

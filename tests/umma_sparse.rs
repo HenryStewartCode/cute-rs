@@ -20,13 +20,13 @@
 //! layout. Exact against a dense plain-Rust GEMM with the zeros put back. Then the build-time
 //! checks, the simulator's report of bad metadata, and the PTX (through ptxas when on PATH).
 
-use cute::block::block_copy;
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::block::block_copy;
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, Cp128x128bOp, CtaGroup, Field, Ld32x32bOp, MmaF16BF16SparseOp, MmaFP8SparseOp, OperandSource, Repetition,
     SmemLayoutAtomKind, SparseMetadataFormat,
 };
-use cute::utils::sm100::{
+use cute_rs::utils::sm100::{
     make_smem_layout_b, make_sparse_a_dtype, make_sparse_e_dtype, make_sparse_gmem_layout_e, make_sparse_smem_layout_a,
     make_sparse_smem_layout_e, make_sparse_tmem_layout_e,
 };

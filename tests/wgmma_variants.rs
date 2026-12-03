@@ -6,7 +6,7 @@
 
 mod feature_kernels;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use feature_kernels::{inputs_with_len, wgmma_variant_cases};
 
 /// Every variant feature kernel in the simulator, under every built-in schedule, on small
@@ -29,8 +29,8 @@ fn variant_kernels_match_rust() {
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::utils::sm90::{make_trivial_tiled_mma, sm90_make_trivial_tiled_mma};
-use cute::warpgroup::{self, MmaF8Op, MmaI8Op, OperandSource, SmemLayoutAtomKind};
+use cute_rs::utils::sm90::{make_trivial_tiled_mma, sm90_make_trivial_tiled_mma};
+use cute_rs::warpgroup::{self, MmaF8Op, MmaI8Op, OperandSource, SmemLayoutAtomKind};
 use feature_kernels::operand_layout;
 
 #[track_caller]
@@ -235,10 +235,10 @@ fn parameters_are_checked() {
 fn targets() {
     for case in wgmma_variant_cases() {
         for arch in [Arch::Sm90, Arch::Sm100a] {
-            let e = cute::validate::check_target(case.kernel.ir(), arch).unwrap_err().to_string();
+            let e = cute_rs::validate::check_target(case.kernel.ir(), arch).unwrap_err().to_string();
             assert!(e.contains("wgmma") && e.contains("sm_90a"), "{} on {arch}: {e}", case.name);
         }
-        let ptx = cute::validate::check_target(case.kernel.ir(), Arch::Sm90a).unwrap();
+        let ptx = cute_rs::validate::check_target(case.kernel.ir(), Arch::Sm90a).unwrap();
         let mixed = ["s8_u8", "u8_s8"].iter().any(|m| case.name.contains(m));
         assert_eq!(ptx, if mixed { 84 } else { 80 }, "{}", case.name);
     }
@@ -306,7 +306,7 @@ fn register_a_diagnostics() {
         .insts
         .iter()
         .filter_map(|i| match &i.op {
-            cute::ir::Op::WgmmaFence { inputs, .. } | cute::ir::Op::WgmmaWait { inputs, .. } => {
+            cute_rs::ir::Op::WgmmaFence { inputs, .. } | cute_rs::ir::Op::WgmmaWait { inputs, .. } => {
                 Some((inputs.len(), inputs.iter().filter(|&&v| good.ir().dtype(v) == DType::F16).count()))
             }
             _ => None,

@@ -20,7 +20,7 @@
 //! `cargo run -p cute-flashinfer --example moe`; on a GPU,
 //! `GPU=1 cargo run -p cute-flashinfer --features cuda --example moe`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::moe::*;
 
 #[allow(dead_code)]
@@ -53,7 +53,7 @@ const ROUTES: [(&str, Routing, usize, usize); 11] = [
 
 #[cfg(feature = "cuda")]
 fn gpu_main() -> Result<(), Box<dyn std::error::Error>> {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     use flashinfer::moe::gpu::{Kernels, bench, check, random_weights, route};
     let ctx = CudaContext::new(0)?;
     let tc = Toolchain::discover().ok_or("no mlir-opt found; set CUTE_MLIR_OPT")?;

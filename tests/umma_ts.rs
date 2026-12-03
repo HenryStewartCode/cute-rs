@@ -14,12 +14,12 @@
 //! diagnostics; the sm_100a PTX (assembled by `ptxas` when it is on PATH); and the host
 //! helpers `utils::sm100::make_trivial_tiled_mma` and the shared-memory layout heuristics.
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF16BF16Op, MmaI8Op, MmaTF32Op, OperandSource, Pack, Repetition,
     SmemLayoutAtomKind, St32x32bOp, make_tmem_copy,
 };
-use cute::utils::sm100;
+use cute_rs::utils::sm100;
 
 const K: OperandMajorMode = OperandMajorMode::K;
 const MN: OperandMajorMode = OperandMajorMode::MN;
@@ -362,7 +362,7 @@ fn ts_umma_diagnostics() {
     let e = panic_text(move || i8.set(Field::NEGATE_A, true));
     assert!(e.contains("kind::i8") && e.contains("no negation"), "{e}");
     // The block-scaled SM120 atoms do not take the field.
-    let mut bs: MmaAtom = cute::warp::MmaMXF8Op::new(DType::F8E4M3FN, DType::F32, DType::F8E8M0FNU).into();
+    let mut bs: MmaAtom = cute_rs::warp::MmaMXF8Op::new(DType::F8E4M3FN, DType::F32, DType::F8E8M0FNU).into();
     let e = panic_text(move || bs.set_disable_output_lane(&[0i32; 4]));
     assert!(e.contains("not one of its fields"), "{e}");
     // An operand pair make_trivial_tiled_mma has no MMA for.
@@ -388,7 +388,7 @@ fn ts_umma_diagnostics() {
 
 #[test]
 fn make_trivial_tiled_mma_dispatch() {
-    use cute::UmmaDataKind as D;
+    use cute_rs::UmmaDataKind as D;
     let one = CtaGroup::ONE;
     let s = OperandSource::SMEM;
     let kind = |a, b, acc, src| {
@@ -541,8 +541,8 @@ fn ts_umma_ptx_for_sm100a() {
         ts_kernel::<F16, F16, f32>("ptx_ts_mask", op, (128, 64, 32), Mode::Mask),
     ];
     for kernel in &cases {
-        cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
-        let e = cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err();
+        cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+        let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err();
         assert!(e.message.contains("tcgen05"), "{}", e.message);
     }
     let mlir = cases[3].to_mlir();

@@ -7,8 +7,8 @@ mod tma_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
-use cute::sim::SIM_GLOBAL_BASE;
+use cute_rs::prelude::*;
+use cute_rs::sim::SIM_GLOBAL_BASE;
 use tma_kernels::*;
 
 fn one_block() -> LaunchConfig {
@@ -95,8 +95,8 @@ fn host_bound_tensor_map_reaches_the_kernel() {
     assert_eq!(sig.user_param_count(), 2);
     assert!(sig.tensor_maps[0].source.is_none());
     let opts = TensorMapOptions::new().swizzle(TensorMapSwizzle::s64b).l2_promotion(TensorMapL2Promotion::l2_128b);
-    let map =
-        create_tensor_map_tiled(0x7f00_0000_1000, cute::ir::DType::F16, &[256, 64], &[32], &[32, 16], &opts).unwrap();
+    let map = create_tensor_map_tiled(0x7f00_0000_1000, cute_rs::ir::DType::F16, &[256, 64], &[32], &[32, 16], &opts)
+        .unwrap();
     let mut args = vec![KernelArg::tensor_map(&map), KernelArg::buffer(&[0u64; 16])];
     k.simulate(one_block(), &mut args).unwrap_or_else(|e| panic!("{e}"));
     let got = TmaDesc::from_sim_bytes(&words_to_bytes(&args[1].to_vec::<u64>())).unwrap();

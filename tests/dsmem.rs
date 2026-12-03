@@ -5,7 +5,7 @@
 
 mod feature_kernels;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use feature_kernels::{dsmem_cases_sm90, inputs_with_len};
 
 /// Every DSMEM feature kernel in the simulator, under every built-in schedule, on small
@@ -227,9 +227,9 @@ fn build_time_diagnostics() {
 #[test]
 fn dsmem_needs_sm_90() {
     for case in dsmem_cases_sm90() {
-        let e = cute::validate::check_target(case.kernel.ir(), Arch::Sm80).unwrap_err().to_string();
+        let e = cute_rs::validate::check_target(case.kernel.ir(), Arch::Sm80).unwrap_err().to_string();
         assert!(e.contains("sm_90"), "{}: {e}", case.name);
-        cute::validate::check_target(case.kernel.ir(), Arch::Sm90).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        cute_rs::validate::check_target(case.kernel.ir(), Arch::Sm90).unwrap_or_else(|e| panic!("{}: {e}", case.name));
     }
 }
 

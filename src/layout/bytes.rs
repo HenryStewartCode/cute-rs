@@ -54,7 +54,7 @@ impl<L: SizeInBytes> SizeInBytes for Option<L> {
 /// static). It is what sizes a shared-memory stage and a TMA transaction:
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// let atom = make_composed_layout(make_swizzle(3, 4, 3), 0, Layout::row_major((8, 64)));
 /// let staged = tile_to_shape(&atom, (128, 64, 4));

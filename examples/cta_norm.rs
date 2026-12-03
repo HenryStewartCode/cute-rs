@@ -34,7 +34,7 @@
 
 use std::ops::{Add, Mul, Sub};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Rows (one CTA each).
 pub const M: usize = 8;

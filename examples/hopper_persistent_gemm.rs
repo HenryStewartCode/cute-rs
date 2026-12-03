@@ -67,16 +67,16 @@
 #[path = "hopper_gemm.rs"]
 pub mod hopper_gemm;
 
-use cute::cpasync;
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineBarriers, PipelineState, PipelineTmaAsync,
     PipelineTmaAsyncOptions, PipelineTmaStore, PipelineUserType, make_pipeline_state, pipeline_init_arrive,
     pipeline_init_wait,
 };
-use cute::prelude::*;
-use cute::utils::sm90;
-use cute::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
-use cute::warpgroup::{self};
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90;
+use cute_rs::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
+use cute_rs::warpgroup::{self};
 
 use hopper_gemm::SharedStorage;
 pub use hopper_gemm::{HopperWgmmaGemmKernel, Majors, Problem};
@@ -135,7 +135,7 @@ impl HopperWgmmaGemmPersistentKernel {
             // 232, but never fewer than the budget the launch bound gives
             // (248 for the 256 threads of one MMA warpgroup, where 232 would
             // be a decrease that `setmaxnreg.inc` does not take).
-            mma_register_requirement: 232.max(cute::sim::setmaxnreg_initial_budget(threads_per_cta)),
+            mma_register_requirement: 232.max(cute_rs::sim::setmaxnreg_initial_budget(threads_per_cta)),
             num_mma_threads: num_mma_warp_groups * num_threads_per_warp_group,
             reset_states_per_tile: false,
         }
@@ -229,9 +229,9 @@ impl HopperWgmmaGemmPersistentKernel {
 
     /// `HardwareInfo().get_max_active_clusters(cluster size)` on device 0.
     #[cfg(feature = "cuda")]
-    pub fn max_active_clusters_on_device(&self) -> Result<u32, cute::cuda::CudaError> {
+    pub fn max_active_clusters_on_device(&self) -> Result<u32, cute_rs::cuda::CudaError> {
         let (cm, cn) = self.base.cluster_shape_mn;
-        cute::cuda::HardwareInfo::new(0)?.get_max_active_clusters((cm * cn) as u32, None)
+        cute_rs::cuda::HardwareInfo::new(0)?.get_max_active_clusters((cm * cn) as u32, None)
     }
 
     /// The kernel: its parameters are `m`, `n`, `k`, `l`, the tensors `a`,

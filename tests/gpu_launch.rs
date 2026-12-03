@@ -14,10 +14,10 @@ mod cuda_graphs;
 mod abi_kernels;
 
 use abi_kernels::*;
-use cute::cuda::{
+use cute_rs::cuda::{
     CaptureMode, CudaContext, CudaFunction, CudaStream, DeviceArg, DeviceAttribute, DeviceBuffer, FuncAttribute,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// A capture in `CaptureMode::Global` makes every thread's unsafe calls (allocations,
 /// synchronisation) fail while it lasts, so the tests of this file run one at a time.

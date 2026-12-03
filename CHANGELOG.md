@@ -211,7 +211,7 @@ No version has been tagged yet; 0.1.0 will be the first.
 - `xla_ffi::launch_stats`: how many launches the XLA handlers made, and how many while XLA's
   stream was capturing. `scripts/bindings-check` uses it to show that XLA records the call in a
   CUDA graph and replays it.
-- `Kernel::prove` (`cute::sim::symbolic`): a symbolic run of the simulator that tracks how each
+- `Kernel::prove` (`cute_rs::sim::symbolic`): a symbolic run of the simulator that tracks how each
   value is computed from the inputs. For a fixed launch it establishes that no decision depends
   on the data, counts the writes to every output element, and compares each element's term with
   a specification (exactly, or as a sum of products). `examples/prove_gemm.rs`,
@@ -272,6 +272,9 @@ No version has been tagged yet; 0.1.0 will be the first.
 
 ### Changed
 
+- The library is imported as `cute_rs`; it was `cute`. The import name now matches the
+  package name, `cute-rs`, and no longer clashes with the unrelated `cute` crate on crates.io.
+  Replace `cute::` by `cute_rs::` in code that uses it. Messages still begin `cute:`.
 - The README is shorter and written for a first visit: the demos and how to run them first,
   then a summary of what has been checked. Its full tables of comparisons, known gaps and
   sizes are in the new `docs/evidence.md`.

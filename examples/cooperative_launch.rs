@@ -18,7 +18,7 @@
 //! `ld.acquire.gpu` until the phase flips, and a `sync_threads` releases
 //! the rest of the block. The kernel crosses the barrier ten times with a
 //! grid of 2×2×2 blocks of 32×2×2 threads. The example's inline-asm
-//! acquire load and release add are `cute::arch`'s `load` and
+//! acquire load and release add are `cute_rs::arch`'s `load` and
 //! `atomic_add_with` here.
 //!
 //! The barrier only works if every block of the grid is resident at once,
@@ -34,7 +34,7 @@
 //!
 //! Run with `cargo run --release --example cooperative_launch`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The example's grid and block (`run_cooperative_kernel`).
 pub const GRID: [u32; 3] = [2, 2, 2];

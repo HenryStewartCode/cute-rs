@@ -21,9 +21,9 @@
 #[path = "../examples/runtime_gemm.rs"]
 mod runtime_gemm;
 
-use cute::ir::ValueId;
-use cute::layout::idx2crd;
-use cute::prelude::*;
+use cute_rs::ir::ValueId;
+use cute_rs::layout::idx2crd;
+use cute_rs::prelude::*;
 
 /// Extents the tilers below divide (with at least two tiles of each, so
 /// that the tile coordinates below are inside), and extents they do not.

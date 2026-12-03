@@ -107,8 +107,8 @@ impl std::error::Error for ConfigError {}
 /// ([`Resource::create`](super::Resource::create)) panics on an invalid one.
 ///
 /// ```
-/// use cute::pipeline::{Agent, CooperativeGroup};
-/// use cute::task_scheduling::{PipelineConfig, PipelineType};
+/// use cute_rs::pipeline::{Agent, CooperativeGroup};
+/// use cute_rs::task_scheduling::{PipelineConfig, PipelineType};
 ///
 /// // 02_copy_tma.py's SMEM pipeline: one TMA thread, four epilogue warps.
 /// let cfg = PipelineConfig::create_tma_async_pipeline_cfg(

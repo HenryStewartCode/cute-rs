@@ -2,7 +2,7 @@
 //!
 //! Every function of CuTe DSL 4.8.1's `cute.math` is here, under the same
 //! name. (CuTe DSL also exports them at the top level, as `cute.exp2` and
-//! so on; here they stay in `cute::math`, because the crate root already
+//! so on; here they stay in `cute_rs::math`, because the crate root already
 //! has `fma`, `min` and `max` of its own.) Where CuTe DSL takes
 //! `fastmath=`, so does the Rust function, as its last parameter:
 //! `math::exp(x, false)` is `cute.math.exp(x)` and `math::exp(x, true)` is
@@ -236,7 +236,7 @@ fn check_options(op: &str, opts: &MathOptions, accepts: Accepts, ty: DType) {
         ("fastmath", opts.fastmath, accepts.fastmath),
     ];
     for (name, set, ok) in offered {
-        assert!(!set || ok, "cute::math::{op} takes no {name} option");
+        assert!(!set || ok, "cute_rs::math::{op} takes no {name} option");
     }
     let nvvm: Vec<&str> =
         [("approx", opts.approx), ("ftz", opts.ftz), ("rounding", opts.rounding.is_some()), ("full", opts.full)]
@@ -246,20 +246,20 @@ fn check_options(op: &str, opts: &MathOptions, accepts: Accepts, ty: DType) {
             .collect();
     assert!(
         !(opts.fastmath && !nvvm.is_empty()),
-        "cute::math::{op}: fastmath cannot be combined with {}: those options select one PTX instruction, while \
+        "cute_rs::math::{op}: fastmath cannot be combined with {}: those options select one PTX instruction, while \
          fastmath leaves the choice to the compiler",
         nvvm.join("/")
     );
     assert!(
         !(accepts.ftz_needs_approx && opts.ftz && !opts.approx),
-        "cute::math::{op}: ftz needs approx: a transcendental function flushes subnormals only in its approximate \
+        "cute_rs::math::{op}: ftz needs approx: a transcendental function flushes subnormals only in its approximate \
          PTX form"
     );
     let alternatives = [opts.approx, opts.full, opts.rounding.is_some()].iter().filter(|&&b| b).count();
-    assert!(alternatives <= 1, "cute::math::{op}: approx, full and rounding are alternatives; choose one");
+    assert!(alternatives <= 1, "cute_rs::math::{op}: approx, full and rounding are alternatives; choose one");
     assert!(
         nvvm.is_empty() || matches!(ty, DType::F32 | DType::F64),
-        "cute::math::{op}: {} needs Float32 or Float64 operands, not {ty} (these options choose one PTX instruction)",
+        "cute_rs::math::{op}: {} needs Float32 or Float64 operands, not {ty} (these options choose one PTX instruction)",
         nvvm.join("/")
     );
 }

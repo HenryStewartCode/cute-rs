@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Every `mlir-opt` this machine has: `$CUTE_MLIR_OPT`, the Homebrew kegs
 /// (LLVM 21 and the current one), the pod's LLVM 22, and any on `PATH`. Deduplicated by canonical path.

@@ -38,9 +38,9 @@
 //!
 //! Run with `cargo run --release --example async_pipeline`.
 
-use cute::cute_struct;
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
-use cute::prelude::*;
+use cute_rs::cute_struct;
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
+use cute_rs::prelude::*;
 
 /// Items handed over (`res = torch.zeros((8,))`).
 pub const ITEMS: usize = 8;

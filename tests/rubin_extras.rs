@@ -16,12 +16,12 @@
 //! GEMM tile; the target rule; and the MLIR text. No installed toolchain assembles sm_107a, so
 //! nothing here is assembled.
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CollectorOp, CtaGroup, Field, Ld32x32bOp, LdRedSPCompress32x32bOp, LdSPCompress32x32bOp, MmaFP8SparseOp,
     OperandSource, Repetition, SM107MmaMXF4NVF4Op, SmemLayoutAtomKind, SparseMetadataFormat, St32x32bOp, TmemLoadRedOp,
 };
-use cute::utils::sm107;
+use cute_rs::utils::sm107;
 use std::cmp::Ordering;
 
 const LANE: usize = 1 << 16;
@@ -297,7 +297,7 @@ fn panic_text(f: impl FnOnce()) -> String {
 
 #[test]
 fn spcompress_targets_mlir_and_build_checks() {
-    let check = |k: &Kernel, a: Arch| cute::validate::check_target(k.ir(), a);
+    let check = |k: &Kernel, a: Arch| cute_rs::validate::check_target(k.ir(), a);
     let kernel = sp_kernel(
         "sp_target",
         8,
@@ -312,7 +312,7 @@ fn spcompress_targets_mlir_and_build_checks() {
         eprintln!("{a}: {e}");
     }
     // The op's own rule, apart from the TMEM allocation's: sm_107a, PTX 9.4.
-    let only = cute::validate::TCGEN05_LD_SPCOMPRESS;
+    let only = cute_rs::validate::TCGEN05_LD_SPCOMPRESS;
     assert_eq!(only.chips, &[(107, 94)]);
     assert!(only.families.is_empty());
     let mlir = kernel.to_mlir();
@@ -378,10 +378,10 @@ fn rubin_resource_limits_and_arch_names() {
     // 327 KiB of shared memory per block and 576 TMEM columns, on every sm_107 target.
     for a in [Arch::Sm107, Arch::Sm107a, Arch::Sm107f] {
         assert_eq!(a.smem_capacity_bytes(), 327 * 1024);
-        assert_eq!(cute::arch::get_max_tmem_alloc_cols(a), 576);
+        assert_eq!(cute_rs::arch::get_max_tmem_alloc_cols(a), 576);
     }
     assert_eq!(Arch::Sm100a.smem_capacity_bytes(), 227 * 1024);
-    assert_eq!(cute::validate::MAX_SHARED_BYTES, 327 * 1024);
+    assert_eq!(cute_rs::validate::MAX_SHARED_BYTES, 327 * 1024);
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn rubin_epilogue_tile_table() {
     assert_eq!(by_mode(&tile(&nv(16), 256, 256, true)), [128, 64]);
     // Anything else is SM100's choice.
     let other = tile(&nv(16), 128, 256, false);
-    let sm100 = cute::utils::compute_epilogue_tile_shape(
+    let sm100 = cute_rs::utils::compute_epilogue_tile_shape(
         &[128, 256],
         false,
         LayoutEnum::ROW_MAJOR,
@@ -551,9 +551,9 @@ fn rubin_trivial_tiled_mma_dispatch_and_collector_variants() {
 fn rubin_sparse_metadata_layouts() {
     // FP4's atom is 128 x 128 on Rubin (SM100's is 128 x 256); the others agree.
     assert_eq!(sm107::make_tensor_e_atom_layout(DType::F4E2M1FN), Layout::new((128, 128), (128, 1)));
-    assert_eq!(cute::utils::sm100::make_tensor_e_atom_layout(DType::F4E2M1FN), Layout::new((128, 256), (256, 1)));
+    assert_eq!(cute_rs::utils::sm100::make_tensor_e_atom_layout(DType::F4E2M1FN), Layout::new((128, 256), (256, 1)));
     for t in [DType::F8E4M3FN, DType::F16, DType::BF16, DType::TF32] {
-        assert_eq!(sm107::make_tensor_e_atom_layout(t), cute::utils::sm100::make_tensor_e_atom_layout(t));
+        assert_eq!(sm107::make_tensor_e_atom_layout(t), cute_rs::utils::sm100::make_tensor_e_atom_layout(t));
     }
     let g = sm107::make_sparse_gmem_layout_e((256, 64, 256, 2), DType::F4E2M1FN);
     assert_eq!(g.cosize(), 2 * 256 * 256);
@@ -600,14 +600,14 @@ fn round_trip_kernel() -> Kernel {
     )
     .into();
     let kb = atom.shape_mnk()[2];
-    let e_ty = cute::utils::sm100::make_sparse_e_dtype(e4);
+    let e_ty = cute_rs::utils::sm100::make_sparse_e_dtype(e4);
     Kernel::builder("rubin_round_trip").block_dim([128, 1, 1]).target(Arch::Sm107a).build(move || {
         let ga = param_tensor::<f32>("a", Layout::new((M, K), (K, 1)));
         let gb = param_tensor::<u8>("b", Layout::new((N, K), (K, 1)));
         let gc = param_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
-        let sa_layout = cute::utils::sm100::make_sparse_smem_layout_a(&mma, (M, N, K), e4, 1, 2);
-        let sb_layout = cute::utils::sm100::make_smem_layout_b(&mma, (M, N, K), e4, 1, None);
+        let sa_layout = cute_rs::utils::sm100::make_sparse_smem_layout_a(&mma, (M, N, K), e4, 1, 2);
+        let sb_layout = cute_rs::utils::sm100::make_smem_layout_b(&mma, (M, N, K), e4, 1, None);
         let sa = make_smem_tensor_aligned::<F8E4M3FN>(sa_layout, 1024).slice((.., .., .., 0));
         let sb = make_smem_tensor_aligned::<F8E4M3FN>(sb_layout, 1024).slice((.., .., .., 0));
         let slot = alloc_smem::<u32>(1, 4);
@@ -658,7 +658,7 @@ fn round_trip_kernel() -> Kernel {
         if_(t.eq(0), || mbarrier_init(&mbar, 1));
         mbarrier_init_fence();
         sync_threads();
-        let te_logical = cute::utils::sm100::make_sparse_tmem_layout_e(((128, kb), 1, K / kb), e4);
+        let te_logical = cute_rs::utils::sm100::make_sparse_tmem_layout_e(((128, kb), 1, K / kb), e4);
         let te_bytes = recast_layout_from_sparse(&te_logical, e_ty, 8);
         let te = make_tensor(tmem8.clone() + (4 * e_col) as i32, te_bytes);
         let acc =
@@ -852,7 +852,7 @@ fn tiled_mma_with_b_reuse_runs_a_gemm_tile() {
 #[test]
 fn the_round_trip_kernel_builds_for_sm107a_and_lowers_to_mlir() {
     let kernel = round_trip_kernel();
-    cute::validate::check_target(kernel.ir(), Arch::Sm107a).unwrap_or_else(|e| panic!("{}", e.message));
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm107a).unwrap_or_else(|e| panic!("{}", e.message));
     let mlir = kernel.to_mlir();
     assert!(mlir.contains("tcgen05.ld.spcompress.sync.aligned.32x32b.x128.max.sp2of4.abs.f32.idx4"), "{mlir}");
     assert!(mlir.contains("tcgen05.mma.sp.cta_group::1.kind::f8f6f4"), "{mlir}");

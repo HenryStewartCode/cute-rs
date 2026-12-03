@@ -19,11 +19,11 @@
 
 mod ts_kernels;
 
-use cute::pipeline::{Agent, CooperativeGroup, PipelineOp};
-use cute::prelude::*;
-use cute::task_scheduling::*;
-use cute::task_scheduling::{Schedule, schedule};
-use cute::utils::WorkTileInfo;
+use cute_rs::pipeline::{Agent, CooperativeGroup, PipelineOp};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
+use cute_rs::task_scheduling::{Schedule, schedule};
+use cute_rs::utils::WorkTileInfo;
 use ts_kernels::*;
 
 fn nothing(_: &StageInfo, _: &WorkArgs) -> WorkResults {
@@ -557,7 +557,7 @@ fn sim_persistent_skip_copy() {
 /// one-stage `ClcFetchAsync` pipeline; every tile is visited exactly once.
 #[test]
 fn sim_clc_work_queue() {
-    use cute::utils::ClcDynamicPersistentTileSchedulerParams;
+    use cute_rs::utils::ClcDynamicPersistentTileSchedulerParams;
     const NTILES: usize = 12;
     let params = ClcDynamicPersistentTileSchedulerParams::new((4, 3, 1), [1, 1, 1], Default::default());
     let grid = params.get_grid_shape();
@@ -578,7 +578,7 @@ fn sim_clc_work_queue() {
         .with_pipeline_config(cfg);
         wq.create();
         let (first, _) = wq.init_work_tile(&StageInfo::new(0));
-        let consume = |t: WorkTileInfo, mut c: cute::pipeline::PipelineState| {
+        let consume = |t: WorkTileInfo, mut c: cute_rs::pipeline::PipelineState| {
             wq.try_wait(&c);
             wq.wait(&c);
             let next = wq.get_and_advance_work_tile(&wq.consumer_stage(&c, StageInfo::new(0).with_work_tile(t)));

@@ -22,10 +22,10 @@ mod ts_kernels;
 use std::path::PathBuf;
 use std::process::Command;
 
-use cute::pipeline::{Agent, CooperativeGroup};
-use cute::prelude::*;
-use cute::task_scheduling::*;
-use cute::task_scheduling::{Schedule, schedule};
+use cute_rs::pipeline::{Agent, CooperativeGroup};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
+use cute_rs::task_scheduling::{Schedule, schedule};
 use ts_kernels::*;
 
 fn nothing(_: &StageInfo, _: &WorkArgs) -> WorkResults {

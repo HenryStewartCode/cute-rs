@@ -3,7 +3,7 @@
 //! integer-operation decode of `to::<f32>()` (every target), and the
 //! sm_100a / sm_120a `cvt` pairs (simulated, compiled and assembled only).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, T, host_specials, launch, with_specials};
 

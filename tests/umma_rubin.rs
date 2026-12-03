@@ -23,9 +23,9 @@
 use CollectorOp::{DISCARD, FILL, LASTUSE, USE};
 use OperandMajorMode::{K, MN};
 use SmemLayoutAtomKind::{K_SW64, K_SW128, MN_SW128};
-use cute::block::block_copy;
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::block::block_copy;
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CollectorOp, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition,
     SM107BlockScaledMmaMXF8F6F4Op, SM107MmaFP8Op, SM107MmaMXF4NVF4Op, SmemLayoutAtomKind,
 };
@@ -601,7 +601,7 @@ fn illegal_rubin_operations_panic_when_built() {
 
 #[test]
 fn rubin_mmas_target_the_sm107f_family_only() {
-    let check = |k: &Kernel, a: Arch| cute::validate::check_target(k.ir(), a);
+    let check = |k: &Kernel, a: Arch| cute_rs::validate::check_target(k.ir(), a);
     let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
     let fp8 = tile_kernel::<F8E4M3FN, F8E4M3FN, u8>(
         "t_rubin_fp8",

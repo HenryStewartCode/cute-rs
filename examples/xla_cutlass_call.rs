@@ -12,11 +12,11 @@
 //! python examples/xla/cutlass_call_basic.py target/release/examples/libxla_cutlass_call.so
 //! ```
 
-use cute::prelude::*;
-use cute::tvm_ffi::TvmFfiFunction;
-use cute::xla_ffi::{XlaCallSpec, XlaTarget, register_cutlass_call};
+use cute_rs::prelude::*;
+use cute_rs::tvm_ffi::TvmFfiFunction;
+use cute_rs::xla_ffi::{XlaCallSpec, XlaTarget, register_cutlass_call};
 
-cute::xla_ffi_export!();
+cute_rs::xla_ffi_export!();
 
 type Params = (DlTensor<f32>, DlTensor<f32>);
 

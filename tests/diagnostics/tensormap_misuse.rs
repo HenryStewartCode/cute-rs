@@ -1,7 +1,7 @@
 //! Tensormap descriptor misuse diagnostics.
 
 use super::*;
-use cute::cpasync::{self, TensormapField};
+use cute_rs::cpasync::{self, TensormapField};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Bug {
@@ -199,12 +199,12 @@ fn cp_fenceproxy_is_warp_collective() {
 #[test]
 fn tensormap_replace_is_refused_for_plain_sm90() {
     let k = kernel(Bug::NoAcquire);
-    let e = cute::validate::check_target(k.ir(), Arch::Sm90).unwrap_err();
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm90).unwrap_err();
     assert!(
         e.message.contains("tensormap.replace (update_tma_descriptor, tensormap_replace) needs sm_90a")
             && e.message.contains("being compiled for sm_90"),
         "{e:?}"
     );
     assert!(e.loc.is_some_and(|l| l.file().ends_with("tensormap_misuse.rs")), "{e:?}");
-    assert!(cute::validate::check_target(k.ir(), Arch::Sm90a).is_ok());
+    assert!(cute_rs::validate::check_target(k.ir(), Arch::Sm90a).is_ok());
 }

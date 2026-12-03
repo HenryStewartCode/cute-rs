@@ -10,8 +10,8 @@
 //! descriptor model (box traversal, swizzle by address) must agree with the
 //! layouts. They need sm_90 and run in the simulator.
 
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 use super::Case;
 
@@ -66,7 +66,7 @@ fn load_one_tile(
 fn single_tile(name: &'static str, kind: SmemLayoutAtomKind) -> Case {
     const N: usize = 128;
     const B: usize = 64;
-    let k_major = kind.major_mode() == cute::OperandMajorMode::K;
+    let k_major = kind.major_mode() == cute_rs::OperandMajorMode::K;
     let kernel = Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).build(move || {
         let layout = if k_major { Layout::new((N, N), (N, 1)) } else { Layout::new((N, N), (1, N)) };
         let a = param_tensor_aligned::<F16>("a", layout.clone(), 16);

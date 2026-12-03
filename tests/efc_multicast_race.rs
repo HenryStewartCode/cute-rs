@@ -20,17 +20,17 @@ mod custom;
 mod dense;
 
 use custom::efc::dense_gemm::EFC_GEMM_2CTA_MULTICAST;
-use cute::cpasync;
-use cute::memory::{TmemAllocator, TmemAllocatorOptions};
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::memory::{TmemAllocator, TmemAllocatorOptions};
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, CtaGroup as PipeCtaGroup, NamedBarrier, Pipeline, PipelineTmaUmma,
     PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition};
-use cute::utils::LayoutEnum;
-use cute::utils::sm100::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition};
+use cute_rs::utils::LayoutEnum;
+use cute_rs::utils::sm100::{
     cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
     make_trivial_tiled_mma,
 };

@@ -8,7 +8,7 @@
 
 mod support;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use support::printf_cases::*;
 
@@ -128,14 +128,14 @@ fn the_validator_checks_printf_ops() {
     let k = Kernel::build("hand_built", || printf("%d %d\n", &[1.into(), 2.into()]));
     let mut ir = k.ir().clone();
     for inst in &mut ir.body.insts {
-        if let cute::ir::Op::Printf { format, .. } = &mut inst.op {
+        if let cute_rs::ir::Op::Printf { format, .. } = &mut inst.op {
             *format = "%d\n".into();
         }
     }
     let e = Kernel::from_ir(ir.clone()).unwrap_err();
     assert!(e.message.contains("has 1 conversion(s) but 2 operand(s)"), "{e}");
     for inst in &mut ir.body.insts {
-        if let cute::ir::Op::Printf { format, .. } = &mut inst.op {
+        if let cute_rs::ir::Op::Printf { format, .. } = &mut inst.op {
             *format = "%f %d\n".into();
         }
     }

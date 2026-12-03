@@ -3,7 +3,7 @@
 //! Rust, then compiled to PTX (when `mlir-opt` is available) so that every
 //! path of the MLIR emitter is exercised.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 const T: usize = 64;
 const NI: usize = 22;

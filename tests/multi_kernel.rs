@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-use cute::aot::{ExportOptions, ExportedKernel, ExportedModule};
+use cute_rs::aot::{ExportOptions, ExportedKernel, ExportedModule};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use multi_kernel_kernels::*;
 
 /// Tests that count the compile caches' work run one at a time.
@@ -367,7 +367,7 @@ fn split_kv_decode_example() {
 /// globals, the second reads; and their callables are made from the compiled module.
 #[test]
 fn tvm_ffi_module_kernels() {
-    use cute::external::DlpackTensor;
+    use cute_rs::external::DlpackTensor;
     use tvm_ffi_module::*;
     let (stash, unstash) = (stash_kernel::<DlpackTensor>(), unstash_kernel::<DlpackTensor>());
     let m = KernelModule::new("mk_tvm", [stash.kernel().clone(), unstash.kernel().clone()]).unwrap();
@@ -456,7 +456,7 @@ fn kernels_with_printf_assertions_and_by_value_params_share_a_module() {
             let out = param_tensor::<i32>("out", Layout::col_major((32,)));
             let s = param_bytes("s", 8, 4, false);
             let t = thread_idx().x;
-            cute::testing::assert_(s.load::<i32>(0).lt(t), "#di_sp distinct[1]<> in a message");
+            cute_rs::testing::assert_(s.load::<i32>(0).lt(t), "#di_sp distinct[1]<> in a message");
             if_(t.eq(0), || printf("#di_file distinct[1]<> {}\n", &[t.into()]));
             out.store(t, s.load::<i32>(4) + t);
         })

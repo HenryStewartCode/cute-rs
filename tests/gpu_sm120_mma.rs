@@ -16,8 +16,8 @@
 #[path = "support/gpu_device.rs"]
 mod gpu_device;
 
-use cute::prelude::*;
-use cute::prims::*;
+use cute_rs::prelude::*;
+use cute_rs::prims::*;
 
 #[derive(Clone, Copy, Debug)]
 struct Case {

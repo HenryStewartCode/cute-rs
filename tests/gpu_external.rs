@@ -15,9 +15,9 @@ mod call_bypass_dlpack;
 #[path = "support/dlpack_alloc.rs"]
 mod dlpack_alloc;
 
-use cute::cuda::{CudaContext, CudaFunction, DeviceArg, DevicePtr};
-use cute::external::dlpack::{DLDevice, device_type};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, DevicePtr};
+use cute_rs::external::dlpack::{DLDevice, device_type};
+use cute_rs::prelude::*;
 use dlpack_alloc::{Owned, f32_type, managed};
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -199,7 +199,7 @@ fn raw_pointers_and_views() {
     let f = load(&ctx, &tc, &kernel);
     let (da, db) = (ctx.upload_slice(&a).unwrap(), ctx.upload_slice(&b).unwrap());
     let dc = ctx.alloc_bytes(2 * m * n * l + 64).unwrap();
-    let ptr = |buf: &cute::cuda::DeviceBuffer<'_>, offset: u64, align: usize| {
+    let ptr = |buf: &cute_rs::cuda::DeviceBuffer<'_>, offset: u64, align: usize| {
         // SAFETY: an address inside a live buffer of this context, with its remaining bytes.
         unsafe {
             DevicePtr::from_raw(DType::F16, buf.as_raw() + offset, Some(align), Some(buf.bytes() - offset as usize))

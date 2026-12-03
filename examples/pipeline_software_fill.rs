@@ -19,13 +19,13 @@
 //! pre-signal trick), so both sides wait with parity `(k / STAGES) & 1`.
 //!
 //! As in [`warp_named_barrier`](../warp_named_barrier/index.html), the
-//! example's `prims` calls map onto `cute::arch`, and [`build`] takes the
+//! example's `prims` calls map onto `cute_rs::arch`, and [`build`] takes the
 //! target: SM90 waits with `mbarrier_try_wait` and fences the inits, an
 //! SM80/SM89 build spins on `mbarrier_test_wait` without the fence.
 //!
 //! Run with `cargo run --release --example pipeline_software_fill`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Producer and consumer warps (`_BLOCK`).
 pub const BLOCK: u32 = 64;

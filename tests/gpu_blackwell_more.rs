@@ -29,8 +29,8 @@ mod gpu_device;
 
 use custom::efc::dense_gemm::{AbDtype, DenseGemmEfc, EFC_GEMM_1CTA, EFC_GEMM_2CTA_MULTICAST, matmul, small_ints};
 use custom::efc::{HostArgs, Param};
-use cute::prelude::*;
-use cute::utils::LayoutEnum;
+use cute_rs::prelude::*;
+use cute_rs::utils::LayoutEnum;
 use gpu_device::{Device, device};
 
 fn blackwell(what: &str) -> Option<Device> {

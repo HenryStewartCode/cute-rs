@@ -70,7 +70,7 @@
 //! `GPU=1`, on the GPU, then benchmarks it on the shapes of FlashInfer's
 //! `benchmarks/bench_batch_attention.py` (`examples/attention_flashinfer_bench.py`).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use crate::prefill::{self, CtaCoords, KernelSpec, Params, TileConfig};
 
@@ -339,8 +339,8 @@ pub fn kernel(spec: &AttentionSpec) -> Kernel {
                 let valid = l.gt(neg_inf);
                 let (m_prev, d_prev) = (m.get(), d.get());
                 let m_new = fmax(m_prev, l);
-                let f1 = select(m_prev.gt(neg_inf), cute::math::exp2(m_prev - m_new, true), zero);
-                let f2 = select(valid, cute::math::exp2(l - m_new, true), zero);
+                let f1 = select(m_prev.gt(neg_inf), cute_rs::math::exp2(m_prev - m_new, true), zero);
+                let f2 = select(valid, cute_rs::math::exp2(l - m_new, true), zero);
                 d.set(d_prev * f1 + f2);
                 let a: Vec<Float32> =
                     acc.get().iter().zip(&v).map(|(a, x)| *a * f1 + select(valid, *x, zero) * f2).collect();
@@ -352,7 +352,7 @@ pub fn kernel(spec: &AttentionSpec) -> Kernel {
             let out: Vec<Value<F16>> = acc.get().iter().map(|a| (*a * d_rcp).to::<F16>()).collect();
             let orow = token * num_qo_heads + head;
             o_q.slice((.., orow * 32 + lane)).store_values(&out);
-            if_(lane.eq(0), || lse.store_at(orow, m.get() + cute::math::log2(dd, true)));
+            if_(lane.eq(0), || lse.store_at(orow, m.get() + cute_rs::math::log2(dd, true)));
         });
     })
 }
@@ -725,9 +725,9 @@ pub mod gpu {
     use std::error::Error;
     use std::rc::Rc;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{AttentionSpec, Plan, Problem, kernel, max_error};
 
@@ -793,7 +793,7 @@ pub mod gpu {
                 None => DeviceArg::Scalar(host[i].clone()),
             })
             .collect();
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, plan.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };

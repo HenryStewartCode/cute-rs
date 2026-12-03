@@ -15,8 +15,8 @@
 //! With `CUTE_RS_RANDOM_TCGEN05_FORMS=all`, [`generate_ext`] adds the forms above leaves out:
 //! see its documentation.
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
     MmaTF32Op, OperandSource, Repetition, SmemLayoutAtomKind, St32x32bOp,
 };

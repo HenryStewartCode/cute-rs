@@ -542,7 +542,7 @@ pub enum Op {
         format: String,
         args: Vec<ValueId>,
     },
-    /// A device assertion (`cute::testing::assert_`, CuTe DSL's
+    /// A device assertion (`cute_rs::testing::assert_`, CuTe DSL's
     /// `cute.testing.assert_`): `cf.assert` when assertions are enabled
     /// (`__assertfail` with the message and the op's file and line, then
     /// the thread exits), nothing otherwise.

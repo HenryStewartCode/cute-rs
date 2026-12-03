@@ -1,6 +1,6 @@
 # FlashInfer batch decode (fa2) at head dimension 64/128/256 and f16/bf16 on the shapes of
 # cute-rs's batch_decode example (`HD=..`, `DT=bf16`), timed from CUDA-graph replays like
-# cute::testing::benchmark.
+# cute_rs::testing::benchmark.
 # Usage: python batch_decode_hd_flashinfer_bench.py [head_dim] [f16|bf16]
 import sys
 

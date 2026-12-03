@@ -66,7 +66,7 @@
 //! the GPU against the reference, then benchmarks it; `examples/xqa_flashinfer_bench.py`
 //! times FlashInfer's own XQA (built for sm_89) on the same shapes.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Head dimension.
 pub const HEAD_DIM: usize = 128;
@@ -508,10 +508,10 @@ fn body<T: InputElem, KV: Numeric + Copy>(cfg: &Config) {
                 }
                 mx = fmax(mx, shuffle_sync_bfly(mx, 2));
                 mx = fmax(mx, shuffle_sync_bfly(mx, 1));
-                let corr = cute::math::exp2(m_v[h] - mx, true);
+                let corr = cute_rs::math::exp2(m_v[h] - mx, true);
                 let mut sum = zero;
                 for &i in &idx {
-                    p[i] = cute::math::exp2(s[i] - mx, true);
+                    p[i] = cute_rs::math::exp2(s[i] - mx, true);
                     sum = sum + p[i];
                 }
                 l_v[h] = l_v[h] * corr + sum;
@@ -600,7 +600,7 @@ fn body<T: InputElem, KV: Numeric + Copy>(cfg: &Config) {
         let mut l = zero;
         let mut o = vec![zero; 8];
         for (w, mw) in ms.iter().enumerate() {
-            let sc = cute::math::exp2(*mw - m, true);
+            let sc = cute_rs::math::exp2(*mw - m, true);
             l = l + sml.load((w as i32 * rows as i32 + r) * 2 + 1) * sc;
             for (e, oe) in o.iter_mut().enumerate() {
                 *oe = *oe + so.load((w as i32 * rows as i32 + r) * hd + col + e as i32) * sc;
@@ -612,7 +612,7 @@ fn body<T: InputElem, KV: Numeric + Copy>(cfg: &Config) {
     let store_out = |r: Int32, m: Float32, l: Float32, o: &[Float32]| {
         let head = kv_head * group + r;
         let l = if cfg.sinks {
-            l + cute::math::exp2(sinks.load_at(head) * Float32::from(std::f32::consts::LOG2_E) - m, true)
+            l + cute_rs::math::exp2(sinks.load_at(head) * Float32::from(std::f32::consts::LOG2_E) - m, true)
         } else {
             l
         };
@@ -683,8 +683,10 @@ fn body<T: InputElem, KV: Numeric + Copy>(cfg: &Config) {
                             let os: Vec<Float32> =
                                 (0..8).map(|e| load(&scratch_o.offset(row * hd + col + e), cg)).collect();
                             let m_new = fmax(m.get(), ms);
-                            let (c_old, c_new) =
-                                (cute::math::exp2(m.get() - m_new, true), cute::math::exp2(ms - m_new, true) * ls);
+                            let (c_old, c_new) = (
+                                cute_rs::math::exp2(m.get() - m_new, true),
+                                cute_rs::math::exp2(ms - m_new, true) * ls,
+                            );
                             l.set(l.get() * c_old + c_new);
                             let ov: Vec<Float32> =
                                 o.get().iter().zip(&os).map(|(a, x)| *a * c_old + *x * c_new).collect();
@@ -932,9 +934,9 @@ pub fn simulate(p: &Problem, nb_sub: usize) -> f32 {
 pub mod gpu {
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Config, Problem, kernel, max_error};
 
@@ -986,7 +988,7 @@ pub mod gpu {
             })
             .collect();
         drop(host);
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&k.kernel, &k.func, p.launch(nb_sub)).stream(s).args(&args).submit()?;
             Ok(())
         };

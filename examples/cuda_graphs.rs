@@ -14,8 +14,8 @@
 use std::error::Error;
 use std::time::Instant;
 
-use cute::cuda::{CaptureMode, CudaContext, DeviceArg};
-use cute::prelude::*;
+use cute_rs::cuda::{CaptureMode, CudaContext, DeviceArg};
+use cute_rs::prelude::*;
 
 /// One thread that adds one to a counter.
 pub fn hello_world_kernel() -> Kernel {

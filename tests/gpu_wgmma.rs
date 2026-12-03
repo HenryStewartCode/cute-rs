@@ -12,8 +12,8 @@
 
 mod feature_kernels;
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 
 #[test]
 fn descriptors_on_the_gpu() {

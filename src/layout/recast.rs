@@ -186,7 +186,7 @@ fn gcd(a: usize, b: usize) -> usize {
 /// which must be a power of two. Basis strides are refused.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// let bytes = Layout::new((32, 4), (1, 32));
 /// assert_eq!(recast_layout(32, 8, &bytes), Layout::new((8, 4), (1, 8)));
 /// // An Int4 view of bytes: twice the elements.

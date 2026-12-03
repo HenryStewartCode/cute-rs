@@ -14,10 +14,10 @@
 #[path = "../examples/all_reduce_two_shot_multimem.rs"]
 mod all_reduce;
 
-use cute::cuda::{CudaContext, CudaFunction, DeviceArg, DevicePtr, MulticastGroup};
-use cute::ir::{DType, MultimemType};
-use cute::prelude::*;
-use cute::utils::distributed::*;
+use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, DevicePtr, MulticastGroup};
+use cute_rs::ir::{DType, MultimemType};
+use cute_rs::prelude::*;
+use cute_rs::utils::distributed::*;
 
 /// 32-bit words in each test buffer: 64 threads of up to 4 registers.
 const WORDS: usize = 256;

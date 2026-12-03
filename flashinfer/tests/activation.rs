@@ -4,7 +4,7 @@
 //! race and alignment checks) against the f64 reference, for Float16 and BFloat16, and the
 //! PTX they lower to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::activation::*;
 
 const ACTS: [Act; 3] = [Act::Silu, Act::Gelu, Act::GeluTanh];

@@ -4,8 +4,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cute::log::{self, Level};
-use cute::prelude::*;
+use cute_rs::log::{self, Level};
+use cute_rs::prelude::*;
 
 /// Counts how often it is formatted.
 struct Probe(&'static AtomicUsize);
@@ -29,7 +29,7 @@ fn the_logger() {
     log::log_to_console(false);
     log::log_to_file(None).unwrap();
     for level in [Level::Error, Level::Info, Level::Trace] {
-        cute::cute_log!(level, "never {}", Probe(&FORMATTED));
+        cute_rs::cute_log!(level, "never {}", Probe(&FORMATTED));
         assert!(!log::enabled(level));
     }
     assert_eq!(FORMATTED.load(Ordering::SeqCst), 0, "a disabled log call formatted its arguments");
@@ -42,7 +42,7 @@ fn the_logger() {
         log::log_to_file(Some(&path)).unwrap();
         log::set_level(set);
         for level in all {
-            cute::cute_log!(level, "{} line {}", level.name(), Probe(&FORMATTED));
+            cute_rs::cute_log!(level, "{} line {}", level.name(), Probe(&FORMATTED));
         }
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -57,7 +57,7 @@ fn the_logger() {
 
     // Switching the sink off again silences it, and the level check is what decides.
     log::log_to_file(None).unwrap();
-    cute::cute_log!(Level::Error, "{}", Probe(&FORMATTED));
+    cute_rs::cute_log!(Level::Error, "{}", Probe(&FORMATTED));
     assert_eq!(FORMATTED.load(Ordering::SeqCst), 0);
 
     // The pipeline logs the build, its stages with their times, and the compile.

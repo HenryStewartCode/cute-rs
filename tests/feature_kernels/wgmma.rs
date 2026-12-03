@@ -18,8 +18,8 @@
 //! simulator's documented order (each MMA adds its 16 products to C in Float32 and
 //! rounds once), which the reference repeats.
 
-use cute::prelude::*;
-use cute::warpgroup::{self, OperandSource, SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{self, OperandSource, SmemLayoutAtomKind, make_smem_layout_atom};
 
 use super::Case;
 

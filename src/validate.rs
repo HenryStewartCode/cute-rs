@@ -492,7 +492,7 @@ impl Checker<'_> {
                     };
                     return Err(self.err(format!(
                         "{op:?} is not defined on f64: it is the hardware approximation {ptx}.approx, which exists \
-                         for Float32 only; cute::math::{name} computes Float64"
+                         for Float32 only; cute_rs::math::{name} computes Float64"
                     )));
                 }
                 if !ok {

@@ -28,14 +28,14 @@
 mod blackwell_fp16_gemm;
 
 use blackwell_fp16_gemm::{EpilogueCtx, FP16_GEMM_0, FP16_GEMM_1, Fp16GemmConfig, small_ints};
-use cute::cpasync;
-use cute::memory::SmemPartition;
-use cute::pipeline::{Agent, CooperativeGroup, PipelineTmaStore};
-use cute::prelude::*;
-use cute::tcgen05::{Pack, Repetition, SmemLayoutAtomKind};
-use cute::utils::compute_epilogue_tile_shape;
-use cute::utils::gemm::sm100::{EpilogueConfig, epilogue, epilogue_tma_store};
-use cute::utils::sm100::{
+use cute_rs::cpasync;
+use cute_rs::memory::SmemPartition;
+use cute_rs::pipeline::{Agent, CooperativeGroup, PipelineTmaStore};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{Pack, Repetition, SmemLayoutAtomKind};
+use cute_rs::utils::compute_epilogue_tile_shape;
+use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue, epilogue_tma_store};
+use cute_rs::utils::sm100::{
     get_smem_layout_atom_epi, get_tmem_load_op, make_smem_layout_epi, select_smem_store_op, select_tmem_load_op,
 };
 
@@ -48,7 +48,7 @@ fn tile(m: usize, n: usize) -> Tiler {
     Tiler::from(&IntTuple::from((m, n)))
 }
 
-fn shape_of(op: CopyOp) -> (cute::ir::TmemShape, u32, bool) {
+fn shape_of(op: CopyOp) -> (cute_rs::ir::TmemShape, u32, bool) {
     match op {
         CopyOp::TmemLoad { shape, num, pack } => (shape, num, pack),
         other => panic!("not a TMEM load: {other:?}"),
@@ -64,7 +64,7 @@ fn load_for(
     epi: (usize, usize),
     two_cta: bool,
     cta_m: usize,
-) -> (cute::ir::TmemShape, u32, bool) {
+) -> (cute_rs::ir::TmemShape, u32, bool) {
     let c = select_tmem_load_op(&[cta_m, 256, 64], layout, d, acc, &tile(epi.0, epi.1), two_cta, None);
     shape_of(c.op())
 }
@@ -75,7 +75,7 @@ fn load_for(
 #[test]
 fn tmem_load_choice_matches_the_c_plus_plus_builder() {
     use LayoutEnum::{COL_MAJOR as M, ROW_MAJOR as N};
-    use cute::ir::TmemShape::*;
+    use cute_rs::ir::TmemShape::*;
     let (f16, bf16, f32, i8) = (DType::F16, DType::BF16, DType::F32, DType::I8);
     // 32 datapaths (epi tile 128 x 32 on four warps along M, 1024 bits of columns).
     let e = (128, 32);
@@ -127,20 +127,20 @@ fn tmem_load_takes_the_tile_split_by_the_warp_layout() {
     let epi = compute_epilogue_tile_shape(&[64, 256, 64], true, LayoutEnum::ROW_MAJOR, DType::F16, None, None, None);
     // (2, 2) warps over a (64, 64) tile: (32, 32) each, 1024 bits of columns.
     let c = select_tmem_load_op(&[64, 256, 64], LayoutEnum::ROW_MAJOR, DType::F16, DType::F32, &epi, true, None);
-    assert_eq!(shape_of(c.op()), (cute::ir::TmemShape::S32x32b, 32, false));
+    assert_eq!(shape_of(c.op()), (cute_rs::ir::TmemShape::S32x32b, 32, false));
     // The same tile with the warps along M only has 16 datapaths.
     let epi =
         compute_epilogue_tile_shape(&[64, 256, 64], true, LayoutEnum::ROW_MAJOR, DType::F16, None, None, Some((4, 1)));
     let c =
         select_tmem_load_op(&[64, 256, 64], LayoutEnum::ROW_MAJOR, DType::F16, DType::F32, &epi, true, Some((4, 1)));
-    assert_eq!(shape_of(c.op()).0, cute::ir::TmemShape::S16x256b);
+    assert_eq!(shape_of(c.op()).0, cute_rs::ir::TmemShape::S16x256b);
 }
 
 fn store_for(layout: LayoutEnum, d_bits: usize, acc_bits: usize, load: CopyOp) -> CopyOp {
     select_smem_store_op(layout, d_bits, acc_bits, &load)
 }
 
-fn ld(shape: cute::ir::TmemShape, num: u32, pack: bool) -> CopyOp {
+fn ld(shape: cute_rs::ir::TmemShape, num: u32, pack: bool) -> CopyOp {
     CopyOp::TmemLoad { shape, num, pack }
 }
 
@@ -148,7 +148,7 @@ fn ld(shape: cute::ir::TmemShape, num: u32, pack: bool) -> CopyOp {
 #[test]
 fn smem_store_choice_matches_the_c_plus_plus_builder() {
     use LayoutEnum::{COL_MAJOR as M, ROW_MAJOR as N};
-    use cute::ir::TmemShape::*;
+    use cute_rs::ir::TmemShape::*;
     let stm = |num, trans| CopyOp::StMatrix { num, trans };
     let stm8 = |num| CopyOp::StMatrix16x8x8b { num, trans: true };
     // 32-bit accumulators, 16-bit D: any repeated 16x256b load; x1 has two matrices' values.
@@ -524,9 +524,9 @@ fn m_major_f32_tma_store_takes_the_32_byte_atom_swizzle() {
     let kernel = build_drain::<f32>(FP16_GEMM_0, case, 2);
     let swizzles: Vec<_> =
         kernel.ir().tensor_maps.iter().filter_map(|m| m.source.as_ref().map(|s| s.spec.swizzle)).collect();
-    assert!(swizzles.contains(&cute::TensorMapSwizzle::s128b_atom_32b), "{swizzles:?}");
-    assert_eq!(cute::TensorMapSwizzle::s128b_atom_32b as u32, 4);
-    assert!(cute::validate::check_target(kernel.ir(), Arch::Sm100a).is_ok());
+    assert!(swizzles.contains(&cute_rs::TensorMapSwizzle::s128b_atom_32b), "{swizzles:?}");
+    assert_eq!(cute_rs::TensorMapSwizzle::s128b_atom_32b as u32, 4);
+    assert!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).is_ok());
 }
 
 #[test]

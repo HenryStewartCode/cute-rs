@@ -4,7 +4,7 @@
 //! promotion and broadcasting, indexing, reshaping and carrying, held to
 //! plain Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

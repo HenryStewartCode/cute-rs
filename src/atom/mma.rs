@@ -48,7 +48,7 @@ pub enum MmaOp {
     /// and D in tensor memory;
     /// [`tcgen05::MmaF16BF16Op`](crate::nvgpu::tcgen05::MmaF16BF16Op) picks it.
     Sm100(crate::ir::UmmaKind),
-    /// A warp-level block-scaled `mma.sync` (sm_120a); the `cute::warp` operations
+    /// A warp-level block-scaled `mma.sync` (sm_120a); the `cute_rs::warp` operations
     /// ([`MmaMXF4Op`](crate::warp::MmaMXF4Op) and the others) pick it.
     Sm120(crate::ir::BlockScaledMmaKind),
 }

@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 
 pub type Res<T> = Result<T, Box<dyn Error>>;
 

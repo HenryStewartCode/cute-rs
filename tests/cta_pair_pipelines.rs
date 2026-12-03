@@ -34,17 +34,19 @@
 mod blackwell_fp16_gemm;
 
 use blackwell_fp16_gemm::{FP16_GEMM_0, FP16_GEMM_1, Fp16GemmConfig};
-use cute::cpasync;
-use cute::memory::{TmemAllocator, TmemAllocatorOptions};
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::memory::{TmemAllocator, TmemAllocatorOptions};
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, CtaGroup as PipeCtaGroup, NamedBarrier, Pipeline, PipelineAsyncUmma, PipelineOp,
     PipelineTmaMultiConsumersAsync, PipelineTmaMultiConsumersAsyncOptions, PipelineTmaUmma, PipelineTmaUmmaOptions,
     PipelineUmmaAsync, PipelineUmmaOptions, agent_sync, init_empty_barrier_arrive_signal_2sm,
 };
-use cute::prelude::*;
-use cute::tcgen05::{self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind};
-use cute::utils::sm100::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
+    self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind,
+};
+use cute_rs::utils::sm100::{
     Sm100TmaLoadOp, cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, cluster_shape_to_tma_atom_sfb,
     make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma,
 };

@@ -525,7 +525,7 @@ pub struct CachedKernel {
 /// [`TensorSpec::cache_keys`](crate::TensorSpec::cache_keys), which numbers them together.
 ///
 /// ```no_run
-/// # use cute::prelude::*;
+/// # use cute_rs::prelude::*;
 /// # fn demo(tc: &Toolchain, spec: TensorSpec) -> Result<(), CompileError> {
 /// let cache: KernelCache<(TensorSpecKey, Arch)> = KernelCache::new();
 /// let hit = cache.get_or_compile((spec.cache_key(), Arch::Sm89), || {

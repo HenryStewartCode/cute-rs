@@ -1626,7 +1626,7 @@ impl<'a> CopyArgs<'a> {
     pub fn tma_multicast(self, cluster_shape: (u32, u32), multicast_dim: char) -> Self {
         panic!(
             "cute: copy: tma_multicast=(cluster_shape={cluster_shape:?}, multicast_dim={multicast_dim:?}) is the \
-             block API's multicast (cute::block::block_copy), which is not supported; for a multicast TMA load \
+             block API's multicast (cute_rs::block::block_copy), which is not supported; for a multicast TMA load \
              use a multicast atom and pass mcast_mask"
         )
     }

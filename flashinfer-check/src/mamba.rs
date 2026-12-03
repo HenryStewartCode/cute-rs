@@ -85,7 +85,7 @@ pub fn run(gpu: &Gpu, case: &Case) -> Res<()> {
             p.istate_indices = case.tensor("istate_indices").i32s();
         }
         if int16 {
-            args_override.push((17, cute::prelude::KernelArg::f32(case.tensor("istate_scale").f32s())));
+            args_override.push((17, cute_rs::prelude::KernelArg::f32(case.tensor("istate_scale").f32s())));
         }
     }
     let mut args = p.args();
@@ -93,7 +93,7 @@ pub fn run(gpu: &Gpu, case: &Case) -> Res<()> {
         args[i] = a;
     }
     let args = launch(gpu, &p.kernel(), p.launch(), args)?;
-    let bytes = |i: usize| cute::host::arg_bytes(&args[i]);
+    let bytes = |i: usize| cute_rs::host::arg_bytes(&args[i]);
     case.write("out", &bytes(9))?;
     case.write("state", &bytes(0))?;
     if int16 {

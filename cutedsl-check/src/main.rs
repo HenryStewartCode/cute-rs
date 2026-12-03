@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 
-use cute::{
+use cute_rs::{
     Coord, IndexExpr, IntTuple, Layout, Tiler, Tree, blocked_product, dice, flat_product, is_congruent,
     is_weakly_congruent, logical_product, make_composed_layout, make_layout_tv, make_ordered_layout, make_swizzle,
     max_common_layout, max_common_vector, raked_product, recast_layout, tile_to_shape_ordered, tiled_product,

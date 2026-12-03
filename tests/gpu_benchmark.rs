@@ -32,9 +32,9 @@ mod elementwise_add_autotune;
 
 use std::cell::RefCell;
 
-use cute::cuda::{CudaContext, DeviceArg};
-use cute::prelude::*;
-use cute::testing::{
+use cute_rs::cuda::{CudaContext, DeviceArg};
+use cute_rs::prelude::*;
+use cute_rs::testing::{
     BenchmarkOptions, TuneKey, benchmark, benchmark_with_workspaces, get_workspace_count, workspace_count_for_l2,
 };
 use elementwise_add_autotune::gpu::{Problem, autotuner, build, device_args, key, packed, tune_problem};

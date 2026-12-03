@@ -13,7 +13,7 @@
 #[path = "../examples/hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use hopper_persistent_gemm::{HopperWgmmaGemmPersistentKernel, Majors, Problem};
 
 fn f16(

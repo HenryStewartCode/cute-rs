@@ -627,8 +627,8 @@ pub struct WorkTileLoopScope<'b> {
 /// [`Schedule`] or every problem found.
 ///
 /// ```
-/// use cute::prelude::*;
-/// use cute::task_scheduling::*;
+/// use cute_rs::prelude::*;
+/// use cute_rs::task_scheduling::*;
 ///
 /// let item = TaskLocalVariable::<Int16>::scalar("item", 0, "");
 /// let input = MemoryResource::new("input")

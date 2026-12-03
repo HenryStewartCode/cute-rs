@@ -44,7 +44,7 @@ impl From<KernelArg> for StreamArg {
 /// module documentation.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// let n = 64;
 /// let producer = Kernel::builder("producer").block_dim([64, 1, 1]).build(|| {

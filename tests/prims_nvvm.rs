@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0) AND BSD-3-Clause
-//! The primitives operations without a `cute::arch`
+//! The primitives operations without a `cute_rs::arch`
 //! counterpart (`bar.red`, the rest of the mbarrier family, the markers, `exit`,
 //! `dp4a`/`dp2a`, `st.bulk`, `tcgen05.shift`) on the simulator against plain Rust, in the
 //! PTX for sm_80 to sm_100a (and through `ptxas` when one is on PATH), and (with
 //! `--features cuda`) on a GPU. The first two tests port CuTe DSL's BSD-3 examples
 //! `experimental/primitives/barrier_cta_red.py` and `mbarrier_lifecycle.py`.
 
-use cute::prelude::*;
-use cute::prims;
-use cute::prims::{BarrierRedux, DotAccumulateType as Dot};
+use cute_rs::prelude::*;
+use cute_rs::prims;
+use cute_rs::prims::{BarrierRedux, DotAccumulateType as Dot};
 
 fn run(kernel: &Kernel, threads: u32, args: &mut [KernelArg]) -> Result<SimReport, String> {
     kernel.simulate(LaunchConfig::new([1, 1, 1], [threads, 1, 1]), args).map_err(|e| e.to_string())
@@ -136,8 +136,8 @@ fn mbarrier_lifecycle_example() {
     let mut args = vec![KernelArg::buffer(&[7i32; 2])];
     run(&k, 1, &mut args).unwrap();
     assert_eq!(args[0].to_vec::<i32>(), vec![1, 1]);
-    cute::validate::check_target(k.ir(), Arch::Sm90a).unwrap();
-    let e = cute::validate::check_target(k.ir(), Arch::Sm80).unwrap_err().message;
+    cute_rs::validate::check_target(k.ir(), Arch::Sm90a).unwrap();
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm80).unwrap_err().message;
     assert!(e.contains("sm_90"), "{e}");
     if let Some(ptx) = ptx_for(&k, Arch::Sm90a) {
         for want in ["mbarrier.inval.shared.b64", "mbarrier.try_wait.shared::cta.b64", "mbarrier.arrive.shared.b64"] {
@@ -197,7 +197,7 @@ fn arrive_drop_nocomplete_and_complete_tx() {
     let mut args = vec![KernelArg::buffer(&[9i32; 3])];
     run(&k, 1, &mut args).unwrap();
     assert_eq!(args[0].to_vec::<i32>(), vec![0, 0, 1]);
-    let e = cute::validate::check_target(k.ir(), Arch::Sm89).unwrap_err().message;
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm89).unwrap_err().message;
     assert!(e.contains("sm_90"), "{e}");
     if let Some(ptx) = ptx_for(&k, Arch::Sm90a) {
         for want in ["mbarrier.arrive_drop.expect_tx.shared::cta.b64", "mbarrier.complete_tx.shared::cta.b64"] {
@@ -239,7 +239,7 @@ fn mbarrier_misuse_is_reported() {
             });
         });
         if_(warp_idx().eq(0), || {
-            cute::control::while_carry(
+            cute_rs::control::while_carry(
                 (),
                 |()| !prims::nvvm::mbarrier_test_wait(&mbar, 0),
                 |()| prims::nanosleep(100u32),
@@ -478,13 +478,13 @@ fn st_bulk_zero_fills_and_is_checked() {
         })
         .collect();
     assert_eq!(args[0].to_vec::<u32>(), want);
-    let e = cute::validate::check_target(k.ir(), Arch::Sm90a).unwrap_err().message;
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("st.bulk"), "{e}");
     if let Some(ptx) = ptx_for(&k, Arch::Sm100a) {
         assert!(ptx.contains("st.bulk.weak.shared::cta"), "{ptx}");
     }
     // A size that is not a multiple of 16 bytes, and a start that is not 16-byte aligned.
-    let e = std::panic::catch_unwind(|| st_bulk_kernel(0, 40)).map(|k| cute::validate::validate(k.ir()));
+    let e = std::panic::catch_unwind(|| st_bulk_kernel(0, 40)).map(|k| cute_rs::validate::validate(k.ir()));
     let text = match e {
         Ok(Err(e)) => e.message,
         Err(p) => p.downcast_ref::<String>().cloned().unwrap_or_default(),
@@ -500,7 +500,7 @@ fn tcgen05_shift_compiles_for_sm100a_only() {
     let k = Kernel::builder("prims_tcgen05_shift").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
         if_(thread_idx().x.eq(0), || prims::tcgen05_shift(Int32::constant(0), prims::CTAGroup::ONE));
     });
-    let e = cute::validate::check_target(k.ir(), Arch::Sm90a).unwrap_err().message;
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("tcgen05.shift"), "{e}");
     let e = run(&k, 32, &mut []).unwrap_err();
     assert!(e.contains("not simulated"), "{e}");
@@ -516,7 +516,7 @@ fn tcgen05_shift_compiles_for_sm100a_only() {
 #[cfg(feature = "cuda")]
 #[test]
 fn prims_on_the_gpu() {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     let ctx = match CudaContext::new(0) {
         Ok(c) => c,
         Err(e) => return eprintln!("skipping: {e}"),

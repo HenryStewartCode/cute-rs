@@ -21,8 +21,8 @@
 #[allow(dead_code)]
 mod rk;
 
-use cute::ir::*;
-use cute::prelude::*;
+use cute_rs::ir::*;
+use cute_rs::prelude::*;
 use rk::prog::{Prog, Slot, Tol};
 
 /// The folder of the PTX files, for messages.
@@ -724,12 +724,12 @@ fn ptxas(ptx: &str, sm: u32, level: u32) -> Result<Vec<u8>, String> {
 /// `ptx` loaded the `way`-th of [`WAYS`].
 #[cfg(feature = "cuda")]
 fn load_way<'c>(
-    ctx: &'c cute::cuda::CudaContext,
+    ctx: &'c cute_rs::cuda::CudaContext,
     ptx: &str,
     name: &str,
     sm: u32,
     way: usize,
-) -> Result<cute::cuda::CudaFunction<'c>, String> {
+) -> Result<cute_rs::cuda::CudaFunction<'c>, String> {
     match way {
         0 => ctx.load_ptx(ptx, name).map_err(|e| e.to_string()),
         _ => {
@@ -744,7 +744,7 @@ fn load_way<'c>(
 #[test]
 #[ignore]
 fn toolchain_quirks_on_this_device() {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     let ctx = match CudaContext::new(0) {
         Ok(ctx) => ctx,
         Err(e) => return println!("no CUDA device: {e}"),

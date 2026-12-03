@@ -6,7 +6,7 @@
 //! of CUTLASS 4.8.1, Copyright (c) 2017 - 2026 NVIDIA CORPORATION & AFFILIATES.
 //! All rights reserved. BSD-3-Clause; see THIRD-PARTY-NOTICES.md.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub struct PrintCase {
     pub kernel: Kernel,
@@ -85,7 +85,7 @@ end=5 100%
 shared pointer 0x8 (nil)
 global pointer {:#x}
 ",
-        cute::sim::SIM_GLOBAL_BASE
+        cute_rs::sim::SIM_GLOBAL_BASE
     );
     PrintCase {
         kernel,

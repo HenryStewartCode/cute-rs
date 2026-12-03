@@ -9,13 +9,13 @@
 //! FP4 and FP6 destinations need the paired `cvt` instructions of sm_100a and sm_120a, so
 //! they run only on such a device (they are compared on the simulator by `tests/host_tensor.rs`).
 
-use cute::cuda::{CudaContext, CudaStream, DeviceArg, DeviceBuffer};
-use cute::host::HostTensor;
-use cute::host::*;
-use cute::layout::Layout;
-use cute::params::HostTensor as ParamTensor;
-use cute::prelude::*;
-use cute::testing::{convert, convert_sim};
+use cute_rs::cuda::{CudaContext, CudaStream, DeviceArg, DeviceBuffer};
+use cute_rs::host::HostTensor;
+use cute_rs::host::*;
+use cute_rs::layout::Layout;
+use cute_rs::params::HostTensor as ParamTensor;
+use cute_rs::prelude::*;
+use cute_rs::testing::{convert, convert_sim};
 
 const SWEEP: [DType; 10] = [
     DType::F32,
@@ -61,7 +61,7 @@ fn logical_bits(t: &ParamTensor) -> Vec<u64> {
 }
 
 fn quarters(n: usize, seed: u64, limit: usize) -> Vec<f64> {
-    let mut rng = cute::utils::gemm::Rng::new(seed);
+    let mut rng = cute_rs::utils::gemm::Rng::new(seed);
     (0..n).map(|_| (rng.below(2 * limit + 1) as f64 - limit as f64) / 4.0).collect()
 }
 

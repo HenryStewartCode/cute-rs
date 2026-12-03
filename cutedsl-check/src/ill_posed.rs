@@ -15,8 +15,8 @@
 
 use std::panic::{self, AssertUnwindSafe};
 
-use cute::ir::ValueId;
-use cute::{IndexExpr, Layout, make_ordered_layout, raked_product};
+use cute_rs::ir::ValueId;
+use cute_rs::{IndexExpr, Layout, make_ordered_layout, raked_product};
 
 /// Flat static modes `(extent, stride)`, the stride of either sign.
 type Modes = Vec<(usize, i64)>;
@@ -331,8 +331,8 @@ fn vmodes(l: &Layout) -> Option<VModes> {
 }
 
 /// The mode path and integer scale of a basis stride.
-fn basis(d: &cute::StrideLeaf) -> Option<(Vec<usize>, i64)> {
-    let cute::StrideLeaf::Basis(b) = d else { return None };
+fn basis(d: &cute_rs::StrideLeaf) -> Option<(Vec<usize>, i64)> {
+    let cute_rs::StrideLeaf::Basis(b) = d else { return None };
     Some((b.mode().to_vec(), b.value().as_int()?.as_static_signed()?))
 }
 
@@ -601,7 +601,7 @@ pub fn at_values(op: &str, args: &[Vec<Layout>], env: &dyn Fn(ValueId) -> i64) -
             if !block.is_static() || negative(block) || complement_non_injective(block) || block.has_scaled_basis() {
                 return None;
             }
-            let cosize = cute::cosize(tiler, &[]).eval_signed(env);
+            let cosize = cute_rs::cosize(tiler, &[]).eval_signed(env);
             let (gaps, end) = prefix(block);
             let mut comp: Leaves = gaps.iter().map(|&(s, d)| (Leaf::fixed(s as i64), Leaf::fixed(d))).collect();
             let cotarget = block.size() as i64 * cosize;

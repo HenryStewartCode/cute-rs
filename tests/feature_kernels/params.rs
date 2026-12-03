@@ -6,7 +6,7 @@
 //! from host values: `tests/kernel_params.rs` runs them on the simulator,
 //! `tests/gpu.rs` on the GPU, both against plain Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Runs a kernel on its flat argument list (the simulator or the GPU).
 pub type Runner<'a> = &'a dyn Fn(&Kernel, LaunchConfig, &mut Vec<KernelArg>);

@@ -69,7 +69,7 @@ mod feature_kernels;
 mod math_cases;
 mod math_ref;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use math_cases::Ty;
 
 fn toolchain() -> Option<Toolchain> {
@@ -519,7 +519,7 @@ fn fast_instructions(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// Every `cute::math` function on every type verifies with `mlir-opt` and
+/// Every `cute_rs::math` function on every type verifies with `mlir-opt` and
 /// compiles for sm_80. In precise mode the PTX has no hardware
 /// approximation (and so no libdevice call either: there is none to link);
 /// in fast mode the Float32 forms use the approximations their
@@ -796,7 +796,7 @@ fn int_instructions() {
     }
     let kernel = feature_kernels::logic_and_shifts().kernel;
     for arch in [Arch::Sm80, Arch::Sm86, Arch::Sm89, Arch::Sm90, Arch::Sm90a, Arch::Sm100a, Arch::Sm120a] {
-        assert_eq!(cute::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx(), "{arch:?}");
+        assert_eq!(cute_rs::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx(), "{arch:?}");
         kernel.compile_ptx(&tc, arch).unwrap_or_else(|e| panic!("{arch:?}: {e}"));
     }
 }
@@ -965,7 +965,7 @@ fn conversion_examples() -> Vec<(String, Kernel, Arch)> {
     .collect()
 }
 
-/// Every example and feature kernel, with its target, and the `cute::math` and loop-hint
+/// Every example and feature kernel, with its target, and the `cute_rs::math` and loop-hint
 /// kernels of [`math_and_loop_kernels`].
 fn every_kernel() -> Vec<(String, Kernel, Arch)> {
     let examples = examples().into_iter().map(|(k, a)| (k.name().to_string(), k, a));
@@ -1007,7 +1007,7 @@ fn mlir_for(kernel: &Kernel, tc: &Toolchain, arch: Arch, ptx: u32) -> String {
     })
 }
 
-/// What `cute::math` and the loop hints emit beyond the feature kernels (whose `cute::math`
+/// What `cute_rs::math` and the loop hints emit beyond the feature kernels (whose `cute_rs::math`
 /// kernels are precise): each explicit PTX instruction form (the rounding modes, the
 /// approximations with and without `.ftz`, `rcp.approx.ftz.f32` as `nvvm.rcp.approx.ftz.f`,
 /// `min` and `max` with NaN propagation or `.ftz`), fast mode, the sign-bit operations among
@@ -1141,7 +1141,7 @@ fn default_ptx_is_unchanged_by_the_split() {
         );
         // By-value parameters (a TMA atom's hidden descriptor) need the stage hook that marks
         // them `llvm.byval`, which the single run predates.
-        let by_value = kernel.ir().args.iter().any(|p| matches!(p, cute::ir::Param::ByValue { .. }));
+        let by_value = kernel.ir().args.iter().any(|p| matches!(p, cute_rs::ir::Param::ByValue { .. }));
         let reference = tc
             .compile_ptx_reference(&mlir_for(&kernel, &tc, arch, compiled.ptx_version()), arch, compiled.ptx_version())
             .unwrap();
@@ -1207,11 +1207,11 @@ fn fallback_pipeline_compiles_like_the_derived_one() {
     let mut jobs = Vec::new();
     for (t, tc) in toolchains.iter().enumerate() {
         for (name, kernel, arch) in every_kernel() {
-            let ptx = cute::validate::check_target(kernel.ir(), arch).unwrap();
+            let ptx = cute_rs::validate::check_target(kernel.ir(), arch).unwrap();
             jobs.push((t, name, mlir_for(&kernel, tc, arch, ptx), arch, ptx, 3));
         }
         for (kernel, arch) in examples() {
-            let ptx = cute::validate::check_target(kernel.ir(), arch).unwrap();
+            let ptx = cute_rs::validate::check_target(kernel.ir(), arch).unwrap();
             for level in 0..=2 {
                 jobs.push((t, format!("{} at O{level}", kernel.name()), kernel.to_mlir(), arch, ptx, level));
             }
@@ -1630,7 +1630,7 @@ fn float_redux_needs_sm100a() {
     // sm_103 and sm_107.
     let family = [Arch::Sm100a, Arch::Sm100f, Arch::Sm103a, Arch::Sm103f, Arch::Sm107a, Arch::Sm107f];
     for &arch in &family[1..] {
-        assert_eq!(cute::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx().max(88), "{arch:?}");
+        assert_eq!(cute_rs::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx().max(88), "{arch:?}");
     }
     for arch in Arch::ALL.into_iter().filter(|a| !family.contains(a)) {
         let e = kernel.compile_ptx(&tc, arch).unwrap_err().to_string();
@@ -1701,7 +1701,7 @@ fn fmax_fmin_instructions() {
     }
     let p = kernel.compile_ptx(&tc, Arch::Sm89).unwrap_or_else(|e| panic!("{e}"));
     assert!(p.contains(".version 7.8"), "{p}");
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm120).unwrap(), 87);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm120).unwrap(), 87);
 }
 
 // ---------------------------------------------------------------------------
@@ -1750,10 +1750,10 @@ fn carry_sequence(ptx: &str) -> Vec<Option<String>> {
 
 /// The carry instructions of a kernel's IR, in program order, as PTX opcodes.
 fn carry_instructions(kernel: &Kernel) -> Vec<String> {
-    fn walk(r: &cute::ir::Region, ir: &cute::ir::KernelIr, out: &mut Vec<String>) {
+    fn walk(r: &cute_rs::ir::Region, ir: &cute_rs::ir::KernelIr, out: &mut Vec<String>) {
         for inst in &r.insts {
-            if let cute::ir::Op::CarryInst { func, args, .. } = &inst.op {
-                out.push(cute::ir::carry_inst_name(*func, ir.dtype(args[0])));
+            if let cute_rs::ir::Op::CarryInst { func, args, .. } = &inst.op {
+                out.push(cute_rs::ir::carry_inst_name(*func, ir.dtype(args[0])));
             }
             for region in inst.op.regions() {
                 walk(region, ir, out);
@@ -1843,7 +1843,7 @@ fn carry_chains_stay_in_order() {
     }
 }
 
-/// The warp collectives keep the carry flag (`cute::ir::carry_flag_breaker`): in the PTX of
+/// The warp collectives keep the carry flag (`cute_rs::ir::carry_flag_breaker`): in the PTX of
 /// `feature_kernels::carry_around_collectives`, at O0 to O3 and with line information, each of
 /// its 15 `shfl.sync`, `redux.sync`, `match.sync`, `vote.sync` and `bar.warp.sync` instructions
 /// sits inside a carry chain, after a carry-out and before the carry-in that ends the chain, with
@@ -2172,7 +2172,7 @@ fn carry_instructions_match_cute_dsl() {
 fn increment_coord_kernel() {
     let Some(tc) = toolchain() else { return };
     let kernel = feature_kernels::increment_coords().kernel;
-    let selects = kernel.ir().count_ops(|op| matches!(op, cute::ir::Op::Select { .. }));
+    let selects = kernel.ir().count_ops(|op| matches!(op, cute_rs::ir::Op::Select { .. }));
     assert_eq!(selects, 22, "two selects for each runtime leaf that can wrap\n{}", kernel.dump());
     let p = ptx(&kernel, &tc);
     assert!(count(&p, "setp.") >= 4 && count(&p, "selp.b32") >= 8, "{p}");
@@ -2186,7 +2186,7 @@ fn increment_coord_kernel() {
 /// time takes a minimum.
 #[test]
 fn dynamic_layout_kernel() {
-    use cute::ir::{BinaryOp, Op};
+    use cute_rs::ir::{BinaryOp, Op};
     let Some(tc) = toolchain() else { return };
     let kernel = feature_kernels::dynamic_layouts().kernel;
     let insts = &kernel.ir().body.insts;
@@ -2378,7 +2378,7 @@ fn cp_async_mbarrier_arrive_instructions() {
 }
 
 /// The special-register reads and `cp.async.mbarrier.arrive` keep the carry flag too
-/// (`cute::ir::carry_flag_breaker`): in the PTX of `feature_kernels::carry_around_smem_kernel`,
+/// (`cute_rs::ir::carry_flag_breaker`): in the PTX of `feature_kernels::carry_around_smem_kernel`,
 /// whose region starts behind its buffers sized at build time, at O0 to O3, with and without line
 /// information, no label, branch or call sits inside a carry chain, and the reads of
 /// `%dynamic_smem_size` (which `get_dyn_smem_size` shares), `%total_smem_size` and
@@ -2642,7 +2642,7 @@ fn cache_hinted_accesses() {
         feature_kernels::ordered_handoffs().kernel,
         feature_kernels::strong_vectors().kernel,
     ] {
-        let need = cute::validate::check_target(kernel.ir(), Arch::Sm80).unwrap();
+        let need = cute_rs::validate::check_target(kernel.ir(), Arch::Sm80).unwrap();
         for arch in [Arch::Sm80, Arch::Sm86, Arch::Sm89, Arch::Sm90, Arch::Sm90a, Arch::Sm100a, Arch::Sm120a] {
             let compiled = compile(&kernel, &tc, &CompileOptions::new().gpu_arch(arch));
             assert_eq!(compiled.ptx_version(), need.max(arch.min_ptx()), "{}: {arch:?}", kernel.name());
@@ -2826,7 +2826,7 @@ fn half_f16_instructions() {
     assert_eq!(guarded(" add.f16x2 "), 5, "{p}");
     assert_eq!(guarded(" sub.ftz.f16x2 "), 5, "{p}");
     for arch in Arch::ALL {
-        assert_eq!(cute::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx(), "{arch:?}");
+        assert_eq!(cute_rs::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx(), "{arch:?}");
     }
 }
 
@@ -2881,7 +2881,7 @@ fn half_sm90_instructions() {
         let guarded = lines.iter().filter(|l| l.starts_with("@%p") && l.contains(&format!(" {instruction} "))).count();
         assert_eq!(unguarded + guarded, n, "{instruction}\n{p}");
     }
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm100).unwrap(), 86);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100).unwrap(), 86);
 }
 
 /// `exp2_packed_f16x2` is `ex2.approx.f16x2` (sm_75, so PTX 7.0 on sm_80), predicated where asked.
@@ -2906,7 +2906,7 @@ fn float_conversion_instructions() {
         let p = kernel.compile_ptx(&tc, arch).unwrap_or_else(|e| panic!("{arch:?}: {e}"));
         assert!(p.contains(".version 8.1"), "{arch:?}\n{p}");
     }
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm100).unwrap(), 86);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100).unwrap(), 86);
     let p = ptx(&kernel, &tc);
     let lines = compact_lines(&p);
     assert_eq!(instructions(&lines, "cvt.rn.satfinite.bf16x2.f32"), 32, "{p}");
@@ -2985,7 +2985,7 @@ fn s2f6x2_conversions_need_sm100a_class_targets() {
     assert!(mlir.contains("mov.b16 sf, 0x8585;"), "{mlir}");
     let chips = [Arch::Sm100a, Arch::Sm103a, Arch::Sm107a, Arch::Sm110a, Arch::Sm120a, Arch::Sm121a];
     for &arch in &chips {
-        assert_eq!(cute::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx().max(91), "{arch:?}");
+        assert_eq!(cute_rs::validate::check_target(kernel.ir(), arch).unwrap(), arch.min_ptx().max(91), "{arch:?}");
     }
     for arch in Arch::ALL.into_iter().filter(|a| !chips.contains(a)) {
         let e = kernel.compile_ptx(&tc, arch).unwrap_err().to_string();
@@ -2996,7 +2996,7 @@ fn s2f6x2_conversions_need_sm100a_class_targets() {
         assert!(e.contains(&want), "{arch:?}: {e}");
     }
     for arch in [Arch::Sm100a, Arch::Sm120a] {
-        assert_eq!(cute::validate::check_target(kernel.ir(), arch).unwrap(), 91);
+        assert_eq!(cute_rs::validate::check_target(kernel.ir(), arch).unwrap(), 91);
         match kernel.compile_ptx(&tc, arch) {
             Ok(p) => {
                 assert!(p.contains(".version 9.1"), "{p}");
@@ -3165,8 +3165,8 @@ fn boolean_and_tf32_conversions() {
 fn fp8_conversions_are_cvt_with_the_right_ptx_version() {
     let Some(tc) = toolchain() else { return };
     let kernel = feature_kernels::fp8_conversions().kernel;
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm89).unwrap(), 81);
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm90).unwrap(), 78);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm89).unwrap(), 81);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm90).unwrap(), 78);
     let sm89 = kernel.compile_ptx(&tc, Arch::Sm89).unwrap();
     assert!(sm89.contains(".version 8.1") && sm89.contains(".target sm_89"), "{sm89}");
     for inst in [
@@ -3230,7 +3230,7 @@ fn fp8_and_sparse_mma_ptx() {
         let have = tc.llvm_version().expect("mlir-opt --version names its LLVM");
         for (case, arch) in &cases {
             let kind = match case.kernel.ir().body.insts.iter().find_map(|i| match &i.op {
-                cute::ir::Op::Mma { kind, .. } => Some(*kind),
+                cute_rs::ir::Op::Mma { kind, .. } => Some(*kind),
                 _ => None,
             }) {
                 Some(kind) => kind,
@@ -3279,7 +3279,7 @@ fn fp8_and_sparse_mma_ptx() {
 /// at a time.
 #[test]
 fn autovec_max_alignment_in_ptx() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let case = feature_kernels::autovec_max_alignment();
     let vectors = |k: &Kernel| k.ir().count_ops(|op| matches!(op, Op::Load { results, .. } if results.len() == 4));
     assert_eq!(vectors(&case.kernel), 2);
@@ -3400,7 +3400,7 @@ fn bulk_stores_and_proxy_fences_in_ptx() {
 fn int4_conversions_are_lop3_prmt_and_fma() {
     let Some(tc) = toolchain() else { return };
     let kernel = feature_kernels::int4_fast_conversions().kernel;
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm80).unwrap(), 70);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm80).unwrap(), 70);
     let p = ptx(&kernel, &tc);
     let lines = compact_lines(&p);
     assert!(instructions(&lines, "lop3.b32") > 0, "{p}");
@@ -3424,7 +3424,7 @@ fn int4_shuffle_conversions_need_ptx_9_1() {
         assert!(e.contains("needs sm_100a, sm_103a, sm_107a, sm_110a, sm_120a or sm_121a"), "{arch:?}: {e}");
     }
     for arch in [Arch::Sm100a, Arch::Sm120a] {
-        assert_eq!(cute::validate::check_target(kernel.ir(), arch).unwrap(), 91);
+        assert_eq!(cute_rs::validate::check_target(kernel.ir(), arch).unwrap(), 91);
         match kernel.compile_ptx(&tc, arch) {
             Ok(p) => {
                 assert!(p.contains(".version 9.1"), "{p}");
@@ -4082,7 +4082,7 @@ fn hopper_fp8_gelu_persistent_gemm_in_ptx() {
 /// delegated initialisation, and the group search's warp shuffles.
 #[test]
 fn hopper_grouped_gemm_in_ptx() {
-    use cute::utils::TensorMapUpdateMode::{GMEM, SMEM};
+    use cute_rs::utils::TensorMapUpdateMode::{GMEM, SMEM};
     use hopper_grouped_gemm::{HopperGroupedGemmPersistentKernel as Gemm, Majors};
     let smem =
         Gemm::new(DType::F32, (128, 128), (2, 1), 4, SMEM).setup(DType::F16, DType::F16, DType::F16, Majors::KKN);
@@ -4163,10 +4163,10 @@ fn fp_contract_fuses_multiply_add() {
     let precise = Kernel::builder("fp_contract_exact").block_dim([32, 1, 1]).build(|| {
         let x = param_ptr::<f32>("x");
         let i = thread_idx().x;
-        x.store_at(i, cute::math::exp(x.load_at(i), false));
+        x.store_at(i, cute_rs::math::exp(x.load_at(i), false));
         x.store_at(
             i + 32,
-            cute::math::add(cute::math::mul(x.load_at(i), x.load_at(i + 1), false), x.load_at(i + 2), false),
+            cute_rs::math::add(cute_rs::math::mul(x.load_at(i), x.load_at(i + 1), false), x.load_at(i + 2), false),
         );
     });
     let text = precise.to_mlir_with(&MlirOptions::default());
@@ -4174,7 +4174,10 @@ fn fp_contract_fuses_multiply_add() {
     let fast = Kernel::builder("fp_contract_fast").block_dim([32, 1, 1]).build(|| {
         let x = param_ptr::<f32>("x");
         let i = thread_idx().x;
-        x.store_at(i, cute::math::add(cute::math::mul(x.load_at(i), x.load_at(i + 1), true), x.load_at(i + 2), true));
+        x.store_at(
+            i,
+            cute_rs::math::add(cute_rs::math::mul(x.load_at(i), x.load_at(i + 1), true), x.load_at(i + 2), true),
+        );
     });
     assert!(fast.to_mlir_with(&MlirOptions::default()).contains("fastmath<contract>"));
     let Some(tc) = toolchain() else { return };

@@ -13,7 +13,7 @@
 //! `ldmatrix` shapes (`.m16n16`, `.m8n16`, unpacking padded 4- and 6-bit
 //! rows), each held to plain Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, T, launch};
 

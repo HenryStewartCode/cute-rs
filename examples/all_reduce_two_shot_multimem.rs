@@ -37,8 +37,8 @@
 //! Run with `cargo run --release --example all_reduce_two_shot_multimem`
 //! (add `--features cuda` for the GPUs).
 
-use cute::prelude::*;
-use cute::utils::distributed::{
+use cute_rs::prelude::*;
+use cute_rs::utils::distributed::{
     multimem_ld_reduce_4xf32, multimem_red_add1, multimem_st_4xb32, param_tensor_multicast,
     spin_lock_atom_cas_relaxed_wait,
 };
@@ -164,15 +164,15 @@ pub fn expected_output(p: Problem, local_rank: usize) -> Vec<f32> {
 }
 
 /// Run the all-reduce on the first `p.world_size` GPUs, one rank per GPU, with `in_mc`,
-/// `out_mc` and the flags in three [`MulticastGroup`](cute::cuda::MulticastGroup)s; each
+/// `out_mc` and the flags in three [`MulticastGroup`](cute_rs::cuda::MulticastGroup)s; each
 /// rank's grid is launched on its own stream and every device is synchronised after all are
 /// queued, so that the ranks' grids run at the same time. Returns every rank's output and
 /// flags, or `None` (saying why) when there are not enough GPUs with multicast support or no
 /// `mlir-opt`.
 #[cfg(feature = "cuda")]
 pub fn run_on_gpus(p: Problem) -> Option<(Vec<Vec<f32>>, Vec<Vec<i32>>)> {
-    use cute::cuda::{CudaContext, DeviceArg, DevicePtr, MulticastGroup};
-    use cute::ir::DType;
+    use cute_rs::cuda::{CudaContext, DeviceArg, DevicePtr, MulticastGroup};
+    use cute_rs::ir::DType;
     let count = CudaContext::device_count().unwrap_or(0);
     if count < p.world_size {
         eprintln!("not run on GPUs: {count} GPUs, and the all-reduce takes {}", p.world_size);

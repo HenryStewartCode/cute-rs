@@ -14,8 +14,8 @@
 #[path = "tensorop_gemm.rs"]
 mod tensorop_gemm;
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 use tensorop_gemm::GemmConfig;
 
 fn main() {

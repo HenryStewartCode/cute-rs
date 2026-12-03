@@ -27,8 +27,8 @@ mod blackwell_dense_gemm;
 #[path = "blackwell_fp16_gemm.rs"]
 mod blackwell_fp16_gemm;
 
-use cute::prelude::*;
-use cute::sim::symbolic::Expr;
+use cute_rs::prelude::*;
+use cute_rs::sim::symbolic::Expr;
 
 /// `c[i, j]` (C `(m, n)` row-major) is the sum over `l` of `a[i, l] * b[j, l]`.
 fn products(n: usize, k: usize, e: usize) -> Vec<Vec<Expr>> {

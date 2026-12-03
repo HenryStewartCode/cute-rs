@@ -4,7 +4,7 @@
 //! against the f64 reference: dtypes, gate modes, GVA head ratios, split and unsplit launches,
 //! state pools with padding, multi-token decode and per-token checkpoint slots.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::kda::*;
 
 /// (batch, hq, hv, k, v)

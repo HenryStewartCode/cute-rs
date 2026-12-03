@@ -6,12 +6,12 @@
 
 mod feature_kernels;
 
-use cute::ir::Op;
-use cute::pipeline::{
+use cute_rs::ir::Op;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineTmaAsync, PipelineTmaAsyncOptions, PipelineTmaStore, SyncObject,
     TmaStoreFence, init_empty_barrier_arrive_signal,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Every TMA pipeline kernel under the built-in schedules and 8 seeded ones with
 /// random completion: each matches plain Rust.
@@ -172,7 +172,7 @@ fn pipelines_emit_the_expected_operations() {
                 ..Default::default()
             },
         );
-        let state = cute::pipeline::make_pipeline_state(cute::pipeline::PipelineUserType::Producer, 2);
+        let state = cute_rs::pipeline::make_pipeline_state(cute_rs::pipeline::PipelineUserType::Producer, 2);
         p.producer_acquire(&state, None);
         p.consumer_release(&state);
     });
@@ -185,7 +185,7 @@ fn pipelines_emit_the_expected_operations() {
                 expect_tx: None,
                 peer: Some(_),
                 relaxed: false,
-                scope: cute::ir::MemScopeKind::Cluster,
+                scope: cute_rs::ir::MemScopeKind::Cluster,
                 ..
             }
         )),
@@ -206,8 +206,8 @@ fn pipelines_emit_the_expected_operations() {
                     PipelineTmaAsyncOptions::default(),
                 );
                 if commit {
-                    p.producer_commit(&cute::pipeline::make_pipeline_state(
-                        cute::pipeline::PipelineUserType::Producer,
+                    p.producer_commit(&cute_rs::pipeline::make_pipeline_state(
+                        cute_rs::pipeline::PipelineUserType::Producer,
                         2,
                     ));
                 }

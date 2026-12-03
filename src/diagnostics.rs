@@ -112,8 +112,8 @@ impl std::error::Error for AssertionFailure {}
 /// `?` gathers them:
 ///
 /// ```no_run
-/// # use cute::prelude::*;
-/// fn run(k: &Kernel, tc: &Toolchain) -> Result<(), cute::Error> {
+/// # use cute_rs::prelude::*;
+/// fn run(k: &Kernel, tc: &Toolchain) -> Result<(), cute_rs::Error> {
 ///     let compiled = k.compile_with(tc, &CompileOptions::new().gpu_arch(Arch::Sm80))?;
 ///     let _ = compiled;
 ///     Ok(())

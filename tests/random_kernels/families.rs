@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use cute::ir::ValueId;
-use cute::prelude::*;
+use cute_rs::ir::ValueId;
+use cute_rs::prelude::*;
 
 use super::prog::{OutBuf, Place, Prog};
 use super::rng::Rng;
@@ -19,7 +19,7 @@ pub struct Case {
     pub outs: Vec<OutBuf>,
     pub extras: Vec<super::prog::Extra>,
     pub places: HashMap<ValueId, Place>,
-    pub constants: HashMap<ValueId, cute::ir::Literal>,
+    pub constants: HashMap<ValueId, cute_rs::ir::Literal>,
     pub threads: usize,
     pub lines: Vec<String>,
     /// The undefined instruction the kernel ends in, if it is a probe.
@@ -166,7 +166,7 @@ pub fn generate_with(seed: u64, index: u64, arch: Arch, extended: bool) -> Case 
         Ok(k) => k,
         Err(e) => panic!("the generator built an invalid kernel {name}: {e}\n{}", lines.join("\n")),
     };
-    if let Err(e) = cute::validate::check_target(kernel.ir(), arch) {
+    if let Err(e) = cute_rs::validate::check_target(kernel.ir(), arch) {
         panic!("the generator built a kernel {name} that {arch} cannot run: {e}\n{}", lines.join("\n"));
     }
     Case {
@@ -273,7 +273,7 @@ fn fp8_mma_case(seed: u64, index: u64, name: &str, rng: &mut Rng) -> Case {
 /// cross-check log.
 #[cfg(feature = "cuda")]
 pub fn run_refused_on_device(case: &Case, args: &[KernelArg], probe: &str) {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     let Ok(path) = std::env::var("CUTE_RS_CROSSCHECK_GPU") else { return };
     let log = |line: String| {
         use std::io::Write;

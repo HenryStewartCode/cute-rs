@@ -242,7 +242,7 @@ impl Tree<IndexExpr> {
         let Some((path, leaf)) = self.first_dynamic() else { unreachable!("a dynamic product has a dynamic leaf") };
         panic!(
             "size: shape {self} has the dynamic extent {leaf:?} at mode {path:?}, so its size is only known at run \
-             time; use cute::size(&shape, &[]), an IndexExpr, where a static size is not needed"
+             time; use cute_rs::size(&shape, &[]), an IndexExpr, where a static size is not needed"
         )
     }
 
@@ -433,7 +433,7 @@ impl Layout {
         };
         panic!(
             "Layout::size: layout {self} has the dynamic extent {leaf:?} at mode {path:?}, so its size is only known \
-             at run time; use cute::size(&layout, &[]), an IndexExpr, where a static size is not needed"
+             at run time; use cute_rs::size(&layout, &[]), an IndexExpr, where a static size is not needed"
         )
     }
 
@@ -454,7 +454,7 @@ impl Layout {
         let leaf = if s.is_static() { format!("stride {d:?}") } else { format!("extent {s:?}") };
         panic!(
             "Layout::cosize: layout {self} has the dynamic {leaf}, so its cosize is only known at run time; use \
-             cute::cosize(&layout, &[]), an IndexExpr, where a static cosize is not needed"
+             cute_rs::cosize(&layout, &[]), an IndexExpr, where a static cosize is not needed"
         )
     }
 
@@ -532,7 +532,7 @@ impl Layout {
         let Some(off) = off.as_static() else {
             panic!(
                 "Layout::crd2idx: layout {self} maps {coord} to {off:?}, which depends on runtime values; use \
-                 offset (or cute::crd2idx) for an IndexExpr"
+                 offset (or cute_rs::crd2idx) for an IndexExpr"
             )
         };
         off
@@ -546,7 +546,7 @@ impl Layout {
         let Some(c) = c.as_static() else {
             panic!(
                 "Layout::idx2crd: the coordinate of index {idx} in {self} is {c:?}, which depends on dynamic \
-                 extents; use cute::idx2crd for a Coord"
+                 extents; use cute_rs::idx2crd for a Coord"
             )
         };
         c

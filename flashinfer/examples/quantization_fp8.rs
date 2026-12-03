@@ -13,8 +13,8 @@
 use std::error::Error;
 
 #[cfg(feature = "cuda")]
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 use flashinfer::quantization::*;
 
 const ROW: QuantMode = QuantMode { column_major: false, ue8m0: false };

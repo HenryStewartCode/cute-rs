@@ -54,7 +54,7 @@
 //!         Ok(LaunchConfig::new([1, 1, 1], [1, 1, 1]))
 //!     })?)
 //! }
-//! cute::tvm_ffi_export!(add_one, add_one());
+//! cute_rs::tvm_ffi_export!(add_one, add_one());
 //! // Python: tvm_ffi.load_module("libmy_kernels.so").add_one(a, b)
 //! ```
 
@@ -342,7 +342,7 @@ impl TvmFfiRuntime {
         let rt = lookup().ok_or_else(|| {
             "the TVM-FFI runtime is not loaded in this process (no TVMFFIErrorSetRaisedFromCStrParts and \
              TVMFFIEnvGetStream among its symbols): call the function through tvm_ffi, or install stubs with \
-             cute::tvm_ffi::set_runtime_override"
+             cute_rs::tvm_ffi::set_runtime_override"
                 .to_string()
         })?;
         Ok(*RESOLVED.get_or_init(|| rt))
@@ -1297,12 +1297,12 @@ pub fn export_call_on_exiting_thread(name: &str) -> c_int {
 /// call raises as a `RuntimeError`; the next call evaluates `$make` again).
 ///
 /// ```ignore
-/// cute::tvm_ffi_export!(add_one, build_add_one());
+/// cute_rs::tvm_ffi_export!(add_one, build_add_one());
 /// ```
 #[macro_export]
 macro_rules! tvm_ffi_export {
     ($name:ident, $make:expr) => {
-        /// A TVM-FFI safe call (`__tvm_ffi_` + the name), exported by `cute::tvm_ffi_export!`.
+        /// A TVM-FFI safe call (`__tvm_ffi_` + the name), exported by `cute_rs::tvm_ffi_export!`.
         ///
         /// # Safety
         ///

@@ -75,10 +75,10 @@ fn decode(gpu: &Gpu, case: &Case, input: Dtype, state: StateDtype) -> Res<()> {
         args[11] = state.buffer(&case.tensor("cache").f32s());
     }
     let args = launch(gpu, &p.kernel(), p.launch(), args)?;
-    case.write("out", &cute::host::arg_bytes(&args[8]))?;
-    case.write("state", &cute::host::arg_bytes(&args[0]))?;
+    case.write("out", &cute_rs::host::arg_bytes(&args[8]))?;
+    case.write("state", &cute_rs::host::arg_bytes(&args[0]))?;
     if cache_steps > 0 {
-        case.write("cache", &cute::host::arg_bytes(&args[11]))?;
+        case.write("cache", &cute_rs::host::arg_bytes(&args[11]))?;
     }
     Ok(())
 }
@@ -117,6 +117,6 @@ fn prefill(gpu: &Gpu, case: &Case, input: Dtype, state: StateDtype) -> Res<()> {
     // The final-state buffer starts from the file's contents, so rows nobody writes are checked too.
     args[7] = state.buffer(&out0.f32s());
     let args = launch(gpu, &p.kernel(), p.launch(), args)?;
-    case.write("out", &cute::host::arg_bytes(&args[8]))?;
-    case.write("state_out", &cute::host::arg_bytes(&args[7]))
+    case.write("out", &cute_rs::host::arg_bytes(&args[8]))?;
+    case.write("state_out", &cute_rs::host::arg_bytes(&args[7]))
 }

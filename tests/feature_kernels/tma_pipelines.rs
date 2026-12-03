@@ -17,12 +17,12 @@
 //! `PipelineTmaStore` epilogue storing 6 tiles through a 2-stage staging ring. They
 //! need sm_90 and run in the simulator.
 
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineTmaAsync, PipelineTmaAsyncOptions, PipelineTmaStore,
     pipeline_init_arrive, pipeline_init_wait,
 };
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 use super::Case;
 
@@ -295,13 +295,13 @@ pub fn tma_store_pipeline_epilogue() -> Case {
                 stage.store((m, n), v.to::<F16>());
             });
             fence_view_async_shared();
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
             if_(warp_idx().eq(0), || {
                 copy(&atom, &ts.slice((.., st)), &tg.slice((.., j)));
                 pipeline.producer_commit();
                 pipeline.producer_acquire();
             });
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
         });
         if_(warp_idx().eq(0), || pipeline.producer_tail());
     });

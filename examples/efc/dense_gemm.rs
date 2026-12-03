@@ -51,31 +51,31 @@
 
 use std::collections::HashMap;
 
-use cute::cpasync;
-use cute::memory::{
+use cute_rs::cpasync;
+use cute_rs::memory::{
     SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions, get_num_tmem_alloc_cols,
     get_smem_capacity_in_bytes,
 };
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineBarriers, PipelineState, PipelineTmaAsync,
     PipelineTmaAsyncOptions, PipelineTmaStore, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync,
     PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
-use cute::utils::gemm::sm100::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
+use cute_rs::utils::gemm::sm100::{
     EpilogueConfig, SmemCopyPartition, TmemCopyPartition, epilogue_smem_copy_and_partition,
     epilogue_tmem_copy_and_partition, transform_partitioned_tensor_layout,
 };
-use cute::utils::sm100::{
+use cute_rs::utils::sm100::{
     cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
     make_smem_layout_epi, make_trivial_tiled_mma,
 };
-use cute::utils::{
+use cute_rs::utils::{
     LayoutEnum, PersistentTileSchedulerParams, StaticPersistentTileScheduler, WorkTileInfo, compute_epilogue_tile_shape,
 };
-use cute::{CopyOp, FenceProxyKind, FenceProxyOptions, SharedSpace, fence_proxy_with};
+use cute_rs::{CopyOp, FenceProxyKind, FenceProxyOptions, SharedSpace, fence_proxy_with};
 
 use super::{Efc, EfcError, HostArgs, Param, ParameterAttributes};
 

@@ -16,8 +16,8 @@ mod tensorop_gemm;
 
 use std::path::{Path, PathBuf};
 
-use cute::prelude::*;
-use cute::{Artifact, CudaTools, Tool};
+use cute_rs::prelude::*;
+use cute_rs::{Artifact, CudaTools, Tool};
 
 fn toolchain() -> Option<Toolchain> {
     let t = Toolchain::discover();

@@ -4,7 +4,7 @@
 //! against the f64 reference: dtypes, GVA head ratios, split and unsplit launches, state
 //! pools with padding.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::gdn::*;
 
 /// (batch, hq, hv, k, v)

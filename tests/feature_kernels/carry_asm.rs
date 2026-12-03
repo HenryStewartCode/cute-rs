@@ -411,7 +411,7 @@ pub fn carry_around_division() -> Case {
 
 /// Carry chains through the warp collectives, which keep the carry flag:
 /// each is one convergent PTX instruction that neither branches nor touches
-/// the flag (see `cute::ir::carry_flag_breaker`), so the validator accepts a
+/// the flag (see `cute_rs::ir::carry_flag_breaker`), so the validator accepts a
 /// chain around them and the simulator keeps the flag. Between a carry-out
 /// and its carry-in sit shuffles with a runtime segment mask and clamp
 /// (groups of 8 lanes below lane 16, the whole warp above), a 64-bit
@@ -1045,7 +1045,7 @@ fn smem_carry_columns(cluster: bool) -> usize {
 }
 
 /// Carry chains through the special-register reads and `cp.async.mbarrier.arrive`, which keep
-/// the carry flag like the warp collectives (see `cute::ir::carry_flag_breaker`), so the
+/// the carry flag like the warp collectives (see `cute_rs::ir::carry_flag_breaker`), so the
 /// validator accepts a chain around them and the simulator keeps the flag. Two mbarriers and a
 /// 1 KB buffer sized at build time come first in shared memory, and the dynamic region follows
 /// them (at [`SMEM_CARRY_REGION_START`]). Each thread copies 16 bytes into the buffer with
@@ -1191,7 +1191,7 @@ pub fn carry_around_smem_registers_sm90() -> Case {
 const MEM_CARRY_WORDS: usize = 8;
 
 /// Carry chains through loads and stores with memory attributes and through prefetches, which
-/// keep the carry flag like the warp collectives (see `cute::ir::carry_flag_breaker`), so the
+/// keep the carry flag like the warp collectives (see `cute_rs::ir::carry_flag_breaker`), so the
 /// validator accepts a chain around them and the simulator keeps the flag. Between a carry-out
 /// and its carry-in sit, in the 128-bit sum of numbers held as two u64 words: an acquire load
 /// and a release store of global memory and a relaxed load and a release store of the thread's

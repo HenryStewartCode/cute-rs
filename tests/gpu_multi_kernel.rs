@@ -21,8 +21,8 @@ mod split_kv_decode;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::cuda::{CudaContext, CudaModule, DeviceArg};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, CudaModule, DeviceArg};
+use cute_rs::prelude::*;
 use multi_kernel_kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -155,7 +155,7 @@ fn an_exported_module_loads_by_name() {
     let use_ptxas = tc.cuda_tools().ptxas.is_some();
     let options = CompileOptions::new().gpu_arch(arch).use_ptxas(use_ptxas);
     let compiled = module().compile_with(&tc, &options).unwrap_or_else(|e| panic!("{e}"));
-    let plain = cute::aot::ExportOptions { compile_object: false, ..Default::default() };
+    let plain = cute_rs::aot::ExportOptions { compile_object: false, ..Default::default() };
     let report = compiled.export_c_with(&dir, "mk_pair", "", &plain).unwrap_or_else(|e| panic!("{e}"));
     let m = ctx.load_exported_module(&report.manifest).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((m.name(), m.kernel_names()), ("mk_pair", vec!["mk_producer", "mk_consumer"]));
@@ -252,7 +252,7 @@ fn a_c_program_calls_both_kernels() {
             .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-I"])
             .arg(&dir)
             .arg("-I")
-            .arg(cute::aot::cuda_include_dir().expect("the object was built, so cuda.h was found"))
+            .arg(cute_rs::aot::cuda_include_dir().expect("the object was built, so cuda.h was found"))
             .arg(dir.join("main.c"))
             .arg(&object)
             .args(["-lcuda", "-o"])
@@ -359,7 +359,7 @@ fn two_tvm_ffi_symbols_share_one_module() {
     let dir = scratch("tvm-ffi");
     let (src, exe) = (dir.join("harness.c"), dir.join("harness"));
     std::fs::write(&src, HARNESS).unwrap();
-    let include = cute::aot::cuda_include_dir().expect("cuda.h");
+    let include = cute_rs::aot::cuda_include_dir().expect("cuda.h");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let out = Command::new(&cc)
         .arg(&src)

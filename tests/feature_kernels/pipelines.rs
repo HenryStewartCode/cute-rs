@@ -1,15 +1,15 @@
-//! The pipeline primitives (`cute::pipeline`: states, mbarrier arrays,
-//! init sync) and shared-memory partitions (`cute::memory`), held to plain
+//! The pipeline primitives (`cute_rs::pipeline`: states, mbarrier arrays,
+//! init sync) and shared-memory partitions (`cute_rs::memory`), held to plain
 //! Rust. The kernels that wait on mbarriers are built for sm_89, so that
 //! their waits spin on `mbarrier.test_wait` and the SM89 GPU runs them; the
 //! cluster and TMA ones are sm_90.
 
-use cute::memory::{SmemAllocator, SmemPartition, calculate_partition_size, calculate_total_usage};
-use cute::pipeline::{
+use cute_rs::memory::{SmemAllocator, SmemPartition, calculate_partition_size, calculate_total_usage};
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, MbarrierArray, PerStagePipelineState, PipelineOp, PipelineState, PipelineUserType,
     agent_sync, alloc_reserved_mbarrier, compute_k_tile, make_pipeline_state, pipeline_init_arrive, pipeline_init_wait,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

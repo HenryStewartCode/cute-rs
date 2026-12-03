@@ -1,6 +1,6 @@
 # cute_ext
 
-`cutlass.cute.experimental` (cute_ext) is `cute::experimental`: build-time library functions
+`cutlass.cute.experimental` (cute_ext) is `cute_rs::experimental`: build-time library functions
 used in ordinary `Kernel::build` closures (no separate entry point), with builder hooks in
 place of cute_ext's compiler passes. The submodules mirror CuTe DSL's (`core`, `memory`,
 `algorithm`, `math`, `pipeline_ops` and `pipeline` (tests in

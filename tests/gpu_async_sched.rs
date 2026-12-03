@@ -15,8 +15,8 @@
 mod persistent_gemm;
 mod pipeline_kernels;
 
-use cute::cuda::{CudaContext, FuncAttribute, HardwareInfo};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, FuncAttribute, HardwareInfo};
+use cute_rs::prelude::*;
 use pipeline_kernels::schedulers::*;
 use pipeline_kernels::*;
 
@@ -34,7 +34,7 @@ fn device() -> Option<(HardwareInfo, Toolchain)> {
 fn empty_kernel_blocks_per_sm(ctx: &CudaContext) -> u32 {
     let ptx = ".version 7.0\n.target sm_50\n.address_size 64\n\n.visible .entry probe()\n{\n\tret;\n}\n";
     let f = ctx.load_ptx(ptx, "probe").unwrap();
-    let optin = ctx.device_attribute(cute::cuda::DeviceAttribute::MaxSharedMemoryPerBlockOptin).unwrap();
+    let optin = ctx.device_attribute(cute_rs::cuda::DeviceAttribute::MaxSharedMemoryPerBlockOptin).unwrap();
     f.set_attribute(FuncAttribute::MaxDynamicSharedSizeBytes, optin).unwrap();
     let smem = f.available_dynamic_smem_per_block(1, 1).unwrap();
     f.max_active_blocks_per_multiprocessor(1, smem).unwrap()

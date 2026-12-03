@@ -3,7 +3,7 @@
 //! sm_100a: simulated, compiled for sm_100a and assembled by `tests/ptxas.rs`; no GPU here
 //! runs them.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

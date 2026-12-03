@@ -5,8 +5,8 @@
 //! cargo test --release --features cuda --test gpu_raw_memory
 //! ```
 
-use cute::cuda::{CudaContext, DevicePtr};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, DevicePtr};
+use cute_rs::prelude::*;
 
 fn device() -> Option<CudaContext> {
     CudaContext::new(0).map_err(|e| eprintln!("skipping: {e}")).ok()

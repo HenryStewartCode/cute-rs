@@ -27,7 +27,7 @@
 //!   true division giving Float32: [`true_div`](crate::true_div)).
 //!
 //! ```
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //! Kernel::build("promote", || {
 //!     let out = param_tensor::<f32>("out", Layout::col_major(32));
 //!     let t = thread_idx().x;
@@ -40,7 +40,7 @@
 //! Pairs CuTe DSL refuses do not compile: two FP8 formats,
 //!
 //! ```compile_fail
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //! Kernel::build("fp8_pair", || {
 //!     let a = Value::constant(F8E4M3FN::from_f32(1.0));
 //!     let b = Value::constant(F8E5M2::from_f32(2.0));
@@ -51,7 +51,7 @@
 //! an FP8 format with an 8-bit integer,
 //!
 //! ```compile_fail
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //! Kernel::build("fp8_int8", || {
 //!     let a = Value::constant(F8E4M3FN::from_f32(1.0));
 //!     let _ = a * Int8::constant(3);
@@ -62,7 +62,7 @@
 //! types, with no arithmetic of their own):
 //!
 //! ```compile_fail
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //! Kernel::build("fp8_add", || {
 //!     let a = Value::constant(F8E5M2::from_f32(1.0));
 //!     let _ = a + a;
@@ -72,7 +72,7 @@
 //! Boolean has no negation, as in CuTe DSL:
 //!
 //! ```compile_fail
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //! Kernel::build("neg_bool", || {
 //!     let _ = -Boolean::constant(true);
 //! });

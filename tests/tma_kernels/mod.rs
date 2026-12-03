@@ -4,7 +4,7 @@
 // Shared by several test binaries; each uses part of it.
 #![allow(dead_code)]
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// A hidden descriptor over `a`, a row-major `(m, 64)` f16 matrix with a runtime row count
 /// and leading dimension; thread 0 copies the descriptor's 16 words to `out` and its

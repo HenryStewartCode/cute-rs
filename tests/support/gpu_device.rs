@@ -12,8 +12,8 @@
 // Shared by several test binaries; each uses part of it.
 #![allow(dead_code)]
 
-use cute::cuda::{CudaContext, CudaFunction, HardwareInfo};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, CudaFunction, HardwareInfo};
+use cute_rs::prelude::*;
 
 pub struct Device {
     pub ctx: CudaContext,

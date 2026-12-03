@@ -77,7 +77,7 @@ use crate::value::{AnyValue, Numeric, Value};
 /// its code point in (at least) two upper-case hexadecimal digits.
 ///
 /// ```
-/// assert_eq!(cute::ffi::mangle("!llvm.ptr<1>"), "_21llvm_2Eptr_3C1_3E");
+/// assert_eq!(cute_rs::ffi::mangle("!llvm.ptr<1>"), "_21llvm_2Eptr_3C1_3E");
 /// ```
 pub fn mangle(name: &str) -> String {
     name.chars()
@@ -99,7 +99,7 @@ pub enum MangledParam {
 /// mangled value.
 ///
 /// ```
-/// use cute::ffi::{MangledParam, mangle_symbol};
+/// use cute_rs::ffi::{MangledParam, mangle_symbol};
 /// let parts = [MangledParam::Type("f32".into()), MangledParam::Const("i32".into(), -3)];
 /// assert_eq!(mangle_symbol("scale", &parts), "scale_f32_i32__2D3");
 /// ```

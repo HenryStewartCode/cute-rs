@@ -9,8 +9,8 @@
 //! compile options ask for.
 //!
 //! ```no_run
-//! # use cute::prelude::*;
-//! # use cute::cuda::CudaContext;
+//! # use cute_rs::prelude::*;
+//! # use cute_rs::cuda::CudaContext;
 //! # fn demo(kernel: &Kernel, mut args: Vec<KernelArg>) -> Result<(), Box<dyn std::error::Error>> {
 //! let ctx = CudaContext::new(0)?;
 //! let toolchain = Toolchain::discover().ok_or("mlir-opt not found")?;

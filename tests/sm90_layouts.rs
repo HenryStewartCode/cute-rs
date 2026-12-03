@@ -3,9 +3,11 @@
 //! `cutlass.utils.sm90`'s `get_smem_layout_atom` and
 //! `make_smem_layout_a/b/epi`. Host-side layout code: no kernel runs.
 
-use cute::prelude::*;
-use cute::utils::sm90::{get_smem_layout_atom, make_smem_layout_a, make_smem_layout_b, make_smem_layout_epi};
-use cute::warpgroup::{SmemLayoutAtomKind, SmemLayoutAtomKind::*, make_smem_layout_atom, make_smem_layout_atom_dtype};
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90::{get_smem_layout_atom, make_smem_layout_a, make_smem_layout_b, make_smem_layout_epi};
+use cute_rs::warpgroup::{
+    SmemLayoutAtomKind, SmemLayoutAtomKind::*, make_smem_layout_atom, make_smem_layout_atom_dtype,
+};
 
 fn panic_text(f: impl FnOnce()) -> String {
     let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("expected a panic");
@@ -21,7 +23,7 @@ fn operand_major_modes() {
     assert_eq!("n".parse::<OutputMajorMode>(), Ok(OutputMajorMode::N));
     assert_eq!(OutputMajorMode::M.to_string(), "OutputMajorMode.M");
     // warpgroup's (deprecated) name is the same type.
-    let _: cute::warpgroup::OperandMajorMode = cute::nvgpu::OperandMajorMode::MN;
+    let _: cute_rs::warpgroup::OperandMajorMode = cute_rs::nvgpu::OperandMajorMode::MN;
 }
 
 /// Every atom kind for every element width: `(c,8):(1,c)` (MN) or

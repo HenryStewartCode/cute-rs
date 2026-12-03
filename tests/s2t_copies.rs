@@ -16,10 +16,10 @@
 //! and through block_copy; append_s2t_broadcast_mode; the simulator's misuse reports; and
 //! the sm_100a PTX (assembled by `ptxas` when it is on PATH).
 
-use cute::block::block_copy;
-use cute::ir::TmemCpShape;
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::block::block_copy;
+use cute_rs::ir::TmemCpShape;
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, Cp2x64x128b0123Op, Cp2x64x128b0213Op, Cp4x32x128bOp, Cp4x256bOp, Cp128x128bOp, Cp128x256bOp, CtaGroup,
     Ld32x32bOp, Repetition, St32x32bOp,
 };
@@ -536,7 +536,7 @@ fn block_copy_loads_a_tma_tile() {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 64), (64, 1)), 16);
         let out = param_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
         let layout = tile_to_shape_swizzled(
-            &cute::warpgroup::make_smem_layout_atom::<F16>(cute::warpgroup::SmemLayoutAtomKind::K_SW128),
+            &cute_rs::warpgroup::make_smem_layout_atom::<F16>(cute_rs::warpgroup::SmemLayoutAtomKind::K_SW128),
             (64, 64),
         );
         let s = make_smem_tensor_aligned::<F16>(layout.clone(), 1024);

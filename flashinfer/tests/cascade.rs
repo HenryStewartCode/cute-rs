@@ -4,7 +4,7 @@
 //! race and alignment checks) against the f64 reference, for Float16 and BFloat16, with
 //! empty states (`s = -inf`) in the data, and the PTX they lower to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::cascade::*;
 
 #[test]

@@ -465,8 +465,8 @@ impl Carry for WorkTileInfo {
 /// tiles executed change; the rest is computed once, before the loop.
 ///
 /// ```
-/// use cute::prelude::*;
-/// use cute::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
+/// use cute_rs::prelude::*;
+/// use cute_rs::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
 ///
 /// // 5 x 3 tiles, two persistent CTAs: each records the tiles it visits.
 /// let params = PersistentTileSchedulerParams::new((5, 3, 1), [1, 1, 1], Default::default());

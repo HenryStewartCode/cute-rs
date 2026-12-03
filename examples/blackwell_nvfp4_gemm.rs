@@ -50,22 +50,22 @@
 //!
 //! Run with `cargo run --release --example blackwell_nvfp4_gemm`.
 
-use cute::cpasync;
-use cute::cpasync::TmaAtomOptions;
-use cute::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
-use cute::nvgpu::{
+use cute_rs::cpasync;
+use cute_rs::cpasync::TmaAtomOptions;
+use cute_rs::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
+use cute_rs::nvgpu::{
     make_tiled_tma_atom_a, make_tiled_tma_atom_a_with, make_tiled_tma_atom_b, make_tiled_tma_atom_b_with,
 };
-use cute::pipeline::{
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync,
     PipelineUmmaOptions,
 };
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, MmaMXF4NVF4Op, OperandSource, Repetition, make_tmem_copy,
 };
-use cute::utils::sm100::{make_smem_layout_a, make_smem_layout_b};
-use cute::utils::{
+use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b};
+use cute_rs::utils::{
     make_smem_layout_sfa, make_smem_layout_sfb, make_tmem_layout_sfa, make_tmem_layout_sfb, tile_atom_to_shape_sf,
 };
 

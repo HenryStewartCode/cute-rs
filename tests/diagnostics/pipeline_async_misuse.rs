@@ -1,8 +1,8 @@
 //! PipelineAsync misuse diagnostics.
 
 use super::{build_panic, simulate_err};
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
-use cute::prelude::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
+use cute_rs::prelude::*;
 
 const ITEMS: i32 = 6;
 

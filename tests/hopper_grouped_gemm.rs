@@ -15,8 +15,8 @@
 #[path = "../examples/hopper_grouped_gemm.rs"]
 mod hopper_grouped_gemm;
 
-use cute::prelude::*;
-use cute::utils::TensorMapUpdateMode::{self, GMEM, SMEM};
+use cute_rs::prelude::*;
+use cute_rs::utils::TensorMapUpdateMode::{self, GMEM, SMEM};
 use hopper_grouped_gemm::{Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
 
 const F16: DType = DType::F16;

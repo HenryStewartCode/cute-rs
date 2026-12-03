@@ -6,9 +6,9 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::cpasync::{self, CacheHintSm90, ReductionKind};
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::cpasync::{self, CacheHintSm90, ReductionKind};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 /// Every TMA store, reduction and prefetch kernel under the built-in schedules and 8
 /// seeded ones with random completion: each matches plain Rust, and the report counts
@@ -201,7 +201,7 @@ fn epilogue_misuse(misuse: Misuse) -> Kernel {
             if misuse != Misuse::NoProxyFence {
                 fence_view_async_shared();
             }
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
             if_(warp_idx().eq(0), || {
                 copy(&atom, &ts.slice((.., st)), &tg.slice((.., j)));
                 cp_async_bulk_commit_group();
@@ -209,7 +209,7 @@ fn epilogue_misuse(misuse: Misuse) -> Kernel {
                     cp_async_bulk_wait_group(1, true);
                 }
             });
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
         }
         if misuse == Misuse::ReadBeforeWait {
             peek.store(t, out.load((0, t)));

@@ -13,7 +13,7 @@
 //! Distributed shared memory, held to plain Rust in clusters of
 //! two and four CTAs: a ring in which each CTA writes the next one's shared memory
 //! through `map_dsmem_ptr` and reads its own after a cluster barrier, then reads the
-//! next one's with `ld.shared::cluster` (`cute::load` with `SharedSpace::Cluster`); a
+//! next one's with `ld.shared::cluster` (`cute_rs::load` with `SharedSpace::Cluster`); a
 //! cluster reduction into the root CTA's shared memory with `red` and an atomic ticket
 //! counter there; a hand-off of a tile with `CopyR2SOp` (relaxed, cluster) into the
 //! peer, a release store of the peer's flag, an acquire spin on the own flag and
@@ -21,7 +21,7 @@
 //! `CopyDsmemStoreOp` (`st.async`) of 32, 64 and 128 bits, and the widest the copy finds,
 //! completing on the peer's mbarrier. They need sm_90 and run in the simulator.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 
@@ -35,7 +35,7 @@ fn cluster_cfg(n: usize, clusters: usize) -> LaunchConfig {
 /// The ring, after `mapa.py`, in `clusters` clusters of `n`: CTA `r` writes its inputs
 /// into CTA `r + 1`'s `buf` through a DSMEM tensor, a cluster barrier publishes them,
 /// and each CTA writes its own `buf` to `out` (what CTA `r - 1` sent); then each reads
-/// CTA `r + 1`'s `buf` (its own inputs) with `cute::load(ss=Cluster)` into `back`, and a
+/// CTA `r + 1`'s `buf` (its own inputs) with `cute_rs::load(ss=Cluster)` into `back`, and a
 /// last cluster barrier keeps every CTA until its peer has read.
 pub fn dsmem_ring(n: usize, clusters: usize) -> Case {
     let name: &'static str = Box::leak(format!("dsmem_ring_{n}x1").into_boxed_str());

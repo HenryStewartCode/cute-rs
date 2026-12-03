@@ -4,7 +4,7 @@
 //! against the f64 reference: every dtype pair, the tiled and untiled launches, and the
 //! optional inputs.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::mamba::*;
 
 const SMALL: (usize, usize, usize, usize, usize) = (3, 4, 8, 64, 2);

@@ -3,8 +3,8 @@
 //! `flashinfer::moe` on the inputs of `reference/cases_moe.py`: the fused MoE layer and the
 //! DeepSeek-V3 routing kernel.
 
-use cute::cuda::DeviceArg;
-use cute::prelude::*;
+use cute_rs::cuda::DeviceArg;
+use cute_rs::prelude::*;
 use flashinfer::moe::{MoeShape, Problem, RouteProblem, Routing, ScoreType, buf};
 
 use crate::case::{Case, Gpu, Res, launch};

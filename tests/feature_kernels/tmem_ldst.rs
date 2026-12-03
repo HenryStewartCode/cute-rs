@@ -5,9 +5,9 @@
 //! sm_100a: simulated, compiled for sm_100a and assembled by `tests/ptxas.rs`; no GPU here runs
 //! them.
 
-use cute::ir::TmemShape;
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::ir::TmemShape;
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     Ld16x32bx2Op, Ld16x64bOp, Ld16x128bOp, Ld16x256bOp, Ld32x32bOp, Pack, Repetition, St16x32bx2Op, St16x64bOp,
     St16x128bOp, St16x256bOp, St32x32bOp, Unpack, make_tmem_copy,
 };

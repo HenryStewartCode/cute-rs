@@ -9,9 +9,9 @@
 //! saved buffers of a run are the operands and results by row and column
 //! ([`super::triage::wgmma_samples`]).
 
-use cute::prelude::*;
-use cute::utils::sm90::make_trivial_tiled_mma;
-use cute::warpgroup::{self, OperandSource, SmemLayoutAtomKind};
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90::make_trivial_tiled_mma;
+use cute_rs::warpgroup::{self, OperandSource, SmemLayoutAtomKind};
 
 use super::rng::Rng;
 use super::values;
@@ -97,7 +97,7 @@ fn small(ty: DType, k: i32) -> u128 {
     match ty {
         _ if k == 0 => 0,
         DType::F32 => f.to_bits() as u128,
-        DType::F16 => cute::F16::from_f32(f).0 as u128,
+        DType::F16 => cute_rs::F16::from_f32(f).0 as u128,
         DType::BF16 => (f.to_bits() >> 16) as u128,
         DType::F8E4M3FN | DType::F8E5M2 => {
             let e4 = ty == DType::F8E4M3FN;

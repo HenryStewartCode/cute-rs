@@ -113,7 +113,7 @@
 //! on the GPU against a reference, then benchmarks it against the same shapes as
 //! `examples/prefill_flashinfer_bench.py`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::decode::{KvDtype, Variant, alibi_slopes};
 
@@ -986,7 +986,7 @@ pub fn body_with<KV: KvElem>(
             // FlashInfer's `LogitsTransform`: soft-cap or ALiBi.
             if variant.logits_soft_cap {
                 for x in s.iter_mut() {
-                    *x = cute::math::tanh(*x * logits_pre_scale, true);
+                    *x = cute_rs::math::tanh(*x * logits_pre_scale, true);
                 }
             } else if variant.alibi {
                 for mq in 0..nq {
@@ -1055,7 +1055,7 @@ pub fn body_with<KV: KvElem>(
                     let o_scale = select(
                         m_prev.eq(Float32::from(f32::NEG_INFINITY)),
                         zero,
-                        cute::math::exp2((m_prev - mx) * sm_scale_log2, true),
+                        cute_rs::math::exp2((m_prev - mx) * sm_scale_log2, true),
                     );
                     d_v[mq * 2 + j] = d_v[mq * 2 + j] * o_scale;
                     for md in 0..num_mma_d {
@@ -1067,7 +1067,7 @@ pub fn body_with<KV: KvElem>(
                     for mk in 0..nkv {
                         for e in [0, 1, 4, 5] {
                             let at = (mq * nkv + mk) * 8 + 2 * j + e;
-                            p[at] = cute::math::exp2(p[at] * sm_scale_log2 - m_scaled, true);
+                            p[at] = cute_rs::math::exp2(p[at] * sm_scale_log2 - m_scaled, true);
                         }
                     }
                     m_v[mq * 2 + j] = mx;
@@ -1185,7 +1185,7 @@ pub fn body_with<KV: KvElem>(
                         .collect();
                     let m_new = mds.iter().fold(neg_inf, |a, (mi, _)| fmax(a, *mi));
                     // An all-masked row has m_new = -inf: its scales are 0, not NaN.
-                    let scale = |mi: Float32| select(m_new.eq(neg_inf), zero, cute::math::exp2(mi - m_new, true));
+                    let scale = |mi: Float32| select(m_new.eq(neg_inf), zero, cute_rs::math::exp2(mi - m_new, true));
                     let mut d_new = zero;
                     for (mi, di) in &mds {
                         let sc = scale(*mi);
@@ -1230,7 +1230,7 @@ pub fn body_with<KV: KvElem>(
                 }
             }
         }
-        let lse_v: Vec<Float32> = (0..nq * 2).map(|i| cute::math::log2(d_v[i], true) + m_v[i]).collect();
+        let lse_v: Vec<Float32> = (0..nq * 2).map(|i| cute_rs::math::log2(d_v[i], true) + m_v[i]).collect();
         let write = || {
             if partition {
                 // Normalised f32 partial states, straight from the accumulators.
@@ -2163,9 +2163,9 @@ pub mod gpu {
     use std::error::Error;
     use std::rc::Rc;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{KernelSpec, Plan, Problem, kernel_shape, max_error};
 
@@ -2320,7 +2320,7 @@ pub mod gpu {
             DeviceArg::Buffer(&bufs[pp::LSE]),
             DeviceArg::Scalar(KernelArg::ScalarI32(p.num_qo_heads() as i32)),
         ];
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(pk, pf, p.launch(plan)).stream(s).args(&args).submit()?;
             if plan.split {
                 ctx.launch_builder(&merge.0, &merge.1, p.merge_launch()).stream(s).args(&margs).submit()?;

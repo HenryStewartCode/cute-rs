@@ -12,7 +12,7 @@
 //! held to a Rust model of the PTX ISA's fragment tables, a dense-GEMM-style epilogue, and a
 //! warp-specialised kernel that moves registers between warpgroups.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

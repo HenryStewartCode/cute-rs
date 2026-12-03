@@ -1,4 +1,4 @@
-//! The accuracy of `cute::math` on the simulator.
+//! The accuracy of `cute_rs::math` on the simulator.
 //!
 //! Every function runs on every floating-point type over a sweep of inputs
 //! (signed zeros, infinities, NaN, subnormals, the largest values, known
@@ -17,7 +17,7 @@
 mod math_cases;
 mod math_ref;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use math_cases::*;
 use math_ref::{Big, Want, ulp_error};
 
@@ -339,7 +339,7 @@ fn exact_op(k: usize, a: f64, b: f64) -> Big {
 /// flushes subnormal operands and results.
 #[test]
 fn rounding_and_ftz_options() {
-    use cute::math::RoundingMode as R;
+    use cute_rs::math::RoundingMode as R;
     for ty in [Ty::F32, Ty::F64] {
         let mut state = 1234u64;
         let mut pairs: Vec<(f64, f64)> = Vec::new();

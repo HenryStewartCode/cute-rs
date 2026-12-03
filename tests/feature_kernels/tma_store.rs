@@ -19,9 +19,9 @@
 //! policy (sm_80, which the GPU runs). The TMA kernels need sm_90 and run in the
 //! simulator.
 
-use cute::cpasync::{CacheHintSm90, ReductionKind};
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::cpasync::{CacheHintSm90, ReductionKind};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 use super::Case;
 
@@ -63,14 +63,14 @@ fn epilogue(name: &'static str, rows: usize, cols: usize) -> Kernel {
                 stage.store((m, n), v);
             });
             fence_view_async_shared();
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
             if_(warp_idx().eq(0), || {
                 let hint = CopyArgs::new().cache_policy(CacheHintSm90::EVICT_FIRST);
                 copy_with(&atom, &ts.slice((.., st)), &tg.slice((.., j)), hint);
                 cp_async_bulk_commit_group();
                 cp_async_bulk_wait_group(1, true);
             });
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
         }
         if_(warp_idx().eq(0), || cp_async_bulk_wait_group(0, false));
     })

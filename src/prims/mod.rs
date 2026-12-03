@@ -18,7 +18,7 @@
 //!   SM120 warp-level [`mma_sp_block_scale`].
 //!
 //! * [`nvvm`]: the operations no
-//!   `cute::arch` function covers (`bar.red`, the rest of the mbarrier
+//!   `cute_rs::arch` function covers (`bar.red`, the rest of the mbarrier
 //!   family, `nanosleep`, `pmevent`, `exit`, `dp4a`, `st.bulk`,
 //!   `tcgen05.shift`, ...) and the table from each primitives name to the
 //!   cute-rs function that does its job.
@@ -41,7 +41,7 @@ pub use mma::{
 };
 pub use swizzle::{ByteSwizzle, ScalarOrVector, apply_swizzle, load_swizzled, store_swizzled};
 // The four names that cute's crate root also has (with other signatures) stay in
-// `prims::nvvm`, so that `use cute::prelude::*; use cute::prims::*;` has no ambiguity.
+// `prims::nvvm`, so that `use cute_rs::prelude::*; use cute_rs::prims::*;` has no ambiguity.
 pub use crate::ir::FenceScope;
 pub use nvvm::{
     BarrierRedux, CTAGroup, DotAccumulateType, MBarrierWait, MlirOp, StateOrPhase, barrier_cta_red,

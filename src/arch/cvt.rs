@@ -110,7 +110,7 @@ pub fn cvt_f32_bf16(src_f32: impl IntoValue<f32>) -> BFloat16 {
 /// (from 7.0 on sm_80, 7.8 on sm_89 and 8.0 on sm_90).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("to_bf16", || {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(64));
 ///     let out = param_tensor::<i32>("out", Layout::col_major(32));
@@ -168,7 +168,7 @@ fn sign_extend_byte(word: Int32, mask: i32) -> Int32 {
 /// the four packed into an Int32 or Uint32 ([`Int8x4`]).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("widen", || {
 ///     let x = param_tensor::<i32>("x", Layout::col_major(32));
 ///     let out = param_tensor::<f32>("out", Layout::col_major(128));
@@ -259,7 +259,7 @@ pub enum I8ToBf16Path {
 /// is at least 1 and at most `vec_i8.len()`.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("dequantize", || {
 ///     let q = param_tensor::<i8>("q", Layout::col_major(256));
 ///     let out = param_tensor::<BF16>("out", Layout::col_major(256));
@@ -494,7 +494,7 @@ pub fn cvt_i4x8_to_bf16x8(src_vec8: [crate::numeric::Int4; 8], with_shuffle: boo
 /// most `vec_i4.len()`.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("dequantize_int4", || {
 ///     let q = param_tensor::<u32>("q", Layout::col_major(32));
 ///     let out = param_tensor::<BF16>("out", Layout::col_major(256));
@@ -626,7 +626,7 @@ fn bytes_to<F: crate::value::Numeric>(pair: [Value<F>; 2]) -> Int16 {
 /// the scalar form.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// let k = Kernel::build("to_fp8", || {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(64));
 ///     let out = param_tensor::<F8E4M3FN>("out", Layout::col_major(64));
@@ -635,7 +635,7 @@ fn bytes_to<F: crate::value::Numeric>(pair: [Value<F>; 2]) -> Int16 {
 ///     out.store(2 * t, a);
 ///     out.store(2 * t + 1, b);
 /// });
-/// assert_eq!(cute::validate::check_target(k.ir(), Arch::Sm89).unwrap(), 81);
+/// assert_eq!(cute_rs::validate::check_target(k.ir(), Arch::Sm89).unwrap(), 81);
 /// ```
 #[track_caller]
 pub fn cvt_f32x2_to_f8x2<F: Fp8Format>(src_vec2: [Float32; 2], relu: bool) -> [Value<F>; 2] {
@@ -743,7 +743,7 @@ impl Fp6Format for crate::numeric::F6E3M2FN {
 /// sm_120a (PTX 8.6), or their families from PTX 8.8.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// let k = Kernel::build("to_fp4", || {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(16));
 ///     let out = param_tensor::<F4E2M1FN>("out", Layout::col_major(16));
@@ -755,8 +755,8 @@ impl Fp6Format for crate::numeric::F6E3M2FN {
 ///     }
 ///     autovec_copy(&frag, &local_tile(&out, 8, 0));
 /// });
-/// assert_eq!(cute::validate::check_target(k.ir(), Arch::Sm100a).unwrap(), 86);
-/// assert!(cute::validate::check_target(k.ir(), Arch::Sm90).is_err());
+/// assert_eq!(cute_rs::validate::check_target(k.ir(), Arch::Sm100a).unwrap(), 86);
+/// assert!(cute_rs::validate::check_target(k.ir(), Arch::Sm90).is_err());
 /// ```
 #[track_caller]
 pub fn cvt_f32x2_to_f4e2m1x2(src_vec2: [Float32; 2], relu: bool) -> [crate::numeric::Float4E2M1FN; 2] {

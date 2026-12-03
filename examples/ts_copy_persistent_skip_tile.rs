@@ -31,9 +31,9 @@
 //! SM80-level: it runs on the simulator and the SM89 GPU. Run with
 //! `cargo run --release --example ts_copy_persistent_skip_tile`.
 
-use cute::prelude::*;
-use cute::task_scheduling::*;
-use cute::utils::{PersistentTileSchedulerParams, WorkTileInfo};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
+use cute_rs::utils::{PersistentTileSchedulerParams, WorkTileInfo};
 
 /// Columns per tile, and threads per block (one column per thread).
 pub const TILE: usize = 64;

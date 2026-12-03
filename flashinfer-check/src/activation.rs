@@ -22,5 +22,5 @@ pub fn run(gpu: &Gpu, case: &Case) -> Res<()> {
     let mut p = Problem::new(dtype, act, case.int("tokens"), case.int("d"), 0);
     p.input = case.tensor("input").f32s();
     let args = launch(gpu, &p.kernel(), p.launch(), p.args())?;
-    case.write("out", &cute::host::arg_bytes(&args[1]))
+    case.write("out", &cute_rs::host::arg_bytes(&args[1]))
 }

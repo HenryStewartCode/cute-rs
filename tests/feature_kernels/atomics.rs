@@ -4,7 +4,7 @@
 //! the order the threads' atomics happen in, so the GPU must match the
 //! simulator bit for bit.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, SPIN_LIMIT, launch_n};
 

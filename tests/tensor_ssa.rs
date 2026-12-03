@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 mod feature_kernels;
 

@@ -46,12 +46,12 @@
 //!
 //! Run with `cargo run --release --example tma_transpose`.
 
-use cute::OperandMajorMode;
-use cute::cpasync;
-use cute::pipeline::NamedBarrier;
-use cute::prelude::*;
-use cute::utils::sm90::get_smem_layout_atom;
-use cute::warpgroup::make_smem_layout_atom_dtype;
+use cute_rs::OperandMajorMode;
+use cute_rs::cpasync;
+use cute_rs::pipeline::NamedBarrier;
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90::get_smem_layout_atom;
+use cute_rs::warpgroup::make_smem_layout_atom_dtype;
 
 /// A staged shared-memory layout for an operand of `leading_mode`
 /// majorness (CuTe DSL's `sm100_utils.make_smem_layout(leading_mode,

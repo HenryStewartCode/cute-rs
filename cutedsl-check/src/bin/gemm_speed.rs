@@ -97,8 +97,8 @@ mod speed {
         hopper_fp8_2xacc_gemm, hopper_fp8_gelu_persistent_gemm, hopper_gemm, hopper_grouped_gemm,
         hopper_persistent_gemm, tensorop_gemm,
     };
-    use cute::cuda::{CudaContext, DeviceArg, EventFlags};
-    use cute::prelude::*;
+    use cute_rs::cuda::{CudaContext, DeviceArg, EventFlags};
+    use cute_rs::prelude::*;
 
     struct Args {
         warmup: usize,
@@ -353,7 +353,7 @@ mod speed {
 
     /// `max_active_clusters` of clusters of `size` CTAs on device 0.
     fn device_clusters(size: usize) -> Result<u32, String> {
-        cute::cuda::HardwareInfo::new(0)
+        cute_rs::cuda::HardwareInfo::new(0)
             .and_then(|hw| hw.get_max_active_clusters(size as u32, None))
             .map_err(|e| e.to_string())
     }
@@ -576,7 +576,7 @@ mod speed {
     /// `grouped.TYPE+opts.GxMxNxK`: G groups of M x N x K, K-major A and B, N-major Float16 C,
     /// values uniform in [-1, 1) rounded to TYPE.
     fn grouped(case: &str, variant: &str, d: &[usize]) -> Result<Problem, String> {
-        use cute::utils::TensorMapUpdateMode;
+        use cute_rs::utils::TensorMapUpdateMode;
         use hopper_grouped_gemm::{Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
         let [groups, m, n, k] = d[..] else { return Err(format!("{case}: not GxMxNxK")) };
         let (ty, opts) = options(variant);
@@ -666,7 +666,7 @@ mod speed {
             f.wait_time_limit = None;
         }
         let args = hopper_fmha::inputs(&f, &p);
-        let sms = cute::cuda::HardwareInfo::new(0)
+        let sms = cute_rs::cuda::HardwareInfo::new(0)
             .and_then(|hw| hw.get_device_multiprocessor_count())
             .map_err(|e| e.to_string())?;
         let (q, k, v) = (args[5].to_f32(), args[6].to_f32(), args[7].to_f32());
@@ -755,7 +755,7 @@ mod speed {
                 .iter()
                 .zip(&p.args)
                 .map(|(param, arg)| match param {
-                    cute::ir::Param::Buffer(_) => ctx.upload(arg).map(Some),
+                    cute_rs::ir::Param::Buffer(_) => ctx.upload(arg).map(Some),
                     _ => Ok(None),
                 })
                 .collect::<Result<_, _>>()
@@ -779,7 +779,7 @@ mod speed {
             }
             let events: Vec<_> = (0..args.reps)
                 .map(|_| Ok((ctx.event(EventFlags::DEFAULT)?, ctx.event(EventFlags::DEFAULT)?)))
-                .collect::<Result<_, cute::cuda::CudaError>>()
+                .collect::<Result<_, cute_rs::cuda::CudaError>>()
                 .map_err(|e| e.to_string())?;
             for (start, end) in &events {
                 start.record(&stream).map_err(|e| e.to_string())?;

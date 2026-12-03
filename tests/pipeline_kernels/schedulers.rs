@@ -1,8 +1,8 @@
 //! Kernels that record the tiles the static persistent tile schedulers
 //! hand out, and a plain-Rust model of the schedules to hold them to.
 
-use cute::prelude::*;
-use cute::utils::{
+use cute_rs::prelude::*;
+use cute_rs::utils::{
     PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentRuntimeTileScheduler,
     StaticPersistentTileScheduler,
 };

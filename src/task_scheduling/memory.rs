@@ -309,9 +309,9 @@ impl fmt::Display for SmemLayout {
 /// begins.
 ///
 /// ```
-/// use cute::task_scheduling::*;
+/// use cute_rs::task_scheduling::*;
 ///
-/// let a = SmemAllocation::new::<cute::F16>("a", 100, 16); // 200 bytes
+/// let a = SmemAllocation::new::<cute_rs::F16>("a", 100, 16); // 200 bytes
 /// let b = SmemAllocation::new::<u8>("b", 64, 128);
 /// let r = MemoryResource::new("r").smem_requirement(a.clone()).smem_requirement(b.clone());
 /// let mut alloc = SmemAllocator::new();
@@ -522,7 +522,7 @@ pub struct TmemLayout {
 /// relinquishes the permit and frees the columns after every task is done.
 ///
 /// ```
-/// use cute::task_scheduling::*;
+/// use cute_rs::task_scheduling::*;
 ///
 /// let acc = TmemAllocation::new("acc", 128);
 /// let aux = TmemAllocation::new("aux", 64);

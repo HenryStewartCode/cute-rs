@@ -13,10 +13,10 @@ mod kernels;
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
-use cute::tvm_ffi::TvmFfiFunction;
-use cute::xla_ffi::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
+use cute_rs::tvm_ffi::TvmFfiFunction;
+use cute_rs::xla_ffi::*;
 use kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -224,7 +224,7 @@ fn build_add(spec: &XlaCallSpec, exported: bool) -> Result<XlaTarget, String> {
         let arch = ctx.best_target(&tc).ok_or("no target")?;
         let k = add_kernel();
         let compiled = k.compile_with(&tc, &CompileOptions::new().gpu_arch(arch)).map_err(|e| e.to_string())?;
-        TvmFfiFunction::from_exported(k, cute::ExportedKernel::from_compiled(&compiled), add_config)
+        TvmFfiFunction::from_exported(k, cute_rs::ExportedKernel::from_compiled(&compiled), add_config)
             .map_err(|e| e.to_string())?
     } else {
         TvmFfiFunction::compile(add_kernel(), &tc, &CompileOptions::new(), add_config).map_err(|e| e.to_string())?

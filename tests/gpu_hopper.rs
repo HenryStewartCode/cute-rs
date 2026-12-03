@@ -43,7 +43,7 @@ mod hopper_grouped_gemm;
 #[path = "support/gpu_device.rs"]
 mod gpu_device;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use gpu_device::{Device, device, report};
 use hopper_gemm::{Data, HopperWgmmaGemmKernel, Majors, Problem};
 
@@ -385,7 +385,7 @@ fn grouped_on_device(
 #[test]
 fn grouped_gemm_on_device() {
     use DType::{F8E4M3FN as E4, F16, F32, I8, I32};
-    use cute::utils::TensorMapUpdateMode::{GMEM, SMEM};
+    use cute_rs::utils::TensorMapUpdateMode::{GMEM, SMEM};
     use hopper_grouped_gemm::{Data, Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
     let Some(dev) = hopper("grouped_gemm_on_device") else { return };
     // Every contiguous extent a multiple of 16 bytes, as the example requires of each group.
@@ -430,7 +430,7 @@ fn grouped_gemm_on_device() {
 /// launch gives the same right answer.
 #[test]
 fn fp8_and_grouped_gemms_many_launches_on_device() {
-    use cute::utils::TensorMapUpdateMode::SMEM;
+    use cute_rs::utils::TensorMapUpdateMode::SMEM;
     const LAUNCHES: usize = 100;
     let Some(dev) = hopper("fp8_and_grouped_gemms_many_launches_on_device") else { return };
     {

@@ -12,19 +12,19 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::experimental::{
+use cute_rs::experimental::{
     self, AccumulatorBufferingKind, AccumulatorBufferingOptions, AccumulatorBufferingPlan, AccumulatorOverlapPolicy,
     AccumulatorPlanSelection, ArrivalCountOptions, B32Payload, B32PayloadCodec, CLCPipeline, CTA_PAIR_PEER_LOCALE,
     ClusterMailbox, DecodedPayload, GenericPipeline, GroupedGemmSchedulerPipeline, OperationType, PipelineClass, Side,
     TmemAllocationRequest, plan_accumulator_buffering, plan_accumulator_buffering_columns,
 };
-use cute::memory::compute_tmem_cols_from_layout;
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Ld32x32bOp, OperandSource, Repetition, St32x32bOp, make_tmem_copy};
-use cute::utils::{
+use cute_rs::memory::compute_tmem_cols_from_layout;
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Ld32x32bOp, OperandSource, Repetition, St32x32bOp, make_tmem_copy};
+use cute_rs::utils::{
     LayoutEnum, PersistentTileSchedulerParams, StaticPersistentGroupTileScheduler, create_initial_search_state,
 };
-use cute::{AnyValue, cute_struct};
+use cute_rs::{AnyValue, cute_struct};
 
 use OperationType::*;
 
@@ -309,7 +309,7 @@ fn planner_for_the_block_scaled_gemm_example() {
 }
 
 fn block_scaled_plan_check() {
-    let mma = cute::utils::sm100::make_blockscaled_trivial_tiled_mma(
+    let mma = cute_rs::utils::sm100::make_blockscaled_trivial_tiled_mma(
         DType::F8E4M3FN,
         DType::F8E4M3FN,
         OperandMajorMode::K,
@@ -322,11 +322,11 @@ fn block_scaled_plan_check() {
     );
     let tiler = (128, 128, 128);
     let acc = mma.make_fragment_c::<f32>(&mma.partition_shape_c((128, 128))).layout().clone();
-    let sfa_smem = cute::utils::make_smem_layout_sfa(&mma, tiler, 32, 1);
-    let sfb_smem = cute::utils::make_smem_layout_sfb(&mma, tiler, 32, 1);
-    let sfa = cute::utils::make_tmem_layout_sfa(&mma, tiler, 32, &sfa_smem.select(&[0, 1, 2]));
-    let sfb = cute::utils::make_tmem_layout_sfb(&mma, tiler, 32, &sfb_smem.select(&[0, 1, 2]));
-    let epi = cute::utils::compute_epilogue_tile_shape(
+    let sfa_smem = cute_rs::utils::make_smem_layout_sfa(&mma, tiler, 32, 1);
+    let sfb_smem = cute_rs::utils::make_smem_layout_sfb(&mma, tiler, 32, 1);
+    let sfa = cute_rs::utils::make_tmem_layout_sfa(&mma, tiler, 32, &sfa_smem.select(&[0, 1, 2]));
+    let sfb = cute_rs::utils::make_tmem_layout_sfb(&mma, tiler, 32, &sfb_smem.select(&[0, 1, 2]));
+    let epi = cute_rs::utils::compute_epilogue_tile_shape(
         &[128, 128, 128],
         false,
         LayoutEnum::ROW_MAJOR,

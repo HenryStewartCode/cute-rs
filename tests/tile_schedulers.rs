@@ -10,8 +10,8 @@
 mod persistent_gemm;
 mod pipeline_kernels;
 
-use cute::prelude::*;
-use cute::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, swizzle_and_rasterize};
+use cute_rs::prelude::*;
+use cute_rs::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, swizzle_and_rasterize};
 use pipeline_kernels::schedulers::*;
 
 /// Every combination of tile counts, cluster shapes, swizzles (1, 2, 4),
@@ -145,7 +145,7 @@ fn persistent_gemm_matches_the_cpu() {
 /// zero).
 #[test]
 fn empty_problems_have_no_work() {
-    use cute::utils::StaticPersistentTileScheduler;
+    use cute_rs::utils::StaticPersistentTileScheduler;
     for tiles in [[0usize, 3, 1], [4, 0, 1], [2, 2, 0]] {
         for raster_along_m in [true, false] {
             let options = PersistentTileSchedulerOptions { swizzle_size: 1, raster_along_m };

@@ -3,11 +3,11 @@
 //! waits spin on `mbarrier.test_wait` and the SM89 GPU runs them; the
 //! cluster one, whose arrivals go to a peer CTA, is sm_90.
 
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions, PipelineState, agent_sync,
     pipeline_init_arrive, pipeline_init_wait,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

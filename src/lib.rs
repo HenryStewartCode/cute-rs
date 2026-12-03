@@ -75,7 +75,7 @@
 //! source location of the offending operation.
 //!
 //! ```
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //!
 //! const N: usize = 1024;
 //! let kernel = Kernel::builder("scale").block_dim([256, 1, 1]).build(|| {
@@ -90,7 +90,7 @@
 //! assert_eq!(args[1].as_f32()[10], 20.0);
 //! ```
 
-// The documentation links to items of `cute::cuda`, which exist only with the `cuda` feature
+// The documentation links to items of `cute_rs::cuda`, which exist only with the `cuda` feature
 // (docs.rs builds with it). Without it those links are plain text, not warnings.
 #![cfg_attr(not(feature = "cuda"), allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links))]
 
@@ -350,7 +350,7 @@ pub use ir::WgmmaKind;
 pub use arch::map_dsmem_ptr;
 pub use atom::copy::{R2SAttrs, S2RAttrs};
 
-/// Everything needed to write kernels: `use cute::prelude::*;`.
+/// Everything needed to write kernels: `use cute_rs::prelude::*;`.
 pub mod prelude {
     pub use crate::*;
 }
@@ -388,13 +388,13 @@ pub use arch::{
 };
 
 // tcgen05 UMMA (F16/BF16) into TMEM and tcgen05.commit:
-// `cute::tcgen05::{MmaF16BF16Op, CtaGroup, OperandSource, Field, commit}`.
+// `cute_rs::tcgen05::{MmaF16BF16Op, CtaGroup, OperandSource, Field, commit}`.
 pub use ir::{UmmaDataKind, UmmaKind, UmmaScale};
 // Rubin (SM107) UMMA forms and collector buffers.
 pub use ir::{CollectorOp, Sm107Umma};
 
 // SM120 warp-level block-scaled mma.sync:
-// `cute::warp::{MmaMXF4Op, MmaMXF4NVF4Op, MmaMXF8Op, MmaMXF8F6F4Op}` and `cute::utils::sm120`.
+// `cute_rs::warp::{MmaMXF4Op, MmaMXF4NVF4Op, MmaMXF8Op, MmaMXF8F6F4Op}` and `cute_rs::utils::sm120`.
 pub use atom::mma::{GemmOperand, gemm_block_scaled};
 pub use ir::BlockScaledMmaKind;
 pub use nvgpu::warp;
@@ -403,12 +403,12 @@ pub use nvgpu::warp;
 pub use atom::mma::gemm_disable_output_lane;
 
 // Cluster launch control: the CLC fetch pipeline is
-// `cute::pipeline::PipelineClcFetchAsync`, the scheduler `cute::utils::ClcDynamicPersistentTileScheduler`.
+// `cute_rs::pipeline::PipelineClcFetchAsync`, the scheduler `cute_rs::utils::ClcDynamicPersistentTileScheduler`.
 pub use arch::{clc_response, issue_clc_query};
 
 // 2:4 structured-sparse tcgen05 UMMA: sparse element types;
-// the MMAs are `cute::tcgen05::{MmaF16BF16SparseOp, MmaFP8SparseOp}`, the layouts in
-// `cute::utils::sm100`.
+// the MMAs are `cute_rs::tcgen05::{MmaF16BF16SparseOp, MmaFP8SparseOp}`, the layouts in
+// `cute_rs::utils::sm100`.
 mod sparse_elem;
 pub use sparse_elem::{
     SparseElem, SparseElemType, SparseTensor, get_sparse_elem_type, make_sparse_elem, recast_layout_from_sparse,

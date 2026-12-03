@@ -3,7 +3,7 @@
 //! `copy_if`), and `recast_tensor` between bytes and Int4 and between Float32
 //! and Int32, in memory and in registers.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, T, launch};
 

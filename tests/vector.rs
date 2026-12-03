@@ -1,10 +1,10 @@
-//! `Vector` (CuTe DSL's `cutlass.Vector`) and `cute::vector`: build panics
+//! `Vector` (CuTe DSL's `cutlass.Vector`) and `cute_rs::vector`: build panics
 //! for misuse and `print_nd_vector`'s text. The kernels themselves are
 //! feature kernels (`tests/feature_kernels/vector.rs`).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");

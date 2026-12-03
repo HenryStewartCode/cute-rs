@@ -18,9 +18,9 @@
 //! and TMA-stores every tile of its group. They need sm_90a (`tensormap.replace`) and
 //! run in the simulator.
 
-use cute::cpasync::{self, TensormapField};
-use cute::prelude::*;
-use cute::utils::{TensorMapManager, TensorMapUpdateMode};
+use cute_rs::cpasync::{self, TensormapField};
+use cute_rs::prelude::*;
+use cute_rs::utils::{TensorMapManager, TensorMapUpdateMode};
 
 use super::Case;
 
@@ -89,7 +89,7 @@ pub fn tensormap_replace_load() -> Case {
         // The workspace holds the replaced descriptor (the simulator's encoding).
         let words = args[3].to_vec::<u64>();
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let d = cute::tma::TmaDesc::from_sim_bytes(&bytes).expect("a descriptor");
+        let d = cute_rs::tma::TmaDesc::from_sim_bytes(&bytes).expect("a descriptor");
         assert_eq!(d.global_dims[1], SCALAR as u64);
         assert_eq!(d.global_dims[0], COLS as u64);
         assert_eq!(d.global_strides[0], (COLS * 2) as u64);

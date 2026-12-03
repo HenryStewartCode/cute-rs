@@ -65,9 +65,9 @@ mod math_cases;
 mod math_ref;
 mod support;
 
-use cute::cuda::{CudaContext, DeviceArg};
-use cute::ir::Param;
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, DeviceArg};
+use cute_rs::ir::Param;
+use cute_rs::prelude::*;
 use math_cases::{Ty, approx, fast_within, flushed};
 use tensorop_gemm::GemmConfig;
 
@@ -516,7 +516,7 @@ fn tensorop_gemm_bf16() {
     check_tensorop_gemm(GemmConfig { ab: DType::BF16, ..GemmConfig::new(256, 128, 96) });
 }
 
-/// Inputs per `cute::math` function and type on the GPU: every bit pattern
+/// Inputs per `cute_rs::math` function and type on the GPU: every bit pattern
 /// of Float16 and BFloat16, and this many sweep inputs (specials, hard cases,
 /// uniform samples and random bit patterns) of Float32 and Float64.
 fn math_sweep() -> usize {
@@ -568,7 +568,7 @@ fn differences(what: &str, ty: Ty, args: &[Vec<f64>], sim: &[u64], gpu: &[u64], 
     ))
 }
 
-/// Every `cute::math` function in precise mode (the default) computes the
+/// Every `cute_rs::math` function in precise mode (the default) computes the
 /// simulator's bits on the GPU, for every type: the expansions use only
 /// exactly rounded operations. Fast mode stays within the bounds each
 /// function documents, and functions that fastmath leaves alone give the
@@ -1337,7 +1337,7 @@ fn half_partners(specials: &[u16]) -> Vec<u16> {
 /// with and without `relu`): the GPU gives the simulator's bits.
 #[test]
 fn half_precision_sweeps_match_the_simulator() {
-    use cute::ir::HalfFn::{Add, Fma, Sub};
+    use cute_rs::ir::HalfFn::{Add, Fma, Sub};
     use feature_kernels::{SweepForm, half_opts as o, half_sweep};
     let Some((ctx, toolchain)) = device() else { return };
     let none = HalfOptions::default();
@@ -1718,7 +1718,7 @@ fn device_targets() {
     let (major, minor) = ctx.compute_capability();
     let driver = ctx.driver_version().unwrap_or_else(|e| panic!("{e}"));
     assert!(driver >= 11000, "driver {driver}");
-    assert_eq!(ctx.driver_ptx().unwrap(), cute::driver_ptx_ceiling(driver));
+    assert_eq!(ctx.driver_ptx().unwrap(), cute_rs::driver_ptx_ceiling(driver));
     eprintln!(
         "{} (CC {major}.{minor}), driver {}.{} (PTX {}), arch {:?}, best target {:?}",
         ctx.name(),
@@ -2016,7 +2016,7 @@ fn launch_errors_are_clear() {
 /// failing store.
 #[test]
 fn runtime_assertions_on_the_gpu() {
-    use cute::testing::{DeviceAssertions, RuntimeAssertion};
+    use cute_rs::testing::{DeviceAssertions, RuntimeAssertion};
     let Some((ctx, tc)) = device() else { return };
     let ra = RuntimeAssertion::new(2).init_value(true);
     let spec = ra.spec();

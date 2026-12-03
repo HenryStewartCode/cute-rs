@@ -34,7 +34,7 @@
 //! `examples/gemm.rs` runs both on the simulator and, with `--features cuda` and `GPU=1`, on
 //! the GPU against the f64 reference, then benchmarks them.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::norm::Dtype;
 
@@ -701,9 +701,9 @@ pub fn simulate_bmm_fp8(p: &BmmFp8Problem) -> f64 {
 pub mod gpu {
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{BmmFp8Problem, Dtype, SegmentProblem};
 
@@ -745,7 +745,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut go = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut go = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(kernel, &f, launch).stream(s).args(&args).submit()?;
             Ok(())
         };

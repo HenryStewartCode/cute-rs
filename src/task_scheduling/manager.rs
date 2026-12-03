@@ -88,7 +88,7 @@ impl<T: Resource + ?Sized> From<&T> for DependencyGraphEdge {
 /// its producer work (data edges) or that it must follow (control edges).
 ///
 /// ```
-/// use cute::task_scheduling::*;
+/// use cute_rs::task_scheduling::*;
 ///
 /// let input = MemoryResource::new("input");
 /// let output = MemoryResource::new("output");

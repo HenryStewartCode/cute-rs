@@ -28,7 +28,7 @@
 //!
 //! Run with `cargo run --example elementwise_apply`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub const M: usize = 256;
 pub const N: usize = 512;

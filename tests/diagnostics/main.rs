@@ -3,7 +3,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn simulate_err(kernel: &Kernel, block: u32, args: &mut [KernelArg]) -> SimError {
     match kernel.simulate(LaunchConfig::new([1, 1, 1], [block, 1, 1]), args) {

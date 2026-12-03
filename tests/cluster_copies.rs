@@ -5,7 +5,7 @@
 
 mod feature_kernels;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// `make_layout_image_mask` and `create_tma_multicast_mask` on the simulator, over every
 /// CTA rank of 2x1, 2x2 and 4x2 cluster layouts, with runtime and static coordinates,
@@ -162,7 +162,7 @@ fn multicast_misuse(misuse: Misuse) -> Kernel {
     Kernel::builder("multicast_misuse").block_dim([64, 1, 1]).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 64), (64, 1)), 16);
         let out = param_tensor::<F16>("out", Layout::new((64, 64, 2), (64, 1, 4096)));
-        let smem = cute::warpgroup::make_smem_layout_atom::<F16>(cute::warpgroup::SmemLayoutAtomKind::K_SW128);
+        let smem = cute_rs::warpgroup::make_smem_layout_atom::<F16>(cute_rs::warpgroup::SmemLayoutAtomKind::K_SW128);
         let smem = tile_to_shape_swizzled(&smem, (64, 64));
         let mc = cpasync::CopyBulkTensorTileG2SMulticastOp::default();
         let (atom, tma) = cpasync::make_tiled_tma_atom(mc, &a, smem.clone(), (64, 64), 2).into();

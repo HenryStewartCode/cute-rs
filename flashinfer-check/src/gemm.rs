@@ -2,7 +2,7 @@
 
 //! `flashinfer::gemm` on the inputs of `reference/cases_gemm.py`: the segment GEMM and `bmm_fp8`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::gemm::{BmmFp8Problem, Dtype, Fp8, SegmentProblem, segment_tile};
 
 use crate::case::{Case, Gpu, Res, launch};
@@ -44,7 +44,7 @@ fn segment(gpu: &Gpu, case: &Case) -> Res<()> {
     p.y0 = case.tensor("y0").f32s();
     p.tile = segment_tile(p.rows(), lens.len());
     let args = launch(gpu, &p.kernel(), p.launch(), p.args())?;
-    case.write("y", &cute::host::arg_bytes(&args[2]))
+    case.write("y", &cute_rs::host::arg_bytes(&args[2]))
 }
 
 fn bmm_fp8(gpu: &Gpu, case: &Case) -> Res<()> {
@@ -66,5 +66,5 @@ fn bmm_fp8(gpu: &Gpu, case: &Case) -> Res<()> {
     let f = gpu.ctx.load(&kernel.compile_with(&gpu.tc, &CompileOptions::new().gpu_arch(arch).mma_inline_ptx(old))?)?;
     let mut args = p.args();
     gpu.ctx.launch(&kernel, &f, p.launch(), &mut args)?;
-    case.write("out", &cute::host::arg_bytes(&args[2]))
+    case.write("out", &cute_rs::host::arg_bytes(&args[2]))
 }

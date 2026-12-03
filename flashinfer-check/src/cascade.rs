@@ -48,6 +48,6 @@ pub fn run(gpu: &Gpu, case: &Case) -> Res<()> {
     }
     let (args, vi, si) = p.args(kind);
     let args = launch(gpu, &p.kernel(kind), p.launch(kind), args)?;
-    case.write("v", &cute::host::arg_bytes(&args[vi]))?;
-    case.write("s", &cute::host::arg_bytes(&args[si]))
+    case.write("v", &cute_rs::host::arg_bytes(&args[vi]))?;
+    case.write("s", &cute_rs::host::arg_bytes(&args[si]))
 }

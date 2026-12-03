@@ -3,7 +3,7 @@
 //! that only some interleavings show, and divergent warps whose lanes wait
 //! for each other.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// `CUTE_SIM_SEEDS` seeds (20 by default).
 fn seeds() -> Vec<u64> {

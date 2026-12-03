@@ -3,10 +3,10 @@
 //! Kernels the random runs found the simulator wrong on, reduced to one instruction, with
 //! what an RTX 2000 Ada (SM89), or an H100 (SM90) where it says so, gave for them written down.
 
-use cute::ir::*;
-use cute::prelude::*;
+use cute_rs::ir::*;
+use cute_rs::prelude::*;
 
-use cute::sim::{MmaModel, SimOptions};
+use cute_rs::sim::{MmaModel, SimOptions};
 
 use super::prog::{Prog, Slot, Tol};
 
@@ -394,7 +394,7 @@ pub fn check_mma_models() {
 /// An `if` whose lanes diverge, yielding 128-bit values: every lane gets the whole value of its
 /// branch (the lanes of the `then` branch kept the high word of an older value).
 pub fn check_if_128() {
-    use cute::ir::{BinaryOp, CmpPred, Literal, Region};
+    use cute_rs::ir::{BinaryOp, CmpPred, Literal, Region};
     for ty in [DType::I128, DType::U128] {
         let mut p = Prog::new("recorded_if_128", 1, 32);
         let one = p.i32c(1);

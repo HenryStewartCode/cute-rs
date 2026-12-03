@@ -34,7 +34,7 @@
 //! Differences from the Python example:
 //! - CuTe DSL's compiler clones the kernel body for a fallback cluster
 //!   shape; here the body is built per shape with
-//!   `cute::utils::mixed_cluster_arms` (the buffers allocated before it), and
+//!   `cute_rs::utils::mixed_cluster_arms` (the buffers allocated before it), and
 //!   the cluster layout comes from the arm's static shape, not from
 //!   `block_in_cluster_dim` at run time;
 //! - the TMA warp and the MMA warp drain their pipelines before exiting
@@ -53,13 +53,13 @@
 //!
 //! Run with `cargo run --example cute_ext_dense_gemm_persistent`.
 
-use cute::experimental::{
+use cute_rs::experimental::{
     self, OperationType, TMAStorePipeline, TMAToUMMAPipeline, TmaLoadOptions, UMMAtoAsyncPipeline,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, OperandSource};
-use cute::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
-use cute::utils::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, OperandSource};
+use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
+use cute_rs::utils::{
     PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler, WorkTileInfo,
     check_mixed_cluster_shapes, mixed_cluster_arms,
 };

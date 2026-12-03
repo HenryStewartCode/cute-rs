@@ -5,12 +5,12 @@
 //! resident-cluster counts and launch seeds; the misuse reports; and the sm_100a PTX
 //! (assembled by `ptxas` when it is on the PATH).
 
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineBarriers, PipelineClcFetchAsync, PipelineClcFetchAsyncOptions,
     PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::utils::{
+use cute_rs::prelude::*;
+use cute_rs::utils::{
     ClcDynamicPersistentTileScheduler, ClcDynamicPersistentTileSchedulerOptions,
     ClcDynamicPersistentTileSchedulerParams, PersistentTileSchedulerOptions, PersistentTileSchedulerParams,
     StaticPersistentTileScheduler,
@@ -372,8 +372,8 @@ fn params_grid_shapes_and_fallback() {
 #[test]
 fn targets_and_mlir() {
     let kernel = clc_kernel(CASES[2], Faults::default());
-    cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("clusterlaunchcontrol"), "{e}");
     let text = kernel.to_mlir();
     for w in [
@@ -424,7 +424,7 @@ fn clc_ptx_for_sm100a() {
 // Preferred and fallback clusters.
 // ---------------------------------------------------------------------------------------
 
-use cute::utils::{ClusterArm, current_cluster_arm, mixed_cluster_arms};
+use cute_rs::utils::{ClusterArm, current_cluster_arm, mixed_cluster_arms};
 
 const MIXED_TILES: (usize, usize, usize) = (4, 8, 1);
 const PREFERRED: [usize; 3] = [2, 4, 1];

@@ -3,7 +3,7 @@
 //! The segment GEMM and `bmm_fp8` on the simulator (with cute-rs's race and alignment checks)
 //! against the f64 reference, and the PTX they lower to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::gemm::*;
 
 const SMALL: Tile = Tile { bm: 32, bn: 64, bk: 32, stages: 3, wm: 1, wn: 2 };

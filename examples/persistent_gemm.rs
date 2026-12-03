@@ -25,8 +25,8 @@
 //!
 //! Run with `cargo run --release --example persistent_gemm`.
 
-use cute::prelude::*;
-use cute::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
+use cute_rs::prelude::*;
+use cute_rs::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
 
 const BM: usize = 128;
 const BN: usize = 128;

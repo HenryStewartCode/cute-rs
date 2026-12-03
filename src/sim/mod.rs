@@ -789,7 +789,7 @@ pub struct SimReport {
     /// Clusters cancelled by `clusterlaunchcontrol.try_cancel` (which never
     /// started).
     pub clc_cancelled: u64,
-    // ---- cute::prims ----
+    // ---- cute_rs::prims ----
     /// Warps that executed `exit` (`prims::exit`).
     pub exits: u64,
     /// `nanosleep`s executed, one per warp (each yields the warp).

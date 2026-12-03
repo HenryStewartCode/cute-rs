@@ -85,16 +85,16 @@
 #[path = "hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
 
-use cute::cpasync;
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineBarriers, PipelineState, PipelineTmaAsync,
     PipelineTmaAsyncOptions, PipelineTmaStore, PipelineUserType, make_pipeline_state, pipeline_init_arrive,
     pipeline_init_wait,
 };
-use cute::prelude::*;
-use cute::utils::sm90;
-use cute::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
-use cute::warpgroup::{self};
+use cute_rs::prelude::*;
+use cute_rs::utils::sm90;
+use cute_rs::utils::{PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler};
+use cute_rs::warpgroup::{self};
 
 // Re-exported for the tests.
 #[allow(unused_imports)]
@@ -837,7 +837,7 @@ impl HopperFP8GeluPersistentGemmKernel {
 
     /// `HardwareInfo().get_max_active_clusters(cluster size)` on device 0.
     #[cfg(feature = "cuda")]
-    pub fn max_active_clusters_on_device(&self) -> Result<u32, cute::cuda::CudaError> {
+    pub fn max_active_clusters_on_device(&self) -> Result<u32, cute_rs::cuda::CudaError> {
         self.gemm.max_active_clusters_on_device()
     }
 

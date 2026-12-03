@@ -5,8 +5,8 @@
 
 use std::cell::Cell;
 
-use cute::prelude::*;
-use cute::testing::{Autotuner, BenchmarkOptions, CantImplement, TuneKey, tune_by, workspace_count_for_l2};
+use cute_rs::prelude::*;
+use cute_rs::testing::{Autotuner, BenchmarkOptions, CantImplement, TuneKey, tune_by, workspace_count_for_l2};
 
 #[test]
 fn workspace_count_covers_three_l2_caches() {

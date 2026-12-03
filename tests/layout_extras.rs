@@ -2,8 +2,8 @@
 //! `size_in_bytes`, `max_alignment` with divisor facts, LaTeX printing and
 //! the general `make_tensor`.
 
-use cute::prelude::*;
-use cute::viz::{
+use cute_rs::prelude::*;
+use cute_rs::viz::{
     LatexOptions, LatexTvOptions, Palette, print_latex, print_latex_body, print_latex_tv, print_latex_tv_with,
     print_latex_with, tikz_color_rainbow, tikz_escape,
 };

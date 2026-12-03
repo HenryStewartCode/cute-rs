@@ -43,8 +43,8 @@
 //!
 //! Run with `cargo run --release --example ampere_sgemm`.
 
-use cute::pipeline::NamedBarrier;
-use cute::prelude::*;
+use cute_rs::pipeline::NamedBarrier;
+use cute_rs::prelude::*;
 
 pub const BM: usize = 128;
 pub const BN: usize = 128;

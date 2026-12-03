@@ -1,10 +1,10 @@
 //! `PipelineCpAsync` and `PipelineOrder`, held to plain Rust. Built for sm_89, so
 //! their waits spin on `mbarrier.test_wait` and the SM89 GPU runs them.
 
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions, PipelineOrder, PipelineOrderOptions,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

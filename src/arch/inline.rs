@@ -32,7 +32,7 @@
 //! line information of the PTX, point at the line that used it.
 //!
 //! ```
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //!
 //! /// `a * b + c` on the low 24 bits of `a` and `b`, as one instruction.
 //! #[track_caller]
@@ -271,7 +271,7 @@ fn ptx_statements(code: &str) -> usize {
 /// code that has both gets the read-write values as extra tuple elements.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("split", || {
 ///     let x = param_tensor::<u64>("x", Layout::col_major(32));
 ///     let y = param_tensor::<u32>("y", Layout::row_major((32, 2)));
@@ -591,7 +591,7 @@ impl<O: AsmOutputs> InlinePtx<O> {
 /// a value for one, a tuple for several.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("raw_asm", || {
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));
 ///     let t = thread_idx().x;
@@ -924,7 +924,7 @@ pub(crate) fn check_mlir_text(text: &str, operands: usize) -> Result<(), String>
 /// is one operation without regions.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("sm_count", || {
 ///     let out = param_tensor::<i32>("out", Layout::col_major(32));
 ///     let x = param_tensor::<u32>("x", Layout::col_major(32));

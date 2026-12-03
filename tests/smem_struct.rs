@@ -4,7 +4,7 @@
 //! table in `Kernel::dump`. The kernels that use them are feature kernels
 //! (`tests/feature_kernels/structs.rs`).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 cute_struct! {
     pub struct Complex { real: f32, imag: f32 }

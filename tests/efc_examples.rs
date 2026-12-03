@@ -15,8 +15,8 @@ mod custom;
 #[path = "../examples/synthetic_custom_epilogue_dense_gemm.rs"]
 mod synthetic;
 
-use cute::prelude::*;
-use cute::utils::LayoutEnum;
+use cute_rs::prelude::*;
+use cute_rs::utils::LayoutEnum;
 // Each example compiles its own copy of `examples/efc`, so each one's types are its own.
 use activation::efc as ae;
 use custom::efc::dense_gemm::{DenseGemmEfc, EFC_GEMM_1CTA, EFC_GEMM_2CTA, EFC_GEMM_2CTA_MULTICAST};

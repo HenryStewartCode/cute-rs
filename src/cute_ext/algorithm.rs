@@ -337,8 +337,8 @@ elementwise_tuple!(A 0, B 1, C 2, D 3);
 /// the kernel is built, so their extents must be static.
 ///
 /// ```
-/// use cute::prelude::*;
-/// use cute::experimental::elementwise;
+/// use cute_rs::prelude::*;
+/// use cute_rs::experimental::elementwise;
 ///
 /// let kernel = Kernel::builder("axpy").block_dim([1, 1, 1]).build(|| {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(8));

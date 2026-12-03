@@ -42,8 +42,8 @@
 //!
 //! Run with `cargo run --release --example tma_copy`.
 
-use cute::cpasync;
-use cute::prelude::*;
+use cute_rs::cpasync;
+use cute_rs::prelude::*;
 
 /// The tutorial's kernel and its configuration (CuTe DSL's
 /// `Sm100SimpleCopyKernel`).

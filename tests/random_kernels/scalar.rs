@@ -5,7 +5,7 @@
 //! modifiers, and `if`, `for` and `while` with data-dependent conditions and trip counts.
 //! Every value an instruction produces is stored, so a difference names the instruction.
 
-use cute::ir::*;
+use cute_rs::ir::*;
 
 use super::prog::{Prog, Slot, Tol};
 use super::rng::Rng;

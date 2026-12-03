@@ -25,7 +25,7 @@
 //!
 //! Run with `cargo run --release --example call_bypass_dlpack`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The wrapper's parameters: A, B and C, then `m`, `n`, `k` and `l`.
 pub type Params = (Ptr<F16>, Ptr<F16>, Ptr<F16>, Int32, Int32, Int32, Int32);

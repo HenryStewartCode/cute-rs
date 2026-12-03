@@ -51,8 +51,8 @@ use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::rc::Rc;
 
-use cute::prelude::*;
-use cute::utils::LayoutEnum;
+use cute_rs::prelude::*;
+use cute_rs::utils::LayoutEnum;
 
 pub mod dense_gemm;
 
@@ -646,7 +646,7 @@ impl EfcValue {
     }
 
     pub fn exp(&self) -> EfcValue {
-        self.unary(|x| x.map_device(|v| cute::math::exp(v, false)), f64::exp)
+        self.unary(|x| x.map_device(|v| cute_rs::math::exp(v, false)), f64::exp)
     }
 
     fn map_device(&self, f: impl Fn(Value<f32>) -> Value<f32>) -> EfcValue {
@@ -678,7 +678,7 @@ impl EfcValue {
     }
 
     pub fn tanh(&self) -> EfcValue {
-        self.unary(|x| x.map_device(|v| cute::math::tanh(v, false)), f64::tanh)
+        self.unary(|x| x.map_device(|v| cute_rs::math::tanh(v, false)), f64::tanh)
     }
 
     /// `1 / (1 + exp(-x))`.

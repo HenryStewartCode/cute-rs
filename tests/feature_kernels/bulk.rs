@@ -11,7 +11,7 @@
 //! Bulk copies from shared to global memory, bulk async-groups and proxy
 //! fences (sm_90), and `fence.proxy.alias` (sm_70), held to plain Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

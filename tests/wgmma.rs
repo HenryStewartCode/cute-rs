@@ -7,9 +7,9 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::ir::Op;
-use cute::prelude::*;
-use cute::warpgroup::{self, OperandSource, SmemLayoutAtomKind};
+use cute_rs::ir::Op;
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{self, OperandSource, SmemLayoutAtomKind};
 use feature_kernels::{inputs_with_len, operand_layout, wgmma_cases};
 
 /// Every WGMMA feature kernel in the simulator, under every built-in schedule.
@@ -96,10 +96,10 @@ fn op_parameters_are_checked() {
 fn wgmma_needs_sm_90a() {
     let k = wgmma_cases().remove(0).kernel;
     for arch in [Arch::Sm90, Arch::Sm100a, Arch::Sm120a] {
-        let e = cute::validate::check_target(k.ir(), arch).unwrap_err().to_string();
+        let e = cute_rs::validate::check_target(k.ir(), arch).unwrap_err().to_string();
         assert!(e.contains("wgmma") && e.contains("sm_90a"), "{arch}: {e}");
     }
-    assert!(cute::validate::check_target(k.ir(), Arch::Sm90a).is_ok());
+    assert!(cute_rs::validate::check_target(k.ir(), Arch::Sm90a).is_ok());
 }
 
 /// A `64 x 8 x 16` problem: A and B in K_INTER shared memory filled by plain stores

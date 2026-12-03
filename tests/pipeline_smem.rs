@@ -1,16 +1,16 @@
-//! The pipeline primitives (`cute::pipeline`) and shared-memory partitions
-//! and capacities (`cute::memory`) at build time: layouts, partition sizes,
+//! The pipeline primitives (`cute_rs::pipeline`) and shared-memory partitions
+//! and capacities (`cute_rs::memory`) at build time: layouts, partition sizes,
 //! capacities, target checks, and the IR the mbarrier arrays build.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::ir::{Op, Region, SmemPartition};
-use cute::memory::{SmemAllocator, get_kernel_smem_size, get_smem_capacity_in_bytes};
-use cute::pipeline::{
+use cute_rs::ir::{Op, Region, SmemPartition};
+use cute_rs::memory::{SmemAllocator, get_kernel_smem_size, get_smem_capacity_in_bytes};
+use cute_rs::pipeline::{
     Agent, BarrierParam, CooperativeGroup, MbarrierArray, NamedBarrier, PipelineOp, PipelineUserType, StageState,
     SyncObject, alloc_reserved_mbarrier, make_pipeline_state,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected a panic");
@@ -72,18 +72,18 @@ fn kernels_without_reserved_buffers_keep_their_layout() {
 fn partition_queries_see_later_allocations() {
     let kernel = Kernel::builder("late_queries").block_dim([32, 1, 1]).build(|| {
         let out = param_tensor::<i32>("out", Layout::col_major(4));
-        let first = cute::memory::calculate_total_usage();
+        let first = cute_rs::memory::calculate_total_usage();
         if_(thread_idx().x.eq(0), || {
             out.store(0, first);
-            out.store(1, cute::memory::calculate_partition_size(SmemPartition::Reserved, false));
-            out.store(2, cute::memory::calculate_partition_size(SmemPartition::User, false));
+            out.store(1, cute_rs::memory::calculate_partition_size(SmemPartition::Reserved, false));
+            out.store(2, cute_rs::memory::calculate_partition_size(SmemPartition::User, false));
         });
         let bars = alloc_reserved_mbarrier(3, 2);
         let data = alloc_smem::<u32>(10, 4);
         if_(thread_idx().x.eq(0), || {
             bars.store(0u64);
             data.store(0u32);
-            out.store(3, cute::memory::calculate_total_usage());
+            out.store(3, cute_rs::memory::calculate_total_usage());
         });
     });
     let mut args = vec![KernelArg::buffer(&[0i32; 4])];
@@ -119,7 +119,7 @@ fn smem_capacity_of_every_architecture() {
         assert_eq!(get_smem_capacity_in_bytes(Some(arch)), kib * 1024, "{arch}");
         assert_eq!(SmemAllocator::capacity_in_bytes(Some(arch)), kib * 1024, "{arch}");
     }
-    assert_eq!(cute::validate::MAX_SHARED_BYTES, 327 * 1024);
+    assert_eq!(cute_rs::validate::MAX_SHARED_BYTES, 327 * 1024);
     // During a build, `None` is the declared target.
     Kernel::builder("capacity").target(Arch::Sm86).build(|| {
         assert_eq!(get_smem_capacity_in_bytes(None), 99 * 1024);
@@ -137,16 +137,16 @@ fn check_target_uses_the_capacity() {
     };
     let k120 = kernel(120);
     for arch in [Arch::Sm89, Arch::Sm120, Arch::Sm86] {
-        let e = cute::validate::check_target(k120.ir(), arch).unwrap_err();
+        let e = cute_rs::validate::check_target(k120.ir(), arch).unwrap_err();
         assert!(e.message.contains("122880 bytes of shared memory") && e.message.contains(arch.chip()), "{e}");
     }
     for arch in [Arch::Sm80, Arch::Sm90, Arch::Sm100a] {
-        cute::validate::check_target(k120.ir(), arch).unwrap_or_else(|e| panic!("{arch}: {e}"));
+        cute_rs::validate::check_target(k120.ir(), arch).unwrap_or_else(|e| panic!("{arch}: {e}"));
     }
     let k230 = kernel(230);
-    let e = cute::validate::check_target(k230.ir(), Arch::Sm90).unwrap_err();
+    let e = cute_rs::validate::check_target(k230.ir(), Arch::Sm90).unwrap_err();
     assert!(e.message.contains("more than the 232448 bytes (227 KiB) a block can have on sm_90"), "{e}");
-    cute::validate::check_target(k230.ir(), Arch::Sm107).unwrap_or_else(|e| panic!("{e}"));
+    cute_rs::validate::check_target(k230.ir(), Arch::Sm107).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(get_kernel_smem_size(&k230), 230 * 1024);
 }
 

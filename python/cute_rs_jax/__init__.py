@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""JAX shims for cute-rs kernels exported through the XLA FFI handler (``cute::xla_ffi``).
+"""JAX shims for cute-rs kernels exported through the XLA FFI handler (``cute_rs::xla_ffi``).
 
-A cute-rs ``cdylib`` built with ``cute::xla_ffi_export!()`` exports the handler
+A cute-rs ``cdylib`` built with ``cute_rs::xla_ffi_export!()`` exports the handler
 ``cute_xla_cutlass_call`` and a function that registers its kernel targets. This module loads
 it, registers the handler with ``jax.ffi.register_ffi_target`` and gives ``cutlass_call``, a
 thin wrapper over ``jax.ffi.ffi_call`` that names the target and passes the layouts.
@@ -19,7 +19,7 @@ from typing import Any, Sequence
 TARGET_ATTR = "cute_target"
 FFI_PREFIX = "cute_rs_cutlass_call"
 
-# XLA dtype names <-> the cute-rs element types (``cute::xla_ffi::DTYPE_TABLE``).
+# XLA dtype names <-> the cute-rs element types (``cute_rs::xla_ffi::DTYPE_TABLE``).
 _JAX_TO_CUTE = {
     "bool": "Boolean", "int4": "Int4", "int8": "Int8", "int16": "Int16", "int32": "Int32",
     "int64": "Int64", "uint8": "Uint8", "uint16": "Uint16", "uint32": "Uint32",
@@ -44,7 +44,7 @@ def get_cutlass_call_ffi_version(jax_version: Sequence[int] | None = None) -> in
 
 
 def get_cutlass_call_ffi_name(allow_cuda_graph: bool = True, version: int | None = None) -> str:
-    """The FFI target the handler is registered as (mirrors ``cute::xla_ffi``)."""
+    """The FFI target the handler is registered as (mirrors ``cute_rs::xla_ffi``)."""
     if version is None:
         version = get_cutlass_call_ffi_version()
     return f"{FFI_PREFIX}{'' if allow_cuda_graph else '_nograph'}_v{version}"

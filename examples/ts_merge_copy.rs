@@ -33,9 +33,9 @@
 //! on the simulator here; the tests also check its MLIR and PTX. Run with
 //! `cargo run --release --example ts_merge_copy`.
 
-use cute::pipeline::{Agent, CooperativeGroup};
-use cute::prelude::*;
-use cute::task_scheduling::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
 
 /// Elements of a tile of A (`tile_m`) and of B (`tile_n`).
 pub const TILE_M: usize = 128;

@@ -1,5 +1,5 @@
 //! [`Vector`]: CuTe DSL's `cutlass.Vector[T, N]`, an immutable register
-//! vector, and the functions of `cutlass.vector` (`cute::vector::full` and
+//! vector, and the functions of `cutlass.vector` (`cute_rs::vector::full` and
 //! friends, kept in this module so that they do not collide with
 //! [`TensorSsa`]'s [`full`](crate::full)).
 //!
@@ -31,7 +31,7 @@
 //! a `(4,)` vector meets a `(3, 4)` one as `(1, 4)`, a row.
 //!
 //! ```
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //! Kernel::build("vector_rows", || {
 //!     let out = param_tensor::<f32>("out", Layout::col_major(8));
 //!     let row = Vector::<f32>::from_elements([1.0, 2.0, 3.0, 4.0]);

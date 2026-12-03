@@ -4,7 +4,7 @@
 //! samples always inside the top-k / top-p set and equal to the f64 emulation with the same
 //! Philox draws, a chi-squared frequency check, and Philox against known test vectors.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::sampling::*;
 
 const MODES: [Mode; 4] = [Mode::Plain, Mode::TopK, Mode::TopP, Mode::TopKTopP];

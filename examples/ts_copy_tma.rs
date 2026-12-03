@@ -39,9 +39,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cute::pipeline::{Agent, CooperativeGroup};
-use cute::prelude::*;
-use cute::task_scheduling::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
 
 /// Stages of the shared-memory pipeline (the tutorial's `num_stages`).
 pub const NUM_STAGES: usize = 1;

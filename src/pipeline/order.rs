@@ -51,8 +51,8 @@ pub struct PipelineOrderOptions {
 /// `mbarrier.test_wait`, so it runs on SM80 to SM89.
 ///
 /// ```
-/// use cute::pipeline::{Agent, CooperativeGroup, PipelineOrder, PipelineOrderOptions};
-/// use cute::prelude::*;
+/// use cute_rs::pipeline::{Agent, CooperativeGroup, PipelineOrder, PipelineOrderOptions};
+/// use cute_rs::prelude::*;
 ///
 /// // Warps 0 and 1 take turns appending their id to a log, 3 rounds each.
 /// let kernel = Kernel::builder("turns").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {

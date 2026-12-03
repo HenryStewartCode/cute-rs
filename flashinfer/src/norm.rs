@@ -47,7 +47,7 @@
 //! `examples/norm.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`,
 //! on the GPU against a reference, then benchmarks it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Elements per thread per round (16 bytes of a 16-bit type).
 pub const VEC: usize = 8;
@@ -295,7 +295,7 @@ fn kernel_of<T: Numeric>(dtype: Dtype, variant: Variant, num_warps: usize) -> Ke
         };
         let (xs0, w0) = load_x_w(tid.min(dv - 1));
         let total = block_sum(sum_sq.get(), &red, tid, num_warps);
-        let rms_rcp = cute::math::rsqrt(total / d.to::<f32>() + eps, true);
+        let rms_rcp = cute_rs::math::rsqrt(total / d.to::<f32>() + eps, true);
         let scale_inv = scale.as_ref().map(|s| Float32::constant(1.0) / s.load_at(0));
 
         // Scale by `rms_rcp * weight` and write (`rmsnorm` writes `output`; the fused
@@ -511,7 +511,7 @@ fn kernel_rows_of<T: Numeric>(dtype: Dtype, variant: Variant, tpr: usize, thread
             }
             t
         };
-        let rms_rcp = cute::math::rsqrt(total / d.to::<f32>() + eps, true);
+        let rms_rcp = cute_rs::math::rsqrt(total / d.to::<f32>() + eps, true);
 
         let dst = output.as_ref().unwrap_or(&input);
         let scale_inv = scale.as_ref().map(|s| Float32::constant(1.0) / s.load_at(0));
@@ -613,7 +613,7 @@ fn qk_of<T: Numeric>(dtype: Dtype, tpr: usize, threads: usize, nvb: usize) -> Ke
             }
             sum = sum + select(oks[j], part, Float32::constant(0.0));
         }
-        let rms_rcp = cute::math::rsqrt(warp_reduction_sum(sum, tpr) / d.to::<f32>() + eps, true);
+        let rms_rcp = cute_rs::math::rsqrt(warp_reduction_sum(sum, tpr) / d.to::<f32>() + eps, true);
         for j in 0..nvb {
             let out: [Value<T>; VEC] =
                 std::array::from_fn(|k| (xs[j][k].to::<f32>() * rms_rcp * ws[j][k].to::<f32>()).to::<T>());
@@ -687,7 +687,7 @@ fn layernorm_row_of<T: Numeric>(dtype: Dtype, num_warps: usize) -> Kernel {
                 sq.set(s);
             });
         });
-        let rstd = cute::math::rsqrt(block_sum(sq.get(), &red, tid, num_warps) / d_f + eps, true);
+        let rstd = cute_rs::math::rsqrt(block_sum(sq.get(), &red, tid, num_warps) / d_f + eps, true);
         for_range(0, rounds, 1, |i| {
             let col = i * nt + tid;
             if_(col.lt(dv), || {
@@ -762,7 +762,7 @@ fn layernorm_rows_of<T: Numeric>(dtype: Dtype, tpr: usize, threads: usize, nvb: 
             t
         };
         let mean = row_sum(&|e| e) / d_f;
-        let rstd = cute::math::rsqrt(row_sum(&|e| (e - mean) * (e - mean)) / d_f + eps, true);
+        let rstd = cute_rs::math::rsqrt(row_sum(&|e| (e - mean) * (e - mean)) / d_f + eps, true);
         for j in 0..nvb {
             let (g, b) = (load_f32_vec(&gamma, cc[j] * v), load_f32_vec(&beta, cc[j] * v));
             let out: [Value<T>; VEC] = std::array::from_fn(|k| ((xs[j][k] - mean) * rstd * g[k] + b[k]).to::<T>());
@@ -1087,9 +1087,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Config, Dtype, Problem, Variant};
 
@@ -1149,7 +1149,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch(variant)).stream(s).args(&args).submit()?;
             Ok(())
         };

@@ -3,8 +3,8 @@
 //! checked against the same computation in Rust. Misuse is covered in
 //! `tests/diagnostics.rs`.
 
-use cute::ir::{KernelIr, Op, Region};
-use cute::prelude::*;
+use cute_rs::ir::{KernelIr, Op, Region};
+use cute_rs::prelude::*;
 
 const T: usize = 32;
 

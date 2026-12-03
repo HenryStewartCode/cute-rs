@@ -2,7 +2,7 @@
 //! tests/gpu_multi_kernel.rs on a GPU): a producer that writes a `__device__` global and a
 //! consumer, in the same module, that reads it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub const N: usize = 128;
 pub const BIAS: i32 = 7;

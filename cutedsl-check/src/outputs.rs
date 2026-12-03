@@ -34,8 +34,8 @@ use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 
 #[path = "../../examples/activation_custom_epilogue_dense_gemm.rs"]
 mod activation_custom_epilogue_dense_gemm;
@@ -1030,7 +1030,7 @@ fn run_blackwell_dense_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<
         use_2cta_instrs: case.param::<String>("two_cta") == "true",
         mma_tiler_mn: pair(case, "tile"),
         cluster_shape_mn: pair(case, "cluster"),
-        c_layout: if c_m { cute::utils::LayoutEnum::COL_MAJOR } else { cute::utils::LayoutEnum::ROW_MAJOR },
+        c_layout: if c_m { cute_rs::utils::LayoutEnum::COL_MAJOR } else { cute_rs::utils::LayoutEnum::ROW_MAJOR },
         ..DENSE_GEMM_1CTA
     };
     let kernel = match Ty::parse(&case.param::<String>("c"))? {
@@ -1121,7 +1121,7 @@ fn triple(case: &Case, key: &str) -> (usize, usize, usize) {
 /// The mixed-input GEMM's configuration for a case.
 fn mixed_input_config(case: &Case) -> blackwell_mixed_input_gemm::MixedInputGemm {
     use blackwell_mixed_input_gemm::MixedInputGemm;
-    use cute::tcgen05::OperandMajorMode;
+    use cute_rs::tcgen05::OperandMajorMode;
     let scaled = case.param::<String>("mode") == "scale";
     MixedInputGemm {
         name: "blackwell_mixed_input_gemm",
@@ -1189,9 +1189,9 @@ macro_rules! efc_runner {
             use $m::efc::{HostArgs, Param};
             let (m, n, k): (usize, usize, usize) = (case.param("m"), case.param("n"), case.param("k"));
             let layout = if case.param::<String>("cd_major") == "m" {
-                cute::utils::LayoutEnum::COL_MAJOR
+                cute_rs::utils::LayoutEnum::COL_MAJOR
             } else {
-                cute::utils::LayoutEnum::ROW_MAJOR
+                cute_rs::utils::LayoutEnum::ROW_MAJOR
             };
             let efc = ($efc)(case, layout)?;
             let cfg = GemmConfig {
@@ -1293,7 +1293,7 @@ fn run_activation_custom_epilogue_dense_gemm(case: &Case, dev: &Device, sim: boo
     if matches!(case.param::<String>("activation").as_str(), "tanh" | "sigmoid" | "silu" | "gelu") {
         for run in &mut runs {
             run.reason = Some(
-                "the activation's `exp` or `tanh`: cute-rs evaluates them with `cute::math`, which need not be the \
+                "the activation's `exp` or `tanh`: cute-rs evaluates them with `cute_rs::math`, which need not be the \
                  instruction sequence CuTe DSL's epilogue compiles to",
             );
         }
@@ -1401,7 +1401,7 @@ fn run_hopper_fp8_gelu_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<
 }
 
 fn run_hopper_grouped_gemm(case: &Case, dev: &Device, sim: bool) -> Result<Vec<PortRun>, String> {
-    use cute::utils::TensorMapUpdateMode;
+    use cute_rs::utils::TensorMapUpdateMode;
     use hopper_grouped_gemm::{Groups, HopperGroupedGemmPersistentKernel as Gemm, Majors};
     let mnk: Vec<(usize, usize, usize)> = case
         .param::<String>("mnk")
@@ -1952,7 +1952,7 @@ pub fn run(dir: &Path, args: &[String]) -> Result<bool, String> {
         let ctx = CudaContext::new(0).map_err(|e| e.to_string())?;
         let (major, minor) = ctx.compute_capability();
         println!("{} (compute capability {major}.{minor})\n", ctx.name());
-        let sm_count = cute::cuda::HardwareInfo::new(0)
+        let sm_count = cute_rs::cuda::HardwareInfo::new(0)
             .and_then(|h| h.get_device_multiprocessor_count())
             .map_err(|e| e.to_string())?;
         let sm_version = (major * 10 + minor) as u32;

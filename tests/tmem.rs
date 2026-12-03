@@ -7,8 +7,8 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
-use cute::validate::check_target;
+use cute_rs::prelude::*;
+use cute_rs::validate::check_target;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");

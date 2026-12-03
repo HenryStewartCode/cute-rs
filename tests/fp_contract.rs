@@ -6,7 +6,7 @@
 //! them. With `mlir-opt` (`CUTE_MLIR_OPT`), the kernels are also compiled and their PTX holds
 //! one `fma.rn` per addition the mode fuses.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// `1 + 2^-12`: its square is `1 + 2^-11 + 2^-24`, which rounds to `1 + 2^-11` in Float32.
 fn x() -> f32 {
@@ -109,7 +109,7 @@ fn sum_of_squares_from_zero() {
 /// With the mode on, a symbolic run records a fused addition as a multiply-add.
 #[test]
 fn symbolic_run_follows_the_mode() {
-    use cute::sim::symbolic::Expr;
+    use cute_rs::sim::symbolic::Expr;
     let kernel = Kernel::builder("axpy").block_dim([32, 1, 1]).build(|| {
         let a = param_tensor::<f32>("a", Layout::col_major(32));
         let b = param_tensor::<f32>("b", Layout::col_major(32));

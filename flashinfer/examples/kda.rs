@@ -15,8 +15,8 @@
 use std::error::Error;
 
 #[cfg(feature = "cuda")]
-use cute::cuda::{CudaContext, HardwareInfo};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, HardwareInfo};
+use cute_rs::prelude::*;
 #[cfg(feature = "cuda")]
 use flashinfer::kda::gpu::{Kernels, run};
 use flashinfer::kda::*;

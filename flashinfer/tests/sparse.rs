@@ -129,7 +129,7 @@ fn variable_layout_round_trip() {
 /// The kernel lowers to the prefill kernel's instructions for head dim 64.
 #[test]
 fn lowers_to_mma_ldmatrix_cp_async() {
-    use cute::prelude::*;
+    use cute_rs::prelude::*;
     let Some(tc) = Toolchain::discover() else { return };
     let p = Problem::random_bsr((128, 128, 64, 16), 0.5, 4, 1, 64, false, 13);
     let ptx = kernel(&p.spec(&p.plan(44)))

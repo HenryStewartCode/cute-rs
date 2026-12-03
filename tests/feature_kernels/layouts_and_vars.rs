@@ -206,7 +206,7 @@ fn within_ulps(got: f64, want: f64, ulps: f64, p: i32, emin: i32) -> bool {
     (got - want).abs() <= ulps * 2f64.powi(e - (p - 1))
 }
 
-/// The `cute::math` functions on one float type (precise mode, so the GPU
+/// The `cute_rs::math` functions on one float type (precise mode, so the GPU
 /// must give the simulator's bits), each held to Rust's `std` (the host's
 /// libm) within the function's documented bound plus the host's error.
 macro_rules! math_case {
@@ -311,7 +311,7 @@ macro_rules! math_case {
 math_case!(math_f32, f32, 24, -126);
 math_case!(math_f64, f64, 53, -1022);
 
-/// `cute::math` on Float16 and BFloat16 (computed in Float32, then
+/// `cute_rs::math` on Float16 and BFloat16 (computed in Float32, then
 /// rounded): within one unit of the 16-bit result of Rust's f32 function.
 pub fn math_half() -> Case {
     const OPS: usize = 8;

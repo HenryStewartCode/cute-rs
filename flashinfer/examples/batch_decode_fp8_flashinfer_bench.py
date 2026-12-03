@@ -1,6 +1,6 @@
 # FlashInfer batch decode (fa2) with an FP8 K/V cache (kv_data_type=float8_e4m3fn or
 # float8_e5m2, f16 queries and output) on the shapes of cute-rs's batch_decode example
-# (`KV=e4m3`), timed from CUDA-graph replays like cute::testing::benchmark.
+# (`KV=e4m3`), timed from CUDA-graph replays like cute_rs::testing::benchmark.
 # Usage: python batch_decode_fp8_flashinfer_bench.py [e4m3|e5m2]
 import sys
 

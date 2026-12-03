@@ -24,8 +24,8 @@ use flashinfer::sparse::*;
 
 #[cfg(feature = "cuda")]
 fn gpu_main() -> Result<(), Box<dyn std::error::Error>> {
-    use cute::cuda::CudaContext;
-    use cute::prelude::*;
+    use cute_rs::cuda::CudaContext;
+    use cute_rs::prelude::*;
     use flashinfer::sparse::gpu::{Kernels, run};
 
     let ctx = CudaContext::new(0)?;

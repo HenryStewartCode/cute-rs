@@ -1096,7 +1096,7 @@ pub unsafe extern "C" fn noop_handler(frame: *mut XlaCallFrame) -> *mut XlaError
 #[macro_export]
 macro_rules! xla_ffi_export {
     () => {
-        /// The XLA FFI handler (see `cute::xla_ffi`).
+        /// The XLA FFI handler (see `cute_rs::xla_ffi`).
         ///
         /// # Safety
         ///

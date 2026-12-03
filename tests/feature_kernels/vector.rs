@@ -19,7 +19,7 @@
 //! bitcasts, `TensorSsa` interop and 32-bit tensor shuffles, held to plain
 //! Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 use super::tensor_ssa::f64_to_f16;

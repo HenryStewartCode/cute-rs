@@ -16,10 +16,10 @@ mod abi_kernels;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::ParamKind;
-use cute::aot::{ExportOptions, ExportedKernel, ImageChoice};
-use cute::ir::DType;
-use cute::prelude::*;
+use cute_rs::ParamKind;
+use cute_rs::aot::{ExportOptions, ExportedKernel, ImageChoice};
+use cute_rs::ir::DType;
+use cute_rs::prelude::*;
 
 /// A kernel with a pointer of known length, a divisible scalar, a 64-bit scalar, a float
 /// scalar and a by-value parameter.
@@ -142,7 +142,7 @@ fn malformed_signatures_are_rejected() {
 fn manifest_stamp_and_compatibility() {
     let k = exported(&leaves(), Arch::Sm89, 78, Some(Arch::Sm89));
     let manifest = k.manifest(Some("k.ptx"), Some("k.cubin"));
-    assert!(manifest.starts_with(&format!("cute-rs-export 1\ncrate {}\ncubin_target sm_89\n", cute::VERSION)));
+    assert!(manifest.starts_with(&format!("cute-rs-export 1\ncrate {}\ncubin_target sm_89\n", cute_rs::VERSION)));
     let back = ExportedKernel::from_parts(&manifest, k.ptx.as_deref(), k.cubin.as_deref()).unwrap();
     assert_eq!(back, k);
 
@@ -207,9 +207,9 @@ fn golden(name: &str, text: &str) {
 #[test]
 fn golden_headers() {
     let k = exported(&leaves(), Arch::Sm89, 78, Some(Arch::Sm89));
-    golden("aot_leaves.h", &k.c_header("aot_leaves", "leaves").replace(cute::VERSION, "@VERSION@"));
+    golden("aot_leaves.h", &k.c_header("aot_leaves", "leaves").replace(cute_rs::VERSION, "@VERSION@"));
     let k = exported(&runtime_gemm::build(), Arch::Sm80, 70, None);
-    golden("runtime_gemm.h", &k.c_header("runtime_gemm", "").replace(cute::VERSION, "@VERSION@"));
+    golden("runtime_gemm.h", &k.c_header("runtime_gemm", "").replace(cute_rs::VERSION, "@VERSION@"));
 }
 
 /// A stub `cuda.h` with what the generated C uses, with the CUDA 12.8 header's values.

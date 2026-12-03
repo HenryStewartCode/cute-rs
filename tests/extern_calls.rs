@@ -7,8 +7,8 @@ mod extern_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::ffi::{AddressSpace, CallArg, ExternOverloads, MangledParam, mangle, mangle_symbol};
-use cute::prelude::*;
+use cute_rs::ffi::{AddressSpace, CallArg, ExternOverloads, MangledParam, mangle, mangle_symbol};
+use cute_rs::prelude::*;
 use extern_kernels::*;
 
 fn panic_message(f: impl FnOnce()) -> String {
@@ -321,7 +321,7 @@ fn exports_refuse_unresolved_calls_and_device_functions() {
     let Some(toolchain) = Toolchain::discover() else { return };
     let opts = CompileOptions::new().gpu_arch(Arch::Sm80).use_ptxas(false);
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("extern-export-{}", std::process::id()));
-    let no_object = cute::aot::ExportOptions { compile_object: false, cc: None, cuda_include: None };
+    let no_object = cute_rs::aot::ExportOptions { compile_object: false, cc: None, cuda_include: None };
     // A kernel calling device functions linked at load time: its PTX alone cannot be loaded.
     let caller = axpy_caller().compile_with(&toolchain, &opts).unwrap();
     let err = caller.export_c_with(&dir, "caller", "", &no_object).unwrap_err();

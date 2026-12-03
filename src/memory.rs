@@ -36,8 +36,8 @@
 //! while the kernel is being built.
 //!
 //! ```
-//! use cute::memory::{SmemAllocator, SmemPartition, calculate_partition_size};
-//! use cute::prelude::*;
+//! use cute_rs::memory::{SmemAllocator, SmemPartition, calculate_partition_size};
+//! use cute_rs::prelude::*;
 //!
 //! let kernel = Kernel::builder("partitions").block_dim([32, 1, 1]).build(|| {
 //!     let out = param_tensor::<i32>("out", Layout::col_major(2));

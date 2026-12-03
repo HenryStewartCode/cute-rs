@@ -19,10 +19,10 @@ mod single_warp_pipeline;
 #[path = "../examples/tensorop_gemm.rs"]
 mod tensorop_gemm;
 
-use cute::cuda::{CudaContext, ModuleImage};
-use cute::ir::Param;
-use cute::prelude::*;
-use cute::{Artifact, CudaTools};
+use cute_rs::cuda::{CudaContext, ModuleImage};
+use cute_rs::ir::Param;
+use cute_rs::prelude::*;
+use cute_rs::{Artifact, CudaTools};
 
 fn device() -> Option<(CudaContext, Toolchain)> {
     let ctx = CudaContext::new(0).map_err(|e| eprintln!("skipping: {e}")).ok()?;
@@ -200,8 +200,9 @@ fn the_drivers_linker_makes_a_cubin_without_ptxas() {
     let note = compiled.artifacts().iter().find(|n| n.artifact == Artifact::Cubin).unwrap();
     assert!(note.path.as_ref().is_some_and(|p| p.exists()), "{note:?}");
     // A register limit passes through the linker as CU_JIT_MAX_REGISTERS.
-    let capped =
-        ctx.link_cubin(compiled.ptx(), "naive", &[cute::JitOption::MaxRegisters(16)]).unwrap_or_else(|e| panic!("{e}"));
+    let capped = ctx
+        .link_cubin(compiled.ptx(), "naive", &[cute_rs::JitOption::MaxRegisters(16)])
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(&capped[..4], b"\x7fELF");
     let _ = std::fs::remove_dir_all(&dir);
 }

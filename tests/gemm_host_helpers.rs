@@ -3,11 +3,11 @@
 
 use std::str::FromStr;
 
-use cute::backend::Arch;
-use cute::prelude::*;
-use cute::utils::gemm::*;
-use cute::utils::sm90::{compute_tile_shape_or_override, get_smem_store_op, sm90_get_smem_store_op};
-use cute::utils::sm100::*;
+use cute_rs::backend::Arch;
+use cute_rs::prelude::*;
+use cute_rs::utils::gemm::*;
+use cute_rs::utils::sm90::{compute_tile_shape_or_override, get_smem_store_op, sm90_get_smem_store_op};
+use cute_rs::utils::sm100::*;
 
 const MN: OperandMajorMode = OperandMajorMode::MN;
 const K: OperandMajorMode = OperandMajorMode::K;
@@ -267,7 +267,7 @@ fn gemm_tma_alignment_passes_and_fails() {
     check_gemm_tma_alignment(128, 256, 64, f16, f16, None, K, K, None, "D").unwrap();
     // The contiguous dimensions only: M = 3 is fine for a K-major A.
     check_gemm_tma_alignment(3, 256, 64, f16, f16, None, K, K, None, "D").unwrap();
-    let msg = |r: Result<(), cute::testing::CantImplement>| r.unwrap_err().to_string();
+    let msg = |r: Result<(), cute_rs::testing::CantImplement>| r.unwrap_err().to_string();
     assert_eq!(
         msg(check_gemm_tma_alignment(128, 256, 100, f16, f16, None, K, K, None, "D")),
         "[alignment] A TMA load: K=100 Float16 elements is not a whole number of 16-byte TMA units \

@@ -24,9 +24,9 @@
 //!
 //! Run with `cargo run --release --example grouped_gemm`.
 
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
-use cute::prelude::*;
-use cute::utils::{
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
+use cute_rs::prelude::*;
+use cute_rs::utils::{
     PersistentTileSchedulerParams, StaticPersistentGroupTileScheduler, contiguous_group_search,
     create_initial_contiguous_group_search_state, create_initial_search_state, make_contiguous_group_work_tile_info,
 };

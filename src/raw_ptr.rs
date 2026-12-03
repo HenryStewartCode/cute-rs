@@ -83,7 +83,7 @@ fn widen(b: &mut builder::BuilderState, x: ValueId, loc: crate::ir::Loc) -> Valu
 /// buffers only.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// let kernel = Kernel::builder("round_trip").block_dim([32, 1, 1]).build(|| {
 ///     let x = param_ptr::<f32>("x");

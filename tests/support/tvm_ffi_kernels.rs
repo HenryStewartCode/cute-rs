@@ -7,9 +7,9 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 
-use cute::external::dlpack::{DLDataType, DLDevice, DLTensor, device_type, type_code};
-use cute::prelude::*;
-use cute::tvm_ffi::{TVMFFIAny, TvmFfiRuntime, set_runtime_override};
+use cute_rs::external::dlpack::{DLDataType, DLDevice, DLTensor, device_type, type_code};
+use cute_rs::prelude::*;
+use cute_rs::tvm_ffi::{TVMFFIAny, TvmFfiRuntime, set_runtime_override};
 
 /// `c = a + b` over `M x N` tensors of row stride `S` (one `SymInt` each, shared by the three
 /// tensors), a grid-stride loop of one element per thread.
@@ -84,11 +84,11 @@ pub fn one_thread(_: &StaticHost) -> Result<LaunchConfig, String> {
 
 /// An export of `kernel` with a placeholder PTX: enough to decode and check calls on a machine
 /// without a GPU or an `mlir-opt`.
-pub fn placeholder_export(kernel: &Kernel) -> cute::ExportedKernel {
+pub fn placeholder_export(kernel: &Kernel) -> cute_rs::ExportedKernel {
     let mut sig = kernel.signature();
     sig.target = Some(Arch::Sm89);
     sig.ptx_version = Some(78);
-    cute::ExportedKernel::new(sig, Some("// placeholder\n".to_string()), None).expect("an export")
+    cute_rs::ExportedKernel::new(sig, Some("// placeholder\n".to_string()), None).expect("an export")
 }
 
 pub fn f32_type() -> DLDataType {
@@ -153,7 +153,7 @@ unsafe extern "C" fn stub_raise(kind: *const c_char, parts: *const *const c_char
 }
 
 unsafe extern "C" fn stub_stream(device_type: i32, _device_id: i32) -> *mut c_void {
-    assert_eq!(device_type, cute::external::dlpack::device_type::KDL_CUDA);
+    assert_eq!(device_type, cute_rs::external::dlpack::device_type::KDL_CUDA);
     STREAM.with(|s| s.get()) as *mut c_void
 }
 

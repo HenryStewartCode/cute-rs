@@ -17,11 +17,11 @@
 //! cargo build --release --features cuda --example bindings_check
 //! ```
 
-use cute::prelude::*;
-use cute::tvm_ffi::TvmFfiFunction;
-use cute::xla_ffi::{XlaCallSpec, XlaTarget, launch_stats, register_cutlass_call};
+use cute_rs::prelude::*;
+use cute_rs::tvm_ffi::TvmFfiFunction;
+use cute_rs::xla_ffi::{XlaCallSpec, XlaTarget, launch_stats, register_cutlass_call};
 
-cute::xla_ffi_export!();
+cute_rs::xla_ffi_export!();
 
 type Add2dParams = (DlTensor<f32>, DlTensor<f32>, DlTensor<f32>);
 
@@ -87,13 +87,13 @@ fn make_affine() -> Result<TvmFfiFunction<AffineParams>, Box<dyn std::error::Err
     Ok(f.with_arg_names(&["x", "y", "alpha", "negate", "shift"]))
 }
 
-cute::tvm_ffi_export!(add2d, make_add2d());
-cute::tvm_ffi_export!(affine, make_affine());
+cute_rs::tvm_ffi_export!(add2d, make_add2d());
+cute_rs::tvm_ffi_export!(affine, make_affine());
 
 // Global functions `bc.add2d` and `bc.affine`, registered when the library is loaded into a
 // process that has `libtvm_ffi` (and again, on request, by `cute_tvm_ffi_register_all`).
-cute::tvm_ffi_register_all!("bc.add2d" => add2d, "bc.affine" => affine);
-cute::tvm_ffi_register_on_load!();
+cute_rs::tvm_ffi_register_all!("bc.add2d" => add2d, "bc.affine" => affine);
+cute_rs::tvm_ffi_register_on_load!();
 
 fn build_add2d(spec: &XlaCallSpec) -> Result<XlaTarget, String> {
     if spec.args.len() != 2 || spec.rets.len() != 1 {
@@ -118,7 +118,7 @@ pub extern "C" fn cute_rs_register_targets() {
 }
 
 /// Write the handler's launch counters to `out[0..2]`: kernel launches, and how many of them
-/// found XLA's stream capturing a CUDA graph (`cute::xla_ffi::launch_stats`).
+/// found XLA's stream capturing a CUDA graph (`cute_rs::xla_ffi::launch_stats`).
 ///
 /// # Safety
 ///

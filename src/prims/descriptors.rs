@@ -114,7 +114,7 @@ impl Bits<u32> {
     pub fn smem_address<T: Numeric>(ptr: &Ptr<T>) -> Bits<u32> {
         assert!(
             ptr.memspace() == AddressSpace::Smem,
-            "cute::prims: a descriptor's start address is a shared-memory address, but the pointer is in {:?}",
+            "cute_rs::prims: a descriptor's start address is a shared-memory address, but the pointer is in {:?}",
             ptr.memspace()
         );
         Bits::Runtime(ptr.toint_i32().to::<u32>())

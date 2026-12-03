@@ -182,7 +182,7 @@ fn scalar_fma<T: HalfFloat>(
 /// giving a 2-tuple ([`Half2`]); [`HalfOptions`] has the options.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("half_sums", || {
 ///     let x = param_tensor::<i32>("x", Layout::col_major(64));
 ///     let t = thread_idx().x;

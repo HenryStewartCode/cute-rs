@@ -12,7 +12,7 @@
 #[path = "../examples/hopper_fp8_2xacc_gemm.rs"]
 mod hopper_fp8_2xacc_gemm;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use hopper_fp8_2xacc_gemm::HopperFP8WarpSpecialized2xAccGemmKernel as Gemm;
 
 type Problem = hopper_fp8_2xacc_gemm::Problem;

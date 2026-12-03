@@ -197,8 +197,8 @@ pub struct PipelineAsyncOptions {
 /// [`if_else_yield`](crate::if_else_yield):
 ///
 /// ```
-/// use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
-/// use cute::prelude::*;
+/// use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
+/// use cute_rs::prelude::*;
 ///
 /// let kernel = Kernel::builder("handoff").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
 ///     let out = param_tensor::<u32>("out", Layout::col_major(32));

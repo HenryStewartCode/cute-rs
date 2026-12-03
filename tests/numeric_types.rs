@@ -2,7 +2,7 @@
 //! the promotion table against CuTe DSL's rules, Boolean and TFloat32
 //! conversions, and the narrow formats' codecs.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// CuTe DSL's metadata for each type: `(name, width, signed, is_float,
 /// exponent_width, mantissa_width, mlir type)`. Booleans and FP8 formats are
@@ -77,7 +77,7 @@ fn type_table_matches_cute_metadata() {
 
 #[test]
 fn float_specials_from_the_table() {
-    let bits = |l: Option<cute::ir::Literal>| l.map(|l| l.bits128());
+    let bits = |l: Option<cute_rs::ir::Literal>| l.map(|l| l.bits128());
     assert_eq!(bits(DType::F32.inf()), Some(0x7f80_0000));
     assert_eq!(bits(DType::F16.inf()), Some(0x7c00));
     assert_eq!(bits(DType::BF16.nan()), Some(0x7fff));
@@ -347,8 +347,9 @@ fn reference(f: &Fmt, x: f64, mode: NarrowRounding, sat: bool, relu: bool) -> u8
     // The step past the largest value, to the next one an unbounded
     // exponent would give (twice the largest without a mantissa).
     let step = if ff.mant_bits == 0 { max } else { max - vals[vals.len() - 2].0 };
-    let sign =
-        |b: u8| if neg && signed && !(b == 0 && ff.nan == cute::ir::NanEncoding::NegativeZero) { b | 0x80 } else { b };
+    let sign = |b: u8| {
+        if neg && signed && !(b == 0 && ff.nan == cute_rs::ir::NanEncoding::NegativeZero) { b | 0x80 } else { b }
+    };
     // Overflow: an infinity of the sign, or the (unsigned) NaN.
     let inf = if ff.has_inf { sign(DType::inf(f.ty).unwrap().bits128() as u8) } else { nan };
     let toward_zero = mode == NarrowRounding::Zero || (mode == NarrowRounding::Up && neg);
@@ -543,7 +544,7 @@ fn sub_byte_kernel_args_round_trip() {
         let p = param_tensor::<I4>("p", Layout::col_major(19));
         assert_eq!(p.size(), 19);
     });
-    let decl = kernel.ir().buffer(cute::ir::BufferId(0));
+    let decl = kernel.ir().buffer(cute_rs::ir::BufferId(0));
     assert_eq!((decl.elem, decl.len), (DType::U8, Some(10)));
 }
 

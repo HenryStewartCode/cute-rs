@@ -27,9 +27,9 @@ mod ts_copy_tma;
 #[path = "../examples/ts_merge_copy.rs"]
 mod ts_merge_copy;
 
-use cute::pipeline::{Agent, CooperativeGroup};
-use cute::prelude::*;
-use cute::task_scheduling::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup};
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
 
 fn threads(n: u32) -> CooperativeGroup {
     CooperativeGroup::new(Agent::Thread, n)
@@ -548,8 +548,8 @@ fn fork_and_fused_merge_groups_on_the_simulator() {
 
 mod umma {
     use super::*;
-    use cute::memory::compute_tmem_cols_from_layout;
-    use cute::tcgen05::{
+    use cute_rs::memory::compute_tmem_cols_from_layout;
+    use cute_rs::tcgen05::{
         self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind, make_tmem_copy,
     };
 

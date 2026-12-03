@@ -13,9 +13,9 @@
 use std::error::Error;
 
 #[cfg(feature = "cuda")]
-use cute::cuda::CudaContext;
+use cute_rs::cuda::CudaContext;
 #[cfg(feature = "cuda")]
-use cute::prelude::*;
+use cute_rs::prelude::*;
 #[cfg(feature = "cuda")]
 use flashinfer::decode::gpu::{Kernels, launch, single_decode_with_kv_cache as gpu_single};
 use flashinfer::decode::*;

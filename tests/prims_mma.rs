@@ -8,7 +8,7 @@
 // That portion is under the BSD-3-Clause licence, and the rest of the file is cute-rs's own,
 // under MIT OR Apache-2.0. THIRD-PARTY-NOTICES.md has the licence text.
 
-//! The MMA forms only `cute::prims` issues, on the
+//! The MMA forms only `cute_rs::prims` issues, on the
 //! simulator against plain Rust (exact on small integers): weight-stationary
 //! `tcgen05.mma.ws` for each kind and M (Layouts G, E, D), the B collector sequence fill ->
 //! use -> use -> lastuse with B overwritten after the fill, the same for the plain MMA's A
@@ -17,9 +17,9 @@
 //! warp-level `mma.sp.block_scale`, the six SliceK variants, the diagnostics, the targets,
 //! and the MLIR/PTX (assembled with `ptxas` when one is on PATH; none runs on hardware).
 
-use cute::prelude::*;
-use cute::prims::*;
-use cute::tcgen05::{self, CtaGroup, Ld32x32bOp, Repetition, St32x32bOp};
+use cute_rs::prelude::*;
+use cute_rs::prims::*;
+use cute_rs::tcgen05::{self, CtaGroup, Ld32x32bOp, Repetition, St32x32bOp};
 
 const LANE: i32 = 1 << 16;
 /// TMEM columns allocated.
@@ -1165,7 +1165,7 @@ fn ws_kernel(arch: Arch, kind: Ty) -> Kernel {
 
 #[test]
 fn targets() {
-    let check = |k: &Kernel, a: Arch| cute::validate::check_target(k.ir(), a);
+    let check = |k: &Kernel, a: Arch| cute_rs::validate::check_target(k.ir(), a);
     let ws = ws_kernel(Arch::Sm100a, Ty::F16);
     for a in [Arch::Sm100a, Arch::Sm103a, Arch::Sm110a] {
         check(&ws, a).unwrap_or_else(|e| panic!("ws {a:?}: {}", e.message));

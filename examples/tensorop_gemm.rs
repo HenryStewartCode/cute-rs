@@ -39,7 +39,7 @@
 //!
 //! Run with `cargo run --release --example tensorop_gemm`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GemmConfig {

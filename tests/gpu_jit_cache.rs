@@ -8,8 +8,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cute::cuda::{CudaContext, register_library_unload_callback, unregister_library_unload_callback};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, register_library_unload_callback, unregister_library_unload_callback};
+use cute_rs::prelude::*;
 
 /// The tests change `CUTE_RS_JIT_CACHE_MAX_ELEMS`: one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());

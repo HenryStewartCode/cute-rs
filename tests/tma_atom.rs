@@ -11,7 +11,7 @@ mod tma_atom_cases;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use tma_atom_cases::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
@@ -53,7 +53,7 @@ fn gmma_tiles<T: Numeric>() {
                     let a = param_tensor_aligned::<T>("a", layout, 16);
                     let smem = gmma_tile(atom, k_major, eb, bm, bk);
                     // The hand-built atom is the warpgroup helper's.
-                    let helper = cute::warpgroup::make_smem_layout_atom::<T>(atom.kind(k_major));
+                    let helper = cute_rs::warpgroup::make_smem_layout_atom::<T>(atom.kind(k_major));
                     let w = atom.row_bytes() / eb;
                     let hand_atom = if k_major {
                         make_composed_layout(element_swizzle(atom, eb), 0, Layout::new((8, w), (w, 1)))
@@ -232,7 +232,7 @@ fn the_32_byte_atom_swizzle_on_sm100() {
         })
     };
     let k = build(Arch::Sm100a);
-    let e = cute::validate::check_target(k.ir(), Arch::Sm90a).unwrap_err();
+    let e = cute_rs::validate::check_target(k.ir(), Arch::Sm90a).unwrap_err();
     assert!(e.message.contains("s128b_atom_32b") && e.message.contains("sm_100"), "{}", e.message);
     let msg = build_panic(|| {
         build(Arch::Sm90a);
@@ -250,7 +250,7 @@ fn staged_layouts_use_one_stage() {
         let k = param_extent("k", 8);
         let a = param_tensor_aligned::<F16>("a", Layout::new((m, k), (k, 1)), 16);
         let staged =
-            cute::utils::sm90::make_smem_layout_a(LayoutEnum::ROW_MAJOR, (128, 128, 64), cute::ir::DType::F16, 4);
+            cute_rs::utils::sm90::make_smem_layout_a(LayoutEnum::ROW_MAJOR, (128, 128, 64), cute_rs::ir::DType::F16, 4);
         let info =
             cpasync::make_tiled_tma_atom(cpasync::CopyBulkTensorTileG2SOp::default(), &a, staged.clone(), (128, 64), 1);
         assert_eq!(info.smem_layout, staged);
@@ -549,8 +549,8 @@ fn dense_gemm_epilogue_store_atom() {
         let l = param_extent("l", 1);
         let mn = IndexExpr::product(m.into(), n.into());
         let c = param_tensor_aligned::<F16>("c", Layout::new((m, n, l), (IndexExpr::from(n), 1, mn)), 16);
-        let staged = cute::utils::sm90::make_smem_layout_epi(
-            cute::ir::DType::F16,
+        let staged = cute_rs::utils::sm90::make_smem_layout_epi(
+            cute_rs::ir::DType::F16,
             LayoutEnum::ROW_MAJOR,
             (64, 32),
             4,
@@ -668,8 +668,10 @@ fn dense_gemm_operand_partitions() {
             let a = param_tensor_aligned::<F16>("a", Layout::new((m, k, l), (IndexExpr::from(k), 1, mk)), 16);
             let b = param_tensor_aligned::<F16>("b", Layout::new((n, k, l), (IndexExpr::from(k), 1, nk)), 16);
             let tile = (128, 128, 64);
-            let sa_staged = cute::utils::sm90::make_smem_layout_a(LayoutEnum::ROW_MAJOR, tile, cute::ir::DType::F16, 4);
-            let sb_staged = cute::utils::sm90::make_smem_layout_b(LayoutEnum::ROW_MAJOR, tile, cute::ir::DType::F16, 4);
+            let sa_staged =
+                cute_rs::utils::sm90::make_smem_layout_a(LayoutEnum::ROW_MAJOR, tile, cute_rs::ir::DType::F16, 4);
+            let sb_staged =
+                cute_rs::utils::sm90::make_smem_layout_b(LayoutEnum::ROW_MAJOR, tile, cute_rs::ir::DType::F16, 4);
             let op_a: CopyOp = if mcast == 1 {
                 cpasync::CopyBulkTensorTileG2SOp::default().into()
             } else {
@@ -881,7 +883,7 @@ fn diagnostics() {
     assert!(msg.contains("CtaGroup::TWO") && msg.contains("sm_90a"), "{msg:?}");
     expect_build_panic(
         move || {
-            let opts = cpasync::TmaAtomOptions::new().internal_type(cute::ir::DType::U8);
+            let opts = cpasync::TmaAtomOptions::new().internal_type(cute_rs::ir::DType::U8);
             cpasync::make_tiled_tma_atom_with(g2s, &a_kmajor(), Layout::new((64, 64), (64, 1)), (64, 64), 1, &opts);
         },
         &["internal_type=Uint8 is 8 bits", "Float16"],

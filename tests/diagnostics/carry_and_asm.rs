@@ -131,17 +131,17 @@ fn carry_instructions_are_validated() {
         let t = thread_idx().x;
         x.store(t, add_cc(x.load(t), x.load(t)));
     });
-    let mutate = |f: &dyn Fn(&mut cute::ir::Op)| {
+    let mutate = |f: &dyn Fn(&mut cute_rs::ir::Op)| {
         let mut ir = kernel.ir().clone();
         for inst in &mut ir.body.insts {
-            if matches!(inst.op, cute::ir::Op::CarryInst { .. }) {
+            if matches!(inst.op, cute_rs::ir::Op::CarryInst { .. }) {
                 f(&mut inst.op);
             }
         }
         Kernel::from_ir(ir).map(|_| ()).unwrap_err().to_string()
     };
     let e = mutate(&|op| {
-        if let cute::ir::Op::CarryInst { func, .. } = op {
+        if let cute_rs::ir::Op::CarryInst { func, .. } = op {
             func.carry_out = false;
         }
     });
@@ -152,13 +152,13 @@ fn carry_instructions_are_validated() {
         "{e}"
     );
     let e = mutate(&|op| {
-        if let cute::ir::Op::CarryInst { args, .. } = op {
+        if let cute_rs::ir::Op::CarryInst { args, .. } = op {
             args.pop();
         }
     });
     assert!(e.contains("add_cc takes 2 operands, not 1"), "{e}");
     let e = mutate(&|op| {
-        if let cute::ir::Op::CarryInst { func, .. } = op {
+        if let cute_rs::ir::Op::CarryInst { func, .. } = op {
             func.carry_in = true;
         }
     });
@@ -589,7 +589,7 @@ fn inline_asm_ir_is_validated() {
     let with_constraints = |constraints: &str| {
         let mut ir = kernel.ir().clone();
         for inst in &mut ir.body.insts {
-            if let cute::ir::Op::InlinePtx { constraints: c, .. } = &mut inst.op {
+            if let cute_rs::ir::Op::InlinePtx { constraints: c, .. } = &mut inst.op {
                 *c = constraints.to_string();
             }
         }

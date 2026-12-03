@@ -46,8 +46,8 @@ pub type PipelineCpAsyncOptions = PipelineAsyncOptions;
 /// SM89 (`cp.async.mbarrier.arrive` needs sm_80).
 ///
 /// ```
-/// use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions};
-/// use cute::prelude::*;
+/// use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions};
+/// use cute_rs::prelude::*;
 ///
 /// let kernel = Kernel::builder("cp_async_ring").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
 ///     let src = param_tensor::<f32>("src", Layout::col_major(6 * 128));

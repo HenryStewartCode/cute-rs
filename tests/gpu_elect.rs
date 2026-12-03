@@ -7,8 +7,8 @@
 //! cargo test --release --features cuda --test gpu_elect -- --nocapture
 //! ```
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 
 /// One warp of `threads` lanes: the lanes whose bit of `mask` is set take a branch, call
 /// `elect_one` in it, and the elected lane writes 1 to `out[lane]`.

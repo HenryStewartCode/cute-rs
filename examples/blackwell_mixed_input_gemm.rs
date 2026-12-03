@@ -12,7 +12,7 @@
 // licence text and lists what each part ports.
 
 //! A reduced Blackwell mixed-input GEMM, ported from CuTe DSL's `mixed_input_gemm.py`: `C = (convert(A) [* scale]) B^T` with Int4 A, BFloat16 B
-//! and a Float32 accumulator and C, on the helpers of [`cute::utils::mixed_input_helpers`].
+//! and a Float32 accumulator and C, on the helpers of [`cute_rs::utils::mixed_input_helpers`].
 //!
 //! The warps play the example's roles: 0 to 3 the epilogue, 4 the MMA, 5 the TMA loads of A
 //! and B, 6 the TMA loads of the scales, 7 idles, and 8 to 11 transform A.
@@ -49,7 +49,7 @@
 //! - a CTA pair with K-major A (a 2-CTA TS-UMMA) is not supported: cute-rs's TMEM A fragment
 //!   and simulator know TS-UMMAs of one CTA only, so the CTA-pair configurations take M-major A.
 //! - the shuffled Int4 conversion is off by default (`shuffle_a`): see
-//!   [`cute::utils::mixed_input_helpers`].
+//!   [`cute_rs::utils::mixed_input_helpers`].
 //!
 //! No Blackwell GPU is available to cute-rs's tests, so the kernel is verified by the simulator
 //! (bit for bit: the data are small integers, the scales powers of two) and by
@@ -57,25 +57,25 @@
 //!
 //! Run with `cargo run --release --example blackwell_mixed_input_gemm`.
 
-use cute::cpasync;
-use cute::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::memory::{SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions};
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineAsyncUmma, PipelineBarriers, PipelineState,
     PipelineTmaAsync, PipelineTmaAsyncOptions, PipelineTmaStore, PipelineTmaUmma, PipelineTmaUmmaOptions,
     PipelineUmmaAsync, PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
-use cute::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
-use cute::utils::mixed_input_helpers::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
+use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
+use cute_rs::utils::mixed_input_helpers::{
     TransformCopyAtom, TransformMode, compute_smem_layout, cvt_tensor_a, get_copy_atom_a_transform,
     get_gmem_layout_scale, get_smem_layout_scale, get_tma_atom_kind, get_transform_a_source, is_shuffle_a,
     is_valid_mma_tiler_and_cluster_shape, is_valid_scale_granularity, is_valid_tensor_alignment, scale_partition,
     scale_tma_partition, shuffle_a_host, store_transformed_a, transform_partition,
 };
-use cute::utils::sm100::{make_smem_layout_epi, make_trivial_tiled_mma};
-use cute::utils::{LayoutEnum, compute_epilogue_tile_shape};
+use cute_rs::utils::sm100::{make_smem_layout_epi, make_trivial_tiled_mma};
+use cute_rs::utils::{LayoutEnum, compute_epilogue_tile_shape};
 
 /// Int4 A, BFloat16 B (the MMA's type) and scales, Float32 accumulator and C.
 pub type ADtype = I4;

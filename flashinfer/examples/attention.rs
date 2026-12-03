@@ -24,8 +24,8 @@
 use std::error::Error;
 
 #[cfg(feature = "cuda")]
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 use flashinfer::attention::*;
 use flashinfer::prefill::TileConfig;
 

@@ -16,16 +16,16 @@
 //! Rust; the 2-CTA allocator's dealloc handshake; the simulator's reports for the
 //! pipelines' misuses; the column math and TMEM copy introspection; and the sm_100a PTX.
 
-use cute::memory::{
+use cute_rs::memory::{
     TmemAllocator, TmemAllocatorOptions, TmemBufferPool, compute_tmem_cols_from_layout, get_num_tmem_alloc_cols,
 };
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, CtaGroup as PipeCtaGroup, NamedBarrier, Pipeline, PipelineAsyncUmma, PipelineBarriers,
     PipelineProducer, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
     PipelineUserType, agent_sync, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld16x64bOp, Ld32x32bOp, MmaF16BF16Op, OperandSource, Pack, Repetition, SmemLayoutAtomKind,
     St16x32bx2Op, St32x32bOp, TmemPacking, Unpack, make_tmem_copy,
 };
@@ -480,7 +480,7 @@ fn column_math_pool_and_copy_properties() {
         );
         // Tests the deprecated names, which still have to work.
         #[allow(deprecated)]
-        let old = cute::utils::get_num_tmem_alloc_cols(&[&t1, &t2], true);
+        let old = cute_rs::utils::get_num_tmem_alloc_cols(&[&t1, &t2], true);
         assert_eq!(old, 128);
         assert_eq!(tcgen05::find_tmem_tensor_col_offset(&t2), 40);
         let big = make_tensor(base.clone(), Layout::new((128, 576), (65536, 1)));
@@ -550,7 +550,7 @@ fn panic_text(f: impl FnOnce()) -> String {
 /// leader flag, the per-acquire byte count, and what each side emits.
 #[test]
 fn pipeline_properties_and_ops() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let kernel = Kernel::builder("umma_pipe_props").block_dim([64, 1, 1]).target(Arch::Sm100a).build(|| {
         let one = CooperativeGroup::new(Agent::Thread, 1);
         let p = PipelineTmaUmma::create(2, one, one, 4096, PipelineTmaUmmaOptions::default());

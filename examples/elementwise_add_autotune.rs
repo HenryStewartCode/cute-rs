@@ -28,7 +28,7 @@
 //!
 //! Every candidate tile, including one with `copy_bits = 1`, which cannot be built (as the
 //! example's `copy_bits=1` cannot be implemented), is checked on the simulator. With the
-//! `cuda` feature and a GPU, `cute::testing::tune` times the candidates and skips the
+//! `cuda` feature and a GPU, `cute_rs::testing::tune` times the candidates and skips the
 //! unbuildable one, and an `Autotuner` keyed on the kernel's spec and `M` and `N`
 //! (`update_on_change=["M", "N"]`) tunes each new problem size once and reuses the winner.
 //!
@@ -37,7 +37,7 @@
 //! cargo run --release --features cuda --example elementwise_add_autotune
 //! ```
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// One candidate: the thread layout (rows x columns of threads, row-major) and the bits each
 /// thread copies at once along a row (`copy_bits` of the example).
@@ -185,9 +185,9 @@ pub mod gpu {
 
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaStream, DeviceArg, DeviceBuffer};
-    use cute::prelude::*;
-    use cute::testing::{Autotuner, BenchmarkOptions, CantImplement, TuneKey, Tuned, tune};
+    use cute_rs::cuda::{CudaContext, CudaStream, DeviceArg, DeviceBuffer};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{Autotuner, BenchmarkOptions, CantImplement, TuneKey, Tuned, tune};
 
     use super::{AddParams, TileConfig, can_implement, host, inputs, kernel};
 
@@ -304,8 +304,8 @@ fn main() {
 
 #[cfg(feature = "cuda")]
 fn run_on_gpu() -> Result<(), Box<dyn std::error::Error>> {
-    use cute::cuda::CudaContext;
-    use cute::testing::BenchmarkOptions;
+    use cute_rs::cuda::CudaContext;
+    use cute_rs::testing::BenchmarkOptions;
     let ctx = CudaContext::new(0)?;
     let tc = Toolchain::discover().ok_or("no mlir-opt found (set CUTE_MLIR_OPT)")?;
     let stream = ctx.stream()?;

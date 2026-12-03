@@ -8,9 +8,9 @@ mod kernels;
 
 use std::mem::offset_of;
 
-use cute::external::dlpack::{DLDataType, device_type, type_code};
-use cute::prelude::*;
-use cute::tvm_ffi::{
+use cute_rs::external::dlpack::{DLDataType, device_type, type_code};
+use cute_rs::prelude::*;
+use cute_rs::tvm_ffi::{
     FfiError, PreparedArg, SYMBOL_PREFIX, TVM_FFI_VERSION, TVMFFIAny, TVMFFIObject, TVMFFISafeCallType, TvmFfiFunction,
     type_index,
 };
@@ -34,9 +34,9 @@ fn static_fn() -> Result<TvmFfiFunction<StaticParams>, String> {
     Ok(TvmFfiFunction::from_exported(k, image, one_thread)?.with_name("add_one").with_arg_names(&["a", "b"]))
 }
 
-cute::tvm_ffi_export!(ffi_add, add_fn());
-cute::tvm_ffi_export!(ffi_static, static_fn());
-cute::tvm_ffi_export!(ffi_unavailable, Err::<TvmFfiFunction<StaticParams>, _>("no toolchain here"));
+cute_rs::tvm_ffi_export!(ffi_add, add_fn());
+cute_rs::tvm_ffi_export!(ffi_static, static_fn());
+cute_rs::tvm_ffi_export!(ffi_unavailable, Err::<TvmFfiFunction<StaticParams>, _>("no toolchain here"));
 
 /// Constructor runs of `ffi_flaky`, which fails on its first.
 static FLAKY_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -48,8 +48,8 @@ fn flaky_fn() -> Result<TvmFfiFunction<StaticParams>, String> {
     static_fn()
 }
 
-cute::tvm_ffi_export!(ffi_flaky, flaky_fn());
-cute::tvm_ffi_register_all!(ffi_add, "cute_rs.static" => ffi_static);
+cute_rs::tvm_ffi_export!(ffi_flaky, flaky_fn());
+cute_rs::tvm_ffi_register_all!(ffi_add, "cute_rs.static" => ffi_static);
 
 /// Call an exported safe call through its C ABI; the raised error, if it failed.
 fn call(f: TVMFFISafeCallType, args: &[TVMFFIAny]) -> Result<(), (String, String)> {
@@ -145,7 +145,7 @@ fn tensor_objects_are_decoded() {
     #[repr(C)]
     struct TensorObject {
         header: TVMFFIObject,
-        tensor: cute::external::dlpack::DLTensor,
+        tensor: cute_rs::external::dlpack::DLTensor,
     }
     let (a, b, c) = (Dl::f32(0x10000, &[4, 8]), Dl::f32(0x20000, &[4, 8]), Dl::f32(0x30000, &[4, 8]));
     let object = |d: &Dl| {
@@ -161,9 +161,9 @@ fn tensor_objects_are_decoded() {
     assert_eq!(p.args[4], PreparedArg::Pointer { address: 0x20000, bytes: 128, elem: DType::F32 });
 }
 
-fn copy_dl(d: &Dl) -> Box<cute::external::dlpack::DLTensor> {
+fn copy_dl(d: &Dl) -> Box<cute_rs::external::dlpack::DLTensor> {
     let t = &*d.t;
-    Box::new(cute::external::dlpack::DLTensor {
+    Box::new(cute_rs::external::dlpack::DLTensor {
         data: t.data,
         device: t.device,
         ndim: t.ndim,
@@ -197,7 +197,7 @@ fn scalars_are_decoded_and_range_checked() {
 
 #[test]
 fn integer_arguments_are_range_checked() {
-    use cute::tvm_ffi::{FfiArgs, FromTvmFfi};
+    use cute_rs::tvm_ffi::{FfiArgs, FromTvmFfi};
     let decode =
         |a: TVMFFIAny| <(i32, u8, bool)>::decode(&mut FfiArgs::new(&[TVMFFIAny::int(1), a, TVMFFIAny::bool(true)]));
     assert_eq!(decode(TVMFFIAny::int(255)).unwrap(), (1, 255, true));
@@ -331,8 +331,8 @@ fn an_image_of_another_kernel_is_refused() {
     assert!(e.contains("not the same kernel"), "{e}");
 }
 
-fn cpu() -> cute::external::dlpack::DLDevice {
-    cute::external::dlpack::DLDevice { device_type: device_type::KDL_CPU, device_id: 0 }
+fn cpu() -> cute_rs::external::dlpack::DLDevice {
+    cute_rs::external::dlpack::DLDevice { device_type: device_type::KDL_CPU, device_id: 0 }
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn enable_tvm_ffi_is_an_accepted_option() {
 /// `libtvm_ffi` in the process, so each registration fails with a message saying so.
 #[test]
 fn registration_needs_a_loaded_runtime() {
-    let e = cute::tvm_ffi::register_global_function("cute_rs.add", ffi_add, true).unwrap_err();
+    let e = cute_rs::tvm_ffi::register_global_function("cute_rs.add", ffi_add, true).unwrap_err();
     assert!(e.contains("not loaded") && e.contains("import tvm_ffi"), "{e}");
     assert_eq!(cute_tvm_ffi_register_all(), 2);
 }

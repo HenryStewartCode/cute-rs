@@ -187,7 +187,7 @@ impl<F> fmt::Debug for FnComposedLayout<F> {
 /// or a layout as the inner, [`make_composed_layout`](super::make_composed_layout).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// // The notebook's custom transformation: (x, y) -> (x, y + 1) over an
 /// // identity layout, offset by (1, 0).

@@ -61,7 +61,7 @@
 //! `examples/mamba.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`, on
 //! the GPU against a reference, then benchmarks it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::norm::Dtype;
 
@@ -368,11 +368,11 @@ fn kernel_of<T: Numeric, S: Numeric>(
                 }
                 if o.dt_softplus {
                     // `__logf(1 + __expf(x))`, and x itself above 20.
-                    let e = cute::math::exp2(dt_value * c(std::f32::consts::LOG2_E), true);
-                    let sp = cute::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2);
+                    let e = cute_rs::math::exp2(dt_value * c(std::f32::consts::LOG2_E), true);
+                    let sp = cute_rs::math::log2(e + c(1.0), true) * c(std::f32::consts::LN_2);
                     dt_value = select(dt_value.le(20.0f32), sp, dt_value);
                 }
-                d_as.push(cute::math::exp2(a.load_at(head) * dt_value * c(std::f32::consts::LOG2_E), true));
+                d_as.push(cute_rs::math::exp2(a.load_at(head) * dt_value * c(std::f32::consts::LOG2_E), true));
                 let bc_base = (tok(t) * ngroups + group) * dstate as i32;
                 let load_bc = |p: &Ptr<T>| -> Vec<Float32> {
                     (0..nv)
@@ -464,8 +464,8 @@ fn kernel_of<T: Numeric, S: Numeric>(
                         if o.has_z {
                             let zv = z.load_at(row_base(t) + *r).to::<f32>();
                             // `z * sigmoid(z)`, `__fdividef(1, 1 + __expf(-z))`.
-                            let e = cute::math::exp2(zv * c(-std::f32::consts::LOG2_E), true);
-                            res = res * cute::math::div(zv, e + c(1.0), true);
+                            let e = cute_rs::math::exp2(zv * c(-std::f32::consts::LOG2_E), true);
+                            res = res * cute_rs::math::div(zv, e + c(1.0), true);
                         }
                         let store_out = both(Some(member.eq(0)), act(t)).unwrap();
                         if_(store_out, || out.store_at(row_base(t) + *r, res.to::<T>()));
@@ -915,9 +915,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Plan, Problem};
 
@@ -976,7 +976,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };

@@ -301,7 +301,7 @@ impl<T: Numeric> TensorSsa<T> {
     /// common shape.
     ///
     /// ```
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     /// Kernel::build("apply_op", || {
     ///     let x = param_tensor::<f32>("x", Layout::col_major(8));
     ///     let out = param_tensor::<f32>("out", Layout::col_major(8));

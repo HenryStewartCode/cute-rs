@@ -3,7 +3,7 @@
 //! `flashinfer::rope` on the inputs of `reference/cases_rope.py`: the in-place RoPE functions
 //! and the paged KV append.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::rope::{
     AppendProblem, CacheElem, FreqConfig, Half, Variant, append_kernel, bdx, bdy, freq_kernel, kernel,
     pos_ids_from_indptr,
@@ -70,8 +70,8 @@ fn rope<T: Half>(gpu: &Gpu, case: &Case) -> Result<(), Box<dyn std::error::Error
         a.extend(fc.args());
         launch(gpu, &freq_kernel::<T, i32>(hd, rd, interleave, variant), cfg, a)?
     };
-    case.write("q", &cute::host::arg_bytes(&args[0]))?;
-    case.write("k", &cute::host::arg_bytes(&args[1]))
+    case.write("q", &cute_rs::host::arg_bytes(&args[0]))?;
+    case.write("k", &cute_rs::host::arg_bytes(&args[1]))
 }
 
 fn append<T: CacheElem>(gpu: &Gpu, case: &Case) -> Res<()> {
@@ -90,5 +90,5 @@ fn append<T: CacheElem>(gpu: &Gpu, case: &Case) -> Res<()> {
     };
     let grid = p.nnz().clamp(1, 64);
     let args = launch(gpu, &append_kernel::<T>(p.num_kv_heads, p.head_dim), p.launch(grid), p.args())?;
-    case.write("cache", &cute::host::arg_bytes(&args[2]))
+    case.write("cache", &cute_rs::host::arg_bytes(&args[2]))
 }

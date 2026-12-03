@@ -8,7 +8,7 @@ use flashinfer::pod::gpu::{Kernels, launch};
 use flashinfer::prefill::Problem as Half;
 
 use crate::case::{Case, Gpu, Res, Tensor};
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn f16s(t: &Tensor) -> Vec<F16> {
     t.f32s().into_iter().map(F16::from_f32).collect()

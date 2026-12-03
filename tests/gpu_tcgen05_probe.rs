@@ -29,8 +29,8 @@
 #[path = "support/gpu_device.rs"]
 mod gpu_device;
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, MmaMXF4NVF4Op, OperandSource, Repetition, SmemLayoutAtomKind,
     St32x32bOp,
 };
@@ -696,7 +696,7 @@ fn the_simulator_takes_an_m64_a_in_tmem_where_a_b200_does() {
 /// asks a B200's JIT and `ptxas` whether they assemble the instruction at all.
 #[test]
 fn cute_rs_has_no_ws_block_scaled_mma() {
-    use cute::prims::*;
+    use cute_rs::prims::*;
     for m in [32, 64] {
         let f = Tcgen05MxInstrDescFields { m, n: 64, ..Default::default() };
         assert!(Tcgen05MxInstrDesc::build(&f).is_err(), "M = {m} fits the block-scaled descriptor");

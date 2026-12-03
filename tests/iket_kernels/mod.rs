@@ -3,8 +3,8 @@
 // Shared by several test binaries; each uses part of it.
 #![allow(dead_code)]
 
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
-use cute::prelude::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
+use cute_rs::prelude::*;
 
 pub const ITEMS: usize = 4;
 const STAGES: usize = 2;

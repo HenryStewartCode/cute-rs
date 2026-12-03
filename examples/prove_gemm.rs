@@ -14,8 +14,8 @@
 //! cargo run --example prove_gemm
 //! ```
 
-use cute::prelude::*;
-use cute::sim::symbolic::Expr;
+use cute_rs::prelude::*;
+use cute_rs::sim::symbolic::Expr;
 
 /// The tile edge and the k-block.
 const T: usize = 8;

@@ -4,13 +4,13 @@
 //! prefill and decode requests over a paged cache. The port's `gpu::run` returns only an error figure, so
 //! the launch is built here from its public pieces.
 
-use cute::cuda::DeviceArg;
+use cute_rs::cuda::DeviceArg;
 use flashinfer::attention::gpu::Kernels;
 use flashinfer::attention::{AttentionSpec, Problem, p as pp};
 use flashinfer::prefill::Problem as Batch;
 
 use crate::case::{Case, Gpu, Res, Tensor};
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn f16s(t: &Tensor) -> Vec<F16> {
     t.f32s().into_iter().map(F16::from_f32).collect()

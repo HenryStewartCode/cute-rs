@@ -22,10 +22,10 @@
 //! [`DlpackSource`] through its DLPack export:
 //!
 //! ```ignore
-//! impl cute::DlpackSource for MyTensor {
-//!     fn to_external(&self) -> Result<cute::ExternalTensor, cute::DlpackError> {
+//! impl cute_rs::DlpackSource for MyTensor {
+//!     fn to_external(&self) -> Result<cute_rs::ExternalTensor, cute_rs::DlpackError> {
 //!         // SAFETY: `export_dlpack` hands over a live DLManagedTensorVersioned.
-//!         let t = unsafe { cute::DlpackTensor::from_versioned(self.export_dlpack()) };
+//!         let t = unsafe { cute_rs::DlpackTensor::from_versioned(self.export_dlpack()) };
 //!         t.to_external()
 //!     }
 //! }

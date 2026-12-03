@@ -7,8 +7,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cute::DlpackTensor;
-use cute::external::dlpack::{DLDataType, DLDevice, DLManagedTensor, DLManagedTensorVersioned, DLTensor, type_code};
+use cute_rs::DlpackTensor;
+use cute_rs::external::dlpack::{DLDataType, DLDevice, DLManagedTensor, DLManagedTensorVersioned, DLTensor, type_code};
 
 /// Counts a tensor's deleter calls and keeps its host data as it was when deleted.
 #[derive(Clone)]
@@ -145,7 +145,7 @@ fn make(
     let manager_ctx = Box::into_raw(ctx).cast();
     let t = if let Some(major) = version {
         let m = Box::new(DLManagedTensorVersioned {
-            version: cute::external::dlpack::DLPackVersion { major, minor: 3 },
+            version: cute_rs::external::dlpack::DLPackVersion { major, minor: 3 },
             manager_ctx,
             deleter: Some(delete_versioned),
             flags,

@@ -4,9 +4,9 @@
 
 mod feature_kernels;
 
-use cute::ir::Op;
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions, PipelineOrder};
-use cute::prelude::*;
+use cute_rs::ir::Op;
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions, PipelineOrder};
+use cute_rs::prelude::*;
 
 /// Every ring and log under the built-in schedules and 16 seeded ones
 /// (random schedules and random `cp.async` completion), on small and
@@ -37,8 +37,8 @@ fn pipeline_cp_async_barriers() {
         let pipeline = PipelineCpAsync::create(3, p, c, PipelineCpAsyncOptions::default());
         assert_eq!(pipeline.sync_object_full().arrive_count().as_static(), Some(64));
         assert_eq!(pipeline.sync_object_empty().arrive_count().as_static(), Some(32));
-        assert_eq!(pipeline.sync_object_full().op(), cute::pipeline::PipelineOp::AsyncLoad);
-        assert_eq!(pipeline.sync_object_empty().op(), cute::pipeline::PipelineOp::AsyncThread);
+        assert_eq!(pipeline.sync_object_full().op(), cute_rs::pipeline::PipelineOp::AsyncLoad);
+        assert_eq!(pipeline.sync_object_empty().op(), cute_rs::pipeline::PipelineOp::AsyncThread);
         let (producer, consumer) = pipeline.make_participants();
         producer.acquire(None).commit();
         consumer.wait(None).release();

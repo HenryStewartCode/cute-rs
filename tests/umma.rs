@@ -15,8 +15,8 @@
 //! simulator's misuse reports; build-time checks; and the sm_100a PTX (assembled by `ptxas`
 //! when it is on PATH).
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF16BF16Op, OperandSource, Pack, Repetition, SmemLayoutAtomKind,
     make_tmem_copy,
 };
@@ -493,8 +493,8 @@ fn illegal_operations_panic_when_built() {
 fn tcgen05_mma_and_commit_need_sm100a() {
     use SmemLayoutAtomKind::K_SW128;
     let kernel = tile_kernel::<F16, f32>("umma_target", 128, 64, K_SW128, K_SW128, Faults::default());
-    cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("tcgen05"), "{e}");
 }
 

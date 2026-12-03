@@ -90,18 +90,18 @@
 //!
 //! Run with `cargo run --release --example hopper_gemm` (on the simulator).
 
-use cute::cpasync;
-use cute::cute_struct;
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::cute_struct;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineBarriers, PipelineState, PipelineTmaAsync, PipelineTmaAsyncOptions,
     PipelineTmaStore, PipelineUserType, make_pipeline_state, pipeline_init_arrive, pipeline_init_wait,
 };
-use cute::prelude::*;
-use cute::testing::CantImplement;
-use cute::utils::gemm::{reference_gemm_values, to_memory_order};
-use cute::utils::sm90;
-use cute::utils::sm100::{GemmMajor, check_gemm_tma_alignment};
-use cute::warpgroup::{self, OperandSource};
+use cute_rs::prelude::*;
+use cute_rs::testing::CantImplement;
+use cute_rs::utils::gemm::{reference_gemm_values, to_memory_order};
+use cute_rs::utils::sm90;
+use cute_rs::utils::sm100::{GemmMajor, check_gemm_tma_alignment};
+use cute_rs::warpgroup::{self, OperandSource};
 
 cute_struct! {
     /// The kernel's shared memory (`SharedStorage`): the mainloop's full and
@@ -221,7 +221,7 @@ impl HopperWgmmaGemmKernel {
             num_threads_per_warp_group,
             threads_per_cta: mma_warp_groups * num_threads_per_warp_group,
             // utils.get_smem_capacity_in_bytes("sm_90")
-            smem_capacity: cute::memory::get_smem_capacity_in_bytes(Some(Arch::Sm90)),
+            smem_capacity: cute_rs::memory::get_smem_capacity_in_bytes(Some(Arch::Sm90)),
             ab_stage: 0,
             epi_stage: 0,
             epi_tile: (0, 0),

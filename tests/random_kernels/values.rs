@@ -4,7 +4,7 @@
 //! without payloads, subnormals, the extreme integers, values just past an integer type's
 //! range, ties for rounding) mixed with random ones.
 
-use cute::ir::DType;
+use cute_rs::ir::DType;
 
 use super::rng::Rng;
 
@@ -193,7 +193,7 @@ pub fn input_bits(ty: DType, rng: &mut Rng) -> u128 {
         DType::F64 if rng.chance(50) => ((rng.next() as i64 % 2000) as f64 / 16.0).to_bits() as u128,
         DType::F16 if edge => rng.pick(&half_edges(false)) as u128,
         DType::BF16 if edge => rng.pick(&half_edges(true)) as u128,
-        DType::F16 if rng.chance(50) => cute::F16::from_f32((rng.next() as i64 % 2000) as f32 / 16.0).0 as u128,
+        DType::F16 if rng.chance(50) => cute_rs::F16::from_f32((rng.next() as i64 % 2000) as f32 / 16.0).0 as u128,
         DType::BF16 if rng.chance(50) => (((rng.next() as i64 % 2000) as f32 / 16.0).to_bits() >> 16) as u128,
         DType::F8E4M3FN | DType::F8E5M2 if edge => {
             let e4 = ty == DType::F8E4M3FN;
@@ -228,7 +228,7 @@ fn float_value(ty: DType, bits: u128) -> f64 {
     match ty {
         DType::F64 => f64::from_bits(bits as u64),
         DType::F32 => f32::from_bits(bits as u32) as f64,
-        DType::F16 => cute::F16(bits as u16).to_f32() as f64,
+        DType::F16 => cute_rs::F16(bits as u16).to_f32() as f64,
         DType::BF16 => f32::from_bits((bits as u32) << 16) as f64,
         _ => unreachable!("not a float type"),
     }
@@ -239,7 +239,7 @@ fn float_bits(ty: DType, x: f64) -> u128 {
     match ty {
         DType::F64 => x.to_bits() as u128,
         DType::F32 => (x as f32).to_bits() as u128,
-        DType::F16 => cute::F16::from_f32(x as f32).0 as u128,
+        DType::F16 => cute_rs::F16::from_f32(x as f32).0 as u128,
         DType::BF16 => {
             let b = (x as f32).to_bits();
             ((b + 0x7fff + ((b >> 16) & 1)) >> 16) as u128

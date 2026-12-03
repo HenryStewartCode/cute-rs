@@ -192,7 +192,7 @@ pub fn cluster_barriers_sm90(grid: [u32; 3], cluster: [u32; 3]) -> Case {
         cluster_wait_aligned();
         fence_acq_rel_cluster();
         out.store((row, 4), staged.load(slot(1, peer)));
-        // Phase 2: cute::cluster_sync.
+        // Phase 2: cute_rs::cluster_sync.
         staged.store(slot(2, linear), value(2));
         cluster_sync();
         out.store((row, 5), staged.load(slot(2, peer)));

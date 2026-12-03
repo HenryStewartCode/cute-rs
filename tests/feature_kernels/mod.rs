@@ -70,8 +70,8 @@ pub use carry_asm::*;
 pub use cluster_copies::*;
 pub use composed::{composed_layout_inner, pointer_swizzle};
 pub use cpasync_order::*;
-use cute::ir::Param;
-use cute::prelude::*;
+use cute_rs::ir::Param;
+use cute_rs::prelude::*;
 pub use cvt_ldmatrix::*;
 pub use dsmem::*;
 pub use extras::*;
@@ -364,7 +364,7 @@ pub fn increment_coords() -> Case {
         let x = xs.load(t);
         let shape = IntTuple::from(((2, 3), 1, (4, 5)));
         let i = ((t * 2).to::<u32>() + (x & 1u32)) % SPAN;
-        let mut c = cute::layout::idx2crd(i.to::<i32>().as_index(), &shape);
+        let mut c = cute_rs::layout::idx2crd(i.to::<i32>().as_index(), &shape);
         let mut col = 0;
         for step in 0..=STEPS {
             for leaf in c.flat_leaves() {
@@ -650,7 +650,7 @@ pub fn half_sm90() -> Case {
         }
     });
     fn check(args: &[KernelArg]) {
-        use cute::ir::HalfFn::{Add, Fma, Sub};
+        use cute_rs::ir::HalfFn::{Add, Fma, Sub};
         const COLS: usize = (HALF_ROUNDS + 1) * HALF_SM90_COLS;
         let (xs, ys, zs) = (args[0].to_vec::<i32>(), args[1].to_vec::<i32>(), args[2].to_vec::<i32>());
         let out = args[3].to_vec::<u32>();

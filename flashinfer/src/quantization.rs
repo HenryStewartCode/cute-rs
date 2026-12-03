@@ -19,7 +19,7 @@
 //! `0x8040201008040201` for big): the multiply moves byte `i` to bit `i` (or `7 - i`) of
 //! the top byte, and no two terms collide. The input base is assumed 8-byte aligned.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::norm::Dtype;
 use crate::rope::Half;
@@ -573,9 +573,9 @@ pub fn simulate_group_quant(p: &GroupQuantProblem) -> usize {
 pub mod gpu {
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{GroupQuantProblem, Order, Problem, THREADS, pack_kernel, segment_kernel};
 
@@ -634,7 +634,7 @@ pub mod gpu {
         let blocks = if segmented { p.indptr.len() - 1 } else { p.bits.len().div_ceil(8 * THREADS) };
         let cfg = LaunchConfig::new([blocks.max(1) as u32, 1, 1], [THREADS as u32, 1, 1]);
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(kk, f, cfg).stream(s).args(&args).submit()?;
             Ok(())
         };
@@ -684,7 +684,7 @@ pub mod gpu {
             .collect();
         let cfg = p.launch();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&k, &f, cfg).stream(s).args(&args).submit()?;
             Ok(())
         };

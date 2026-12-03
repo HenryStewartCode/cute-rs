@@ -1,7 +1,7 @@
 //! Copy and MMA atoms and the tiled copies built from them: introspection,
 //! and the layouts CuTe's constructors produce.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// A layout as a function: its value at every index.
 fn values(l: &Layout) -> Vec<usize> {

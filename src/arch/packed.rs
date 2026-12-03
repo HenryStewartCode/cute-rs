@@ -82,7 +82,7 @@ fn f32x2_op(name: &str, op: PackedOp, operands: &[F32x2], opts: PackedF32Options
 /// and `ftz`.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("pair_sums", || {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(256));
 ///     let t = thread_idx().x * 2;

@@ -38,7 +38,7 @@
 //! `examples/cascade.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`,
 //! on the GPU against a reference, then benchmarks it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::norm::Dtype;
 
@@ -79,8 +79,8 @@ impl State {
         let (m_prev, d_prev) = (self.m.get(), self.d.get());
         let m = fmax(m_prev, s);
         let neg_inf = Float32::from(f32::NEG_INFINITY);
-        let f1 = cute::math::exp2(fmax(m_prev - m, neg_inf), true);
-        let f2 = cute::math::exp2(fmax(s - m, neg_inf), true);
+        let f1 = cute_rs::math::exp2(fmax(m_prev - m, neg_inf), true);
+        let f2 = cute_rs::math::exp2(fmax(s - m, neg_inf), true);
         self.d.set(d_prev * f1 + f2);
         for (o, v) in self.o.iter().zip(v) {
             o.set(o.get() * f1 + *v * f2);
@@ -91,14 +91,14 @@ impl State {
     /// Divide by `d` (an empty state, `d = 0`, stays zero).
     fn normalize(&self) {
         let d = self.d.get();
-        let rcp = select(d.gt(0.0f32), cute::math::rcp(d, true), Float32::from(0.0f32));
+        let rcp = select(d.gt(0.0f32), cute_rs::math::rcp(d, true), Float32::from(0.0f32));
         for o in &self.o {
             o.set(o.get() * rcp);
         }
     }
 
     fn lse(&self) -> Float32 {
-        self.m.get() + cute::math::log2(self.d.get(), true)
+        self.m.get() + cute_rs::math::log2(self.d.get(), true)
     }
 }
 
@@ -107,15 +107,15 @@ impl State {
 fn pair_weights(sa: Float32, sb: Float32) -> (Float32, Float32, Float32) {
     let neg_inf = Float32::from(f32::NEG_INFINITY);
     let m = fmax(sa, sb);
-    let wa = cute::math::exp2(fmax(sa - m, neg_inf), true);
-    let wb = cute::math::exp2(fmax(sb - m, neg_inf), true);
+    let wa = cute_rs::math::exp2(fmax(sa - m, neg_inf), true);
+    let wb = cute_rs::math::exp2(fmax(sb - m, neg_inf), true);
     let d = wa + wb;
     let zero = Float32::from(0.0f32);
     let ok = d.gt(0.0f32);
     (
-        select(ok, cute::math::div(wa, d, true), zero),
-        select(ok, cute::math::div(wb, d, true), zero),
-        cute::math::log2(d, true) + m,
+        select(ok, cute_rs::math::div(wa, d, true), zero),
+        select(ok, cute_rs::math::div(wb, d, true), zero),
+        cute_rs::math::log2(d, true) + m,
     )
 }
 
@@ -551,9 +551,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Dtype, Op, Problem};
 
@@ -611,7 +611,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch(op)).stream(s).args(&args).submit()?;
             Ok(())
         };

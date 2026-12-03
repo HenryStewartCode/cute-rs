@@ -410,7 +410,7 @@ fn mbarrier_misuse() {
 /// instruction's source location.
 #[test]
 fn mbarrier_target_requirements() {
-    use cute::validate::{check_target, target_requirement};
+    use cute_rs::validate::{check_target, target_requirement};
     let kernel = Kernel::build("needs_sm90", || {
         let bar = alloc_smem::<u64>(1, 8);
         mbarrier_init(&bar, 1);
@@ -429,7 +429,7 @@ fn mbarrier_target_requirements() {
     });
     assert_eq!(check_target(sm80.ir(), Arch::Sm80).unwrap(), 71, "test_wait.parity needs PTX 7.1");
     assert_eq!(check_target(sm80.ir(), Arch::Sm89).unwrap(), 78);
-    let fence = cute::ir::Op::FenceMbarrierInit;
+    let fence = cute_rs::ir::Op::FenceMbarrierInit;
     assert_eq!(target_requirement(&fence).map(|r| (r.sm, r.ptx)), Some((90, 80)));
 }
 

@@ -39,7 +39,7 @@ mod tma_transpose;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use feature_kernels::Case;
 
 /// The Hopper-or-newer targets, with and without their

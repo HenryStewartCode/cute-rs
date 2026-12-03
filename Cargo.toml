@@ -10,7 +10,7 @@ keywords = ["gpu", "cuda", "dsl", "cutlass", "mlir"]
 categories = ["compilers", "hardware-support", "simulation"]
 
 [lib]
-name = "cute"
+name = "cute_rs"
 path = "src/lib.rs"
 
 [package.metadata.docs.rs]

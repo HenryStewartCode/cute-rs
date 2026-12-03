@@ -12,7 +12,7 @@
 //!
 //! Run with `cargo run --example single_warp_pipeline`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 // =========================================================
 // GEMM DIMENSIONS

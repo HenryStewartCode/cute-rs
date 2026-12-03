@@ -4,13 +4,13 @@
 
 A kernel's parameters can be declared one by one (`param_tensor`,
 `param_scalar`, `param_extent`, ...) and passed as a flat list of
-`KernelArg`s, or through the kernel argument protocol in `cute::params`,
+`KernelArg`s, or through the kernel argument protocol in `cute_rs::params`,
 which keeps the two sides in step. A type implementing `KernelParam`
 declares its parameters from a build-time spec, and checks and packs a
 host value against the same spec at launch:
 
 ```rust
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 // One runtime extent shared by both tensors, a multiple of 4.
 let n = sym_int32(4, Some("n"));
@@ -39,7 +39,7 @@ assert!(k.simulate(LaunchConfig::new([1, 1, 1], [64, 1, 1]), &mut bad).is_err())
   struct's field `f` is `f` (or `{name}_f` under a name). A `SymInt` is one
   parameter, named where it first appears. `kernel.param_names()` lists them.
 * The kernel's IR stays the single list of parameters: `TypedKernel::pack`
-  (and `cute::pack_args`) checks that the packed arguments are for exactly
+  (and `cute_rs::pack_args`) checks that the packed arguments are for exactly
   those parameters, in order, before the simulator or the CUDA launcher sees
   them; both then check the flat list as before.
 * At launch the host value is checked against the spec, naming the
@@ -166,7 +166,7 @@ Rust kernel code ──► builder ──► IR ──► validate ──┬─�
   would leave one byte: its global is internal, and LLVM's NVPTX backend
   demotes it into the kernel as a `.shared .b8`, which counts against the
   48 KB and opt-in limits and in `%total_smem_size`.
-* **`cute::math` needs no libdevice.** CuTe DSL lowers `cute.math` functions
+* **`cute_rs::math` needs no libdevice.** CuTe DSL lowers `cute.math` functions
   in their default, precise mode to libdevice calls, which need the CUDA
   toolkit. cute-rs expands each one at build time into adds, multiplies,
   fmas, divisions and square roots rounded to nearest, comparisons, selects
@@ -278,7 +278,7 @@ Rust kernel code ──► builder ──► IR ──► validate ──┬─�
   that called it, so the validator's and the simulator's errors and the
   PTX line information point there. Closures cannot be `#[track_caller]`,
   so what it builds inside an `if_` or loop body records its own lines
-  ([`cute::arch::inline`](../src/arch/inline.rs) has an example).
+  ([`cute_rs::arch::inline`](../src/arch/inline.rs) has an example).
 * **Atomics and reductions are PTX `atom` and `red` with explicit semantics
   and scope.** Each is one instruction of inline assembly with side effects,
   `atom.relaxed.gpu.global.add.u32` or `red.release.cta.shared.add.noftz.f16x2`,

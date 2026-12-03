@@ -13,7 +13,7 @@
 #[path = "../examples/blackwell_fp16_gemm.rs"]
 mod blackwell_fp16_gemm;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn toolchain() -> Option<Toolchain> {
     let tc = Toolchain::discover();

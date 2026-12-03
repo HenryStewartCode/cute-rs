@@ -33,7 +33,7 @@
 //!
 //! Run with `cargo run --release --example fp4_x2_tensor`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The example's tensor: 16 x 16 bytes, 16 x 32 FP4 values.
 pub const ROWS: usize = 16;

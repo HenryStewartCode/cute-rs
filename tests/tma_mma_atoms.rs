@@ -8,10 +8,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::nvgpu::{make_im2col_tma_atom_a, make_tiled_tma_atom_a, make_tiled_tma_atom_b, make_tiled_tma_atom_c};
-use cute::prelude::*;
-use cute::tcgen05::{self, CtaGroup, MmaF16BF16Op, OperandSource, SmemLayoutAtomKind};
-use cute::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_smem_layout_c};
+use cute_rs::nvgpu::{make_im2col_tma_atom_a, make_tiled_tma_atom_a, make_tiled_tma_atom_b, make_tiled_tma_atom_c};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{self, CtaGroup, MmaF16BF16Op, OperandSource, SmemLayoutAtomKind};
+use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_smem_layout_c};
 
 const TILER: (usize, usize, usize) = (128, 256, 64);
 

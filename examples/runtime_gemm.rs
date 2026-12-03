@@ -27,7 +27,7 @@
 //!
 //! Run with `cargo run --release --example runtime_gemm`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 const BM: usize = 128;
 const BN: usize = 128;

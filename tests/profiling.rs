@@ -7,7 +7,7 @@ mod iket_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use iket_kernels::*;
 
 fn build_panic(f: impl FnOnce()) -> String {

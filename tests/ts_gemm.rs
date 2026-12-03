@@ -27,8 +27,8 @@
 #[path = "../examples/ts_gemm_simple.rs"]
 mod ts_gemm_simple;
 
-use cute::prelude::*;
-use cute::task_scheduling::*;
+use cute_rs::prelude::*;
+use cute_rs::task_scheduling::*;
 use ts_gemm_simple as g;
 
 #[test]

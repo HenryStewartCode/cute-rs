@@ -11,7 +11,7 @@
 mod abi_kernels;
 
 use abi_kernels::*;
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
     let e = std::panic::catch_unwind(f).expect_err("the build should fail");

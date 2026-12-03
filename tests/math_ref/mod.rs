@@ -1,4 +1,4 @@
-//! A high-precision reference for `cute::math`: double-double arithmetic
+//! A high-precision reference for `cute_rs::math`: double-double arithmetic
 //! (about 106 bits) with a separate exponent, so that results far outside
 //! the f64 range (`exp(-800)`, `erfc(27)`) keep their full precision.
 //!

@@ -64,8 +64,8 @@
 //!
 //! Run with `cargo run --example rmsnorm_cluster` (on the simulator).
 
-use cute::memory::{SmemAllocator, SmemPartition};
-use cute::prelude::*;
+use cute_rs::memory::{SmemAllocator, SmemPartition};
+use cute_rs::prelude::*;
 
 // =============================================================================
 // Predicate Utility

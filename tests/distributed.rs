@@ -12,9 +12,9 @@ mod all_reduce;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::ir::MultimemType;
-use cute::prelude::*;
-use cute::utils::distributed::*;
+use cute_rs::ir::MultimemType;
+use cute_rs::prelude::*;
+use cute_rs::utils::distributed::*;
 
 fn panic_message(f: impl FnOnce()) -> String {
     let e = catch_unwind(AssertUnwindSafe(f)).expect_err("expected a panic");
@@ -83,7 +83,7 @@ fn multimem_f32_reduces_every_replica_and_stores_to_all() {
 
 #[test]
 fn ld_reduce_types_accumulate_and_round() {
-    use cute::sim::multimem_ld_reduce_word as ld_reduce_word;
+    use cute_rs::sim::multimem_ld_reduce_word as ld_reduce_word;
     // Float16 accumulates in Float32: 2048 + 1 + 1 is 2050 (in Float16 steps it would stay 2048).
     let h = |x: f32| F16::from_f32(x).0 as u32;
     let w = |a: u32, b: u32| a | b << 16;
@@ -99,7 +99,7 @@ fn ld_reduce_types_accumulate_and_round() {
 
 #[test]
 fn ld_reduce_nan_is_canonical() {
-    use cute::sim::multimem_ld_reduce_word as ld_reduce_word;
+    use cute_rs::sim::multimem_ld_reduce_word as ld_reduce_word;
     // Two H100s (driver 595) return the positive all-ones NaN, whatever the payloads and
     // signs, for NaN inputs and for +inf plus -inf; the simulator used to keep the payload.
     let f = |x: u32| ld_reduce_word(MultimemType::F32, &[x, 0xff80_0000]);
@@ -126,7 +126,7 @@ fn ld_reduce_dispatch_and_types_in_the_simulator() {
         let b = param_tensor_multicast::<BF16>("b", Layout::col_major(256));
         let out = param_tensor::<i32>("out", Layout::col_major(32 * 8));
         let t = thread_idx().x;
-        let hs = multimem_ld_reduce(&h.ptr().offset(t * 8), cute::ir::DType::F16, 8);
+        let hs = multimem_ld_reduce(&h.ptr().offset(t * 8), cute_rs::ir::DType::F16, 8);
         let bs = multimem_ld_reduce_4xbf16(&b.ptr().offset(t * 4 + 128));
         for (k, v) in hs.into_iter().chain(bs).enumerate() {
             out.store(t * 8 + k as i32, v);
@@ -322,14 +322,14 @@ fn diagnostics() {
     let msg = panic_message(|| {
         Kernel::build("mm_dispatch_type", || {
             let p = param_tensor_multicast::<i32>("p", Layout::col_major(32));
-            let _ = multimem_ld_reduce(&p.ptr(), cute::ir::DType::I32, 4);
+            let _ = multimem_ld_reduce(&p.ptr(), cute_rs::ir::DType::I32, 4);
         });
     });
     assert!(msg.contains("multimem_ld_reduce has no Int32 variant") || msg.contains("has no i32 variant"), "{msg}");
     let msg = panic_message(|| {
         Kernel::build("mm_dispatch_count", || {
             let p = param_tensor_multicast::<f32>("p", Layout::col_major(32));
-            let _ = multimem_ld_reduce(&p.ptr(), cute::ir::DType::F32, 3);
+            let _ = multimem_ld_reduce(&p.ptr(), cute_rs::ir::DType::F32, 3);
         });
     });
     assert!(msg.contains("multimem_ld_reduce of 3"), "{msg}");

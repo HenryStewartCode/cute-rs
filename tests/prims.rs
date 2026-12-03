@@ -4,8 +4,8 @@
 //! simulator, in the PTX, and (with `--features cuda`) on a GPU. The bit-level field
 //! tests are the unit tests in `src/prims/descriptors.rs`.
 
-use cute::prelude::*;
-use cute::prims::*;
+use cute_rs::prelude::*;
+use cute_rs::prims::*;
 
 fn panic_text(f: impl FnOnce()) -> String {
     let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("expected a panic");
@@ -74,7 +74,7 @@ fn descriptor_kernel(arch: Arch) -> Kernel {
             out.store(3, d.advance_start_address(inc).unwrap().value());
             out.store(4, d.start_address().value());
             let i = Tcgen05InstrDesc::for_mma(
-                cute::ir::UmmaDataKind::F16,
+                cute_rs::ir::UmmaDataKind::F16,
                 DType::F16,
                 DType::F16,
                 DType::F32,
@@ -324,7 +324,7 @@ fn swizzle_alignment_diagnostics() {
 #[cfg(feature = "cuda")]
 #[test]
 fn swizzled_loads_and_stores_on_the_gpu() {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     let ctx = match CudaContext::new(0) {
         Ok(c) => c,
         Err(e) => return eprintln!("skipping: {e}"),

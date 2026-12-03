@@ -78,16 +78,16 @@
 #[path = "hopper_persistent_gemm.rs"]
 mod hopper_persistent_gemm;
 
-use cute::cpasync;
-use cute::pipeline::{
+use cute_rs::cpasync;
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineBarriers, PipelineState, PipelineTmaAsync,
     PipelineTmaAsyncOptions, PipelineTmaStore, PipelineUserType, make_pipeline_state, pipeline_init_arrive,
     pipeline_init_wait,
 };
-use cute::prelude::*;
-use cute::utils::StaticPersistentTileScheduler;
-use cute::utils::sm90;
-use cute::warpgroup::{self};
+use cute_rs::prelude::*;
+use cute_rs::utils::StaticPersistentTileScheduler;
+use cute_rs::utils::sm90;
+use cute_rs::warpgroup::{self};
 
 // Re-exported for the tests.
 #[allow(unused_imports)]
@@ -207,10 +207,10 @@ impl HopperFP8WarpSpecialized2xAccGemmKernel {
                 let d = param_tensor_aligned::<C>("d", tensor_layout(&mi, &ni), 16);
                 let scale_a = param_tensor_aligned::<f32>("scale_a", Layout::col_major(1usize), 16);
                 let scale_b = param_tensor_aligned::<f32>("scale_b", Layout::col_major(1usize), 16);
-                let sched = cute::utils::PersistentTileSchedulerParams::param(
+                let sched = cute_rs::utils::PersistentTileSchedulerParams::param(
                     "sched",
                     [g.base.cluster_shape_mn.0, g.base.cluster_shape_mn.1, 1],
-                    cute::utils::PersistentTileSchedulerOptions {
+                    cute_rs::utils::PersistentTileSchedulerOptions {
                         swizzle_size: g.swizzle_size,
                         raster_along_m: g.raster_along_m,
                     },
@@ -228,7 +228,7 @@ impl HopperFP8WarpSpecialized2xAccGemmKernel {
         d: &Tensor<C>,
         scale_a: &Tensor<f32>,
         scale_b: &Tensor<f32>,
-        sched: &cute::utils::PersistentTileSchedulerParams,
+        sched: &cute_rs::utils::PersistentTileSchedulerParams,
     ) {
         let g = &self.gemm.base;
         let (a_smem_layout_staged, b_smem_layout_staged, epi_smem_layout_staged) =
@@ -298,7 +298,7 @@ impl HopperFP8WarpSpecialized2xAccGemmKernel {
         a_smem_layout_staged: &ComposedLayout,
         b_smem_layout_staged: &ComposedLayout,
         epi_smem_layout_staged: &ComposedLayout,
-        tile_sched_params: &cute::utils::PersistentTileSchedulerParams,
+        tile_sched_params: &cute_rs::utils::PersistentTileSchedulerParams,
     ) {
         type A = F8E4M3FN;
         type B = F8E4M3FN;
@@ -743,7 +743,7 @@ impl HopperFP8WarpSpecialized2xAccGemmKernel {
 
     /// `HardwareInfo().get_max_active_clusters(cluster size)` on device 0.
     #[cfg(feature = "cuda")]
-    pub fn max_active_clusters_on_device(&self) -> Result<u32, cute::cuda::CudaError> {
+    pub fn max_active_clusters_on_device(&self) -> Result<u32, cute_rs::cuda::CudaError> {
         self.gemm.max_active_clusters_on_device()
     }
 

@@ -528,7 +528,7 @@ impl BarrierRedKind {
     }
 }
 
-/// The extra mbarrier operations of `cute::prims`
+/// The extra mbarrier operations of `cute_rs::prims`
 /// ([`Op::MbarrierExt`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MbarrierExtKind {
@@ -586,7 +586,7 @@ impl MbarrierExtKind {
     }
 }
 
-/// The per-thread markers and hints of `cute::prims`
+/// The per-thread markers and hints of `cute_rs::prims`
 /// ([`Op::PrimMarker`]), which the simulator counts and otherwise skips.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum PrimMarker {

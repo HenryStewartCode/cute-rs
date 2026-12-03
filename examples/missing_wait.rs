@@ -13,7 +13,7 @@
 //! cargo run --example missing_wait
 //! ```
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Stage `src` through shared memory, then have every thread store a value that its
 /// neighbour staged.

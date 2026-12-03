@@ -10,8 +10,8 @@
 mod tma_atom_cases;
 mod tma_kernels;
 
-use cute::cuda::{CUDA_ERROR_INVALID_VALUE, CUDA_ERROR_NOT_SUPPORTED, CudaContext, DeviceArg};
-use cute::prelude::*;
+use cute_rs::cuda::{CUDA_ERROR_INVALID_VALUE, CUDA_ERROR_NOT_SUPPORTED, CudaContext, DeviceArg};
+use cute_rs::prelude::*;
 use tma_kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -202,7 +202,7 @@ fn hidden_and_host_bound_tensor_maps_launch() {
     let buf = ctx.alloc_bytes(256 * 64 * 2).unwrap();
     let map = create_tensor_map_tiled(
         buf.as_raw(),
-        cute::ir::DType::F16,
+        cute_rs::ir::DType::F16,
         &[256, 64],
         &[32],
         &[64, 16],

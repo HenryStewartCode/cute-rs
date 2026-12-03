@@ -24,8 +24,8 @@ mod ts_copy_grid_stride;
 mod ts_copy_persistent_skip_tile;
 mod ts_kernels;
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 use ts_kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {

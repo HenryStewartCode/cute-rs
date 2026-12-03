@@ -5,8 +5,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
-use cute::tensor::{gather, scatter};
+use cute_rs::prelude::*;
+use cute_rs::tensor::{gather, scatter};
 
 mod feature_kernels;
 

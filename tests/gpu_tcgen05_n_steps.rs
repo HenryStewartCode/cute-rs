@@ -75,10 +75,10 @@
 #[path = "support/gpu_device.rs"]
 mod gpu_device;
 
-use cute::prelude::*;
-use cute::prims::*;
-use cute::tcgen05::{self, CtaGroup, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaMXF8F6F4Op, OperandSource};
-use cute::tcgen05::{Repetition, St32x32bOp};
+use cute_rs::prelude::*;
+use cute_rs::prims::*;
+use cute_rs::tcgen05::{self, CtaGroup, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaMXF8F6F4Op, OperandSource};
+use cute_rs::tcgen05::{Repetition, St32x32bOp};
 
 const LANE: i32 = 1 << 16;
 /// TMEM columns allocated (D from column 0, the staged image at `A_COL`).

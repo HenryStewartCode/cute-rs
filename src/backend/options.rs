@@ -95,7 +95,7 @@ impl std::error::Error for OptionError {}
 /// as `Kernel::run_cuda` (feature `cuda`) does.
 ///
 /// ```
-/// use cute::{Arch, CompileOptions};
+/// use cute_rs::{Arch, CompileOptions};
 ///
 /// let typed = CompileOptions::new().gpu_arch(Arch::Sm80).opt_level(2).generate_line_info(true);
 /// let parsed = CompileOptions::parse("--gpu-arch sm_80 --opt-level 2 --generate-line-info").unwrap();
@@ -645,7 +645,7 @@ impl CompileOptions {
     /// `CUTE_DSL_COMPILER_OPT`). Later options override earlier ones.
     ///
     /// ```
-    /// use cute::{Arch, CompileOptions};
+    /// use cute_rs::{Arch, CompileOptions};
     ///
     /// let o = CompileOptions::parse("--opt-level=1 cubin-chip=sm_86 preserve-line-info").unwrap();
     /// assert_eq!((o.get_opt_level(), o.get_gpu_arch(), o.get_generate_line_info()), (Some(1), Some(Arch::Sm86), Some(true)));

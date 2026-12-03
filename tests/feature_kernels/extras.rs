@@ -5,7 +5,7 @@
 //! gather through a composed layout with a closure inner, held to plain
 //! Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

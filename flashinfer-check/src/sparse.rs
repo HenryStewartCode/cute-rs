@@ -7,7 +7,7 @@ use flashinfer::sparse::Problem;
 use flashinfer::sparse::gpu::{Kernels, launch};
 
 use crate::case::{Case, Gpu, Res, Tensor};
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 fn f16s(t: &Tensor) -> Vec<F16> {
     t.f32s().into_iter().map(F16::from_f32).collect()

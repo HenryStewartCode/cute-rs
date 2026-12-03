@@ -25,19 +25,19 @@
 use std::io::Write;
 use std::sync::OnceLock;
 
-use cute::atom::copy::{CopyArgs, CopyAtom, CopyOp};
-use cute::cpasync::{self, Im2colOptions};
-use cute::nvgpu::OperandMajorMode;
-use cute::nvgpu::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom_dtype};
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Ld32x32bOp, OperandSource, make_tmem_copy};
-use cute::tensor::Ident;
-use cute::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
+use cute_rs::atom::copy::{CopyArgs, CopyAtom, CopyOp};
+use cute_rs::cpasync::{self, Im2colOptions};
+use cute_rs::nvgpu::OperandMajorMode;
+use cute_rs::nvgpu::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom_dtype};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Ld32x32bOp, OperandSource, make_tmem_copy};
+use cute_rs::tensor::Ident;
+use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 
 use crate::ill_posed::Class;
-use cute::tensor::SmemLayout;
-use cute::tma::TmaDesc;
-use cute::{
+use cute_rs::tensor::SmemLayout;
+use cute_rs::tma::TmaDesc;
+use cute_rs::{
     BF16, ComposedLayout, F8E4M3FN, F16, IndexExpr, Numeric, Tiler, Toolchain, Tree, alloc_smem, copy_aux,
     tile_to_shape_swizzled_ordered,
 };
@@ -63,7 +63,7 @@ macro_rules! with_type {
                 $body
             }
             DType::TF32 => {
-                type $t = cute::TF32;
+                type $t = cute_rs::TF32;
                 $body
             }
             DType::F8E4M3FN => {
@@ -190,7 +190,7 @@ fn reduction_takes(kind: &str, dtype: &str) -> bool {
 }
 
 /// CuTe DSL's name of a tensor map's data type, as its TMA atoms print it (`tma_format`).
-fn format_name(t: cute::tma::TensorMapDataType) -> String {
+fn format_name(t: cute_rs::tma::TensorMapDataType) -> String {
     match t.name() {
         "uint8" => "U8".into(),
         "uint16" => "U16".into(),
@@ -386,7 +386,7 @@ fn desc_text(d: &TmaDesc) -> String {
 }
 
 /// The descriptor an atom's launch encodes (at an aligned address; the extents are static).
-fn atom_desc(spec: &cute::tma::TmaDescSpec) -> TmaDesc {
+fn atom_desc(spec: &cute_rs::tma::TmaDescSpec) -> TmaDesc {
     spec.evaluate(1 << 20, &|_| None).unwrap_or_else(|e| panic!("{e}"))
 }
 

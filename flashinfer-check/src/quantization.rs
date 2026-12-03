@@ -2,7 +2,7 @@
 
 //! `flashinfer::quantization` on the inputs of `reference/cases_quantization.py`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::norm::Dtype;
 use flashinfer::quantization::{GroupQuantProblem, Order, Out8, QuantMode, THREADS, pack_kernel, segment_kernel};
 
@@ -33,7 +33,7 @@ fn run_pack(gpu: &Gpu, case: &Case) -> Res<()> {
         ];
         let cfg = LaunchConfig::new([n.div_ceil(8 * THREADS).max(1) as u32, 1, 1], [THREADS as u32, 1, 1]);
         let args = launch(gpu, &pack_kernel(order), cfg, args)?;
-        return case.write("out", &cute::host::arg_bytes(&args[1]));
+        return case.write("out", &cute_rs::host::arg_bytes(&args[1]));
     }
     // `output_indptr` is the prefix sum of `ceil(len / 8)`: the port takes it as an input,
     // FlashInfer returns it, so compute it from the same indptr.
@@ -51,7 +51,7 @@ fn run_pack(gpu: &Gpu, case: &Case) -> Res<()> {
     ];
     let cfg = LaunchConfig::new([(indptr.len() - 1).max(1) as u32, 1, 1], [THREADS as u32, 1, 1]);
     let args = launch(gpu, &segment_kernel(order), cfg, args)?;
-    case.write("out", &cute::host::arg_bytes(&args[1]))?;
+    case.write("out", &cute_rs::host::arg_bytes(&args[1]))?;
     let bytes: Vec<u8> = match case.ref_dtype("new_indptr") {
         "int32" => out_indptr.iter().flat_map(|v| v.to_le_bytes()).collect(),
         "int64" => out_indptr.iter().flat_map(|&v| (v as i64).to_le_bytes()).collect(),
@@ -79,5 +79,5 @@ fn run_group_quant(gpu: &Gpu, case: &Case) -> Res<()> {
     p.eps = case.float("eps") as f32;
     let args = launch(gpu, &p.kernel(), p.launch(), p.args())?;
     case.write("q", &p.out_bytes(&args[1]))?;
-    case.write("s", &cute::host::arg_bytes(&args[2]))
+    case.write("s", &cute_rs::host::arg_bytes(&args[2]))
 }

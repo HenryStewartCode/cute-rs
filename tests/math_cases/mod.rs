@@ -1,4 +1,4 @@
-//! The `cute::math` functions under test: their inputs, high-precision
+//! The `cute_rs::math` functions under test: their inputs, high-precision
 //! references (`math_ref`) and error bounds. `tests/math.rs` holds the
 //! simulator to the references; `tests/gpu.rs` holds the GPU to the
 //! simulator (precise mode, bit for bit) and to the references (fast mode).
@@ -6,7 +6,7 @@
 // Shared by several test binaries; each uses part of it.
 #![allow(dead_code)]
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::math_ref::{
     self as r, BF16 as BF16_FORMAT, Big, Dd, F16 as F16_FORMAT, F32, F64, Format, Want, round_to_format,
@@ -27,7 +27,7 @@ pub fn libm_erfc(x: f64) -> f64 {
     unsafe { erfc(x) }
 }
 
-/// The floating-point types `cute::math` covers.
+/// The floating-point types `cute_rs::math` covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ty {
     F16,
@@ -171,7 +171,7 @@ fn lg2_error(x: f64) -> f64 {
     if x > 0.5 && x < 2.0 { 2f64.powi(-22) } else { 2f64.powi(-22) * x.log2().abs() }
 }
 
-/// The fast-mode bounds that `cute::math`'s documentation states.
+/// The fast-mode bounds that `cute_rs::math`'s documentation states.
 pub mod fast {
     use super::*;
 

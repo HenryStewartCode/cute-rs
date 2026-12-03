@@ -17,8 +17,8 @@ mod feature_kernels;
 mod grouped_gemm;
 mod grouped_kernels;
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 use grouped_kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {

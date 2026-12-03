@@ -19,11 +19,11 @@
 //! the PTX ISA forbids, the atoms' 2-CTA split, and the sm_100a PTX (assembled by `ptxas`
 //! when it is on PATH).
 
-use cute::cpasync;
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::prelude::*;
-use cute::tcgen05::{self, CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition};
-use cute::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
+use cute_rs::cpasync;
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{self, CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition};
+use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 
 /// K of the tile: four k-blocks of 16.
 const K: usize = 64;
@@ -367,8 +367,8 @@ fn pair_tiled_mma_partitions_halves() {
 #[test]
 fn pair_kernels_need_sm100a() {
     let kernel = pair_kernel::<F16>("pair_target", 256, 128, Fault::None);
-    cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("tcgen05") && e.contains("sm_90a"), "{e}");
 }
 

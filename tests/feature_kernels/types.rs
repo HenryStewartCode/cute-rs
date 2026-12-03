@@ -2,7 +2,7 @@
 //! TFloat32 fragments, implicit promotion, the FP8 and scale-factor
 //! conversions, Int4 and the 128-bit integers.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, T, launch};
 

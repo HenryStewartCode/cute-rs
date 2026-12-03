@@ -5,8 +5,8 @@
 
 pub mod schedulers;
 
-use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions, PipelineEmpty};
-use cute::prelude::*;
+use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions, PipelineEmpty};
+use cute_rs::prelude::*;
 
 /// Stages of [`token_kernel`]'s ring: few, so that each side often finds
 /// the other behind.

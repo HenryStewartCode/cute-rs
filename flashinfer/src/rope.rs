@@ -47,7 +47,7 @@
 //! Not covered: strided (non-contiguous) q/k, head dims other
 //! than 64/128 for RoPE, the `pos_ids`-free and quantising variants, HND layout.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Elements per thread (16 bytes of a 16-bit float).
 pub const VEC: usize = 8;
@@ -593,10 +593,10 @@ pub fn freq_kernel<T: Half, I: IndexType>(
                 let e: Int32 =
                     if interleave { tx * (VEC as i32 / 2) + i / 2 } else { (tx * VEC as i32) % (rbx * 4) + i };
                 let expo = (e * 2).to::<f32>() / rotary_dim as f32;
-                let f = cute::math::pow(rcp_theta, expo, true);
+                let f = cute_rs::math::pow(rcp_theta, expo, true);
                 let smooth = fmax(0.0f32, fmin(1.0f32, f * smooth_a + smooth_b));
                 let f = (smooth * -1.0f32 + 1.0f32) * (f * rcp_scale) + smooth * f;
-                let (s, c) = cute::math::sincos(pos * f, true);
+                let (s, c) = cute_rs::math::sincos(pos * f, true);
                 cos.push(c);
                 sin.push(s);
             }
@@ -947,9 +947,9 @@ pub fn simulate_append<T: CacheElem>(p: &AppendProblem<T>, grid_x: usize) -> usi
 pub mod gpu {
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{
         AppendProblem, CacheElem, FreqConfig, Half, IndexType, Problem, Variant, ap, append_kernel, append_vec, bdx,
@@ -969,7 +969,7 @@ pub mod gpu {
     fn upload<'c>(
         ctx: &'c CudaContext,
         host: &[KernelArg],
-    ) -> Result<Vec<Option<cute::cuda::DeviceBuffer<'c>>>, Box<dyn Error>> {
+    ) -> Result<Vec<Option<cute_rs::cuda::DeviceBuffer<'c>>>, Box<dyn Error>> {
         host.iter()
             .map(|a| match a {
                 KernelArg::ScalarI32(_) | KernelArg::ScalarF32(_) | KernelArg::Scalar { .. } => Ok(None),
@@ -978,7 +978,7 @@ pub mod gpu {
             .collect()
     }
 
-    fn device_args<'a>(host: &[KernelArg], bufs: &'a [Option<cute::cuda::DeviceBuffer<'_>>]) -> Vec<DeviceArg<'a>> {
+    fn device_args<'a>(host: &[KernelArg], bufs: &'a [Option<cute_rs::cuda::DeviceBuffer<'_>>]) -> Vec<DeviceArg<'a>> {
         host.iter()
             .zip(bufs)
             .map(|(a, b)| match b {
@@ -1048,7 +1048,7 @@ pub mod gpu {
         let args = device_args(&host, &bufs);
         let cfg = LaunchConfig::new(pl.grid, pl.block);
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(kk, f, cfg).stream(s).args(&args).submit()?;
             Ok(())
         };
@@ -1145,7 +1145,7 @@ pub mod gpu {
         let args = device_args(&host, &bufs);
         let cfg = LaunchConfig::new(pl.grid, pl.block);
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(kk, f, cfg).stream(s).args(&args).submit()?;
             Ok(())
         };
@@ -1217,7 +1217,7 @@ pub mod gpu {
         let args = device_args(&host, &bufs);
         let cfg = p.launch(ks.grid(p.nnz()));
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&ks.kernel.0, &ks.kernel.1, cfg).stream(s).args(&args).submit()?;
             Ok(())
         };

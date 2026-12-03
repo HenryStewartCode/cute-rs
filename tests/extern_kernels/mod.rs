@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::ffi::{AddressSpace, BitCode};
-use cute::prelude::*;
+use cute_rs::ffi::{AddressSpace, BitCode};
+use cute_rs::prelude::*;
 
 pub const N: usize = 64;
 
@@ -88,7 +88,7 @@ pub fn axpy_caller() -> Kernel {
         let a = param_scalar::<f32>("a");
         let t = thread_idx().x;
         let r = f.call(&[a.into(), x.load(t).into(), y.load(t).into()]).expect("a result");
-        x.store(t, cute::CallArg::Value(r).value::<f32>());
+        x.store(t, cute_rs::CallArg::Value(r).value::<f32>());
         g.call(&[(&x.ptr().offset(t)).into(), 0.5f32.into_value().into()]);
     })
 }

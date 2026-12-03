@@ -16,7 +16,7 @@
 //! mbarrier hand-off, scalar members stored with conversion, and a union
 //! written through one member and read through others.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, T, bounded_spin, check_no_spin_gave_up, launch};
 

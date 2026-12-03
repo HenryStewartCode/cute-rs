@@ -1,11 +1,11 @@
 //! PipelineTmaAsync and PipelineTmaStore: misuse diagnostics.
 
 use super::build_panic;
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineTmaAsync, PipelineTmaAsyncOptions, PipelineTmaStore, TmaStoreFence,
     pipeline_init_arrive, pipeline_init_wait,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// K tiles of the hand-offs.
 const TILES: i32 = 4;
@@ -188,7 +188,7 @@ fn store_epilogue(acquire: bool, tail: bool) -> Kernel {
                 s.store((idx / 16, idx % 16, st), (j * 256 + idx).to::<f32>());
             });
             fence_view_async_shared();
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
             if_(warp_idx().eq(0), || {
                 copy(&atom, &ts.slice((.., st)), &tg.slice((.., j)));
                 pipeline.producer_commit();
@@ -196,7 +196,7 @@ fn store_epilogue(acquire: bool, tail: bool) -> Kernel {
                     pipeline.producer_acquire();
                 }
             });
-            cute::pipeline::sync(1);
+            cute_rs::pipeline::sync(1);
         });
         if tail {
             if_(warp_idx().eq(0), || pipeline.producer_tail());

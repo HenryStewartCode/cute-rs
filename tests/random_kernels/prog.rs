@@ -10,8 +10,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::panic::Location;
 
-use cute::ir::*;
-use cute::sim::KernelArg;
+use cute_rs::ir::*;
+use cute_rs::sim::KernelArg;
 
 /// How strictly a slot's value is compared when the device and the simulator disagree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -138,8 +138,8 @@ impl Prog {
         p
     }
 
-    pub fn cfg(&self) -> cute::sim::LaunchConfig {
-        cute::sim::LaunchConfig::new(self.grid, self.block)
+    pub fn cfg(&self) -> cute_rs::sim::LaunchConfig {
+        cute_rs::sim::LaunchConfig::new(self.grid, self.block)
     }
 
     pub fn block_threads(&self) -> usize {
@@ -439,7 +439,7 @@ pub fn show(ty: DType, bits: u128) -> String {
     match ty {
         DType::F32 => format!("{hex} ({:e})", f32::from_bits(bits as u32)),
         DType::F64 => format!("{hex} ({:e})", f64::from_bits(bits as u64)),
-        DType::F16 => format!("{hex} ({:e})", cute::F16(bits as u16).to_f32()),
+        DType::F16 => format!("{hex} ({:e})", cute_rs::F16(bits as u16).to_f32()),
         DType::BF16 => format!("{hex} ({:e})", f32::from_bits((bits as u32) << 16)),
         DType::Bool => format!("{}", bits & 1 != 0),
         t if t.is_signed() => {

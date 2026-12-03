@@ -45,8 +45,8 @@ pub enum PipelineUserType {
 /// static.
 ///
 /// ```
-/// use cute::pipeline::{PipelineUserType, make_pipeline_state};
-/// use cute::prelude::*;
+/// use cute_rs::pipeline::{PipelineUserType, make_pipeline_state};
+/// use cute_rs::prelude::*;
 ///
 /// let kernel = Kernel::builder("ring").block_dim([32, 1, 1]).build(|| {
 ///     let out = param_tensor::<i32>("out", Layout::col_major(3));

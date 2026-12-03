@@ -16,8 +16,8 @@
 //! E5M2. Plus the build-time checks, the targets, and the sm_100a PTX (assembled by `ptxas`
 //! when it is on PATH).
 
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF8F6F4Op, MmaI8Op, MmaTF32Op, OperandSource, Pack, Repetition,
     SmemLayoutAtomKind, make_tmem_copy,
 };
@@ -359,7 +359,7 @@ fn f8f6f4_fp4_fp6_under_the_blackwell_model_keeps_the_order_of_k() {
     let (av, bv) = (small_halves(64 * 64, 5), small_halves(64 * 64, 7));
     let (a_img, b_img) = (Fmt::E2M1.image(&av), Fmt::E3M2.image(&bv));
     let mut args = vec![KernelArg::buffer(&a_img), KernelArg::buffer(&b_img), KernelArg::buffer(&vec![0f32; 64 * 64])];
-    let opts = SimOptions { mma_model: cute::sim::MmaModel::Blackwell, ..SimOptions::default() };
+    let opts = SimOptions { mma_model: cute_rs::sim::MmaModel::Blackwell, ..SimOptions::default() };
     kernel.simulate_with(LaunchConfig::new([1, 1, 1], [128, 1, 1]), &mut args, &opts).unwrap();
     let want = reference(|r, kk| av[r * 64 + kk], |c, kk| bv[c * 64 + kk], (64, 64, 64, 32), |x| x);
     assert_eq!(args[2].to_vec::<f32>(), want);
@@ -667,7 +667,7 @@ fn targets_of_the_kinds() {
         tile,
         Arch::Sm100a,
     );
-    let check = |k: &Kernel, a: Arch| cute::validate::check_target(k.ir(), a);
+    let check = |k: &Kernel, a: Arch| cute_rs::validate::check_target(k.ir(), a);
     for k in [&tf32, &f8] {
         for a in [Arch::Sm100a, Arch::Sm100f, Arch::Sm110a, Arch::Sm110f] {
             check(k, a).unwrap_or_else(|e| panic!("{}: {a:?}: {e}", k.ir().name));

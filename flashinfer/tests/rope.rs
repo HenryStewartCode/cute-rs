@@ -3,7 +3,7 @@
 //! RoPE with a cos/sin cache and the paged-KV append on the simulator (with cute-rs's race
 //! checks) against f64 / exact references; the launch planner; and the lowered PTX.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::rope::*;
 
 fn check_rope<T: Half, I: IndexType>(head_dim: usize, interleave: bool, nnz: usize, nq: usize, nk: usize) {

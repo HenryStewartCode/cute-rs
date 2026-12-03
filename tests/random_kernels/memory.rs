@@ -10,7 +10,7 @@
 //! counts) and waited on with `test_wait` and `try_wait`, in phases the kernel completes or
 //! leaves incomplete.
 
-use cute::ir::*;
+use cute_rs::ir::*;
 
 use super::prog::{Slot, Tol};
 use super::scalar::{FLOATS, Gen, INTS};
@@ -316,7 +316,7 @@ impl Gen<'_> {
                         // BFloat16 holds the integers to 256 exactly: the counters start at
                         // zero and the threads (at most 256) add 0 or 1.
                         DType::BF16 => 0,
-                        _ => cute::F16::from_f32(k as f32).0 as u128,
+                        _ => cute_rs::F16::from_f32(k as f32).0 as u128,
                     }
                 } else {
                     values::input_bits(ty, self.rng)

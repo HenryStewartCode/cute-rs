@@ -20,13 +20,13 @@
 //! unordered copy, and the PTX (sm_100a through `ptxas` when it is on PATH; sm_103a only
 //! through mlir-opt).
 
-use cute::block::block_copy;
-use cute::prelude::*;
-use cute::tcgen05::{
+use cute_rs::block::block_copy;
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{
     self, Cp2x64x128b0123Op, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
     OperandSource, Repetition, SM103MmaMXF4NVF4Op, SM103MmaMXF4Op, SmemLayoutAtomKind,
 };
-use cute::utils::sm100::{make_blockscaled_trivial_tiled_mma, sm103_make_blockscaled_trivial_tiled_mma};
+use cute_rs::utils::sm100::{make_blockscaled_trivial_tiled_mma, sm103_make_blockscaled_trivial_tiled_mma};
 
 #[cfg(feature = "cuda")]
 #[path = "support/gpu_device.rs"]
@@ -210,7 +210,7 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
             (Layout::col_major(1), Layout::col_major(1))
         };
         let sf_cols = if lib_sf {
-            let cols = |l: &Layout| cute::memory::compute_tmem_cols_from_layout(l, S::DTYPE);
+            let cols = |l: &Layout| cute_rs::memory::compute_tmem_cols_from_layout(l, S::DTYPE);
             (cols(&tsfa_l), cols(&tsfb_l))
         } else {
             (4 * kt, 4 * kt)
@@ -747,7 +747,7 @@ fn the_dispatchers_pick_the_block_scaled_operations() {
     use OperandMajorMode::{K, MN};
     let (one, two, s) = (CtaGroup::ONE, CtaGroup::TWO, OperandSource::SMEM);
     let kind = |t: &TiledMma| match t.atom().op() {
-        cute::MmaOp::Sm100(k) => k,
+        cute_rs::MmaOp::Sm100(k) => k,
         other => panic!("{other:?}"),
     };
     let fp4 = DType::F4E2M1FN;
@@ -851,7 +851,7 @@ fn k96_mma_only(name: &str) -> Kernel {
 
 #[test]
 fn targets_of_the_block_scaled_kinds() {
-    let check = |k: &Kernel, a: Arch| cute::validate::check_target(k.ir(), a);
+    let check = |k: &Kernel, a: Arch| cute_rs::validate::check_target(k.ir(), a);
     let mxf8 = ptx_kernel("t_mxf8f6f4", 0, Arch::Sm100a);
     let mxf4 = ptx_kernel("t_mxf4", 1, Arch::Sm100a);
     let nvf4 = ptx_kernel("t_nvf4", 2, Arch::Sm100a);
@@ -918,7 +918,7 @@ fn block_scaled_ptx() {
 }
 
 // The SM100 shared-memory and TMEM scale-factor layouts of
-// cute::utils (make_smem_layout_sfa/sfb, make_tmem_layout_sfa/sfb), checked here against
+// cute_rs::utils (make_smem_layout_sfa/sfb, make_tmem_layout_sfa/sfb), checked here against
 // the placements written out by hand; examples/blackwell_nvfp4_gemm.rs checks them on
 // the simulator end to end.
 

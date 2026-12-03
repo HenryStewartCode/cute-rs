@@ -4,7 +4,7 @@
 //! `basic_copy_if` of runtime size, `domain_offset` by a negative runtime
 //! amount and `elem_less` against launch-time extents.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::{Case, T, launch};
 

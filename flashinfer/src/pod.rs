@@ -37,7 +37,7 @@
 //! window, ALiBi, custom mask) and no FP8 cache, though the prefill body has them; the
 //! prefill and decode must share the head counts (as FlashInfer asserts).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use crate::prefill::{self, CtaCoords, KernelSpec, Params, Plan};
 
@@ -342,9 +342,9 @@ pub mod gpu {
     use std::error::Error;
     use std::rc::Rc;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{HALF_ARGS, Outputs, Plans, PodSpec, Problem, kernel};
     use crate::prefill;
@@ -452,7 +452,7 @@ pub mod gpu {
         let halves = [(&p.prefill, &plans.prefill, super::p::PREFILL), (&p.decode, &plans.decode, super::p::DECODE)];
         let margs: Vec<Vec<DeviceArg>> = halves.iter().map(|(h, _, base)| merge_args(*base, h)).collect();
         let merge = &ks.prefill.merge;
-        let merges = |s: &cute::cuda::CudaStream<'_>| -> Result<(), Box<dyn Error>> {
+        let merges = |s: &cute_rs::cuda::CudaStream<'_>| -> Result<(), Box<dyn Error>> {
             for ((h, plan, _), ma) in halves.iter().zip(&margs) {
                 if plan.split {
                     ctx.launch_builder(&merge.0, &merge.1, h.merge_launch()).stream(s).args(ma).submit()?;
@@ -460,7 +460,7 @@ pub mod gpu {
             }
             Ok(())
         };
-        let mut pod = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut pod = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&loaded.0, &loaded.1, p.launch(plans)).stream(s).args(&args).submit()?;
             merges(s)
         };
@@ -483,7 +483,7 @@ pub mod gpu {
                 let pod_t = benchmark(&stream, &opts, &mut pod)?;
                 let kp = ks.prefill.get(&spec.prefill)?;
                 let kd = ks.prefill.get(&spec.decode)?;
-                let two = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+                let two = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
                     for ((h, plan, base), k) in halves.iter().zip([&kp, &kd]) {
                         ctx.launch_builder(&k.0, &k.1, h.launch(plan))
                             .stream(s)

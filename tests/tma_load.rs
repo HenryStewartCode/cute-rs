@@ -6,7 +6,7 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Every TMA load kernel under the built-in schedules and 8 seeded ones with random
 /// completion: each matches plain Rust, and the report counts its TMA loads.
@@ -56,7 +56,7 @@ fn expect_build_panic(body: impl FnOnce() + 'static, want: &[&str]) {
 /// The 128-byte-swizzled 64x64 f16 tile of the single-tile kernels.
 fn sw128_tile() -> ComposedLayout {
     tile_to_shape_swizzled(
-        &cute::warpgroup::make_smem_layout_atom::<F16>(cute::warpgroup::SmemLayoutAtomKind::K_SW128),
+        &cute_rs::warpgroup::make_smem_layout_atom::<F16>(cute_rs::warpgroup::SmemLayoutAtomKind::K_SW128),
         (64, 64),
     )
 }
@@ -64,7 +64,7 @@ fn sw128_tile() -> ComposedLayout {
 /// The unswizzled (16-byte interleaved) 64x64 f16 tile.
 fn inter_tile() -> ComposedLayout {
     tile_to_shape_swizzled(
-        &cute::warpgroup::make_smem_layout_atom::<F16>(cute::warpgroup::SmemLayoutAtomKind::K_INTER),
+        &cute_rs::warpgroup::make_smem_layout_atom::<F16>(cute_rs::warpgroup::SmemLayoutAtomKind::K_INTER),
         (64, 64),
     )
 }

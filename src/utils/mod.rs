@@ -22,7 +22,7 @@ pub mod sm90;
 /// [`crate::block`].
 pub mod block {
     /// The deprecated spelling of [`crate::block::block_copy`].
-    #[deprecated(note = "use cute::block::block_copy")]
+    #[deprecated(note = "use cute_rs::block::block_copy")]
     #[track_caller]
     pub fn block_copy<
         'a,
@@ -106,12 +106,12 @@ pub use grouped_tile_scheduler::{
 
 // The deprecated `cutlass.utils` names of the TMEM allocator.
 /// Deprecated name of [`memory::TmemAllocator`](crate::memory::TmemAllocator).
-#[deprecated(note = "use cute::memory::TmemAllocator")]
+#[deprecated(note = "use cute_rs::memory::TmemAllocator")]
 pub type TmemAllocator = crate::memory::TmemAllocator;
 
 /// Deprecated: [`memory::get_num_tmem_alloc_cols`](crate::memory::get_num_tmem_alloc_cols)
 /// for sm_100.
-#[deprecated(note = "use cute::memory::get_num_tmem_alloc_cols")]
+#[deprecated(note = "use cute_rs::memory::get_num_tmem_alloc_cols")]
 #[track_caller]
 pub fn get_num_tmem_alloc_cols(tmem_tensors: &[&dyn crate::memory::TmemColumns], rounding: bool) -> usize {
     crate::memory::get_num_tmem_alloc_cols(tmem_tensors, rounding, crate::Arch::Sm100)

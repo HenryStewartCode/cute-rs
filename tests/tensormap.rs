@@ -7,9 +7,9 @@ mod feature_kernels;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::cpasync::{self, TensormapField};
-use cute::prelude::*;
-use cute::utils::{TensorMapManager, TensorMapUpdateMode};
+use cute_rs::cpasync::{self, TensormapField};
+use cute_rs::prelude::*;
+use cute_rs::utils::{TensorMapManager, TensorMapUpdateMode};
 
 /// Every tensor-map kernel under the built-in schedules and 8 seeded ones with random
 /// completion: each matches plain Rust.
@@ -119,19 +119,19 @@ fn descriptor_functions_check_their_operands() {
 #[test]
 fn tensormap_replace_needs_an_arch_specific_target() {
     let kernel = feature_kernels::tensormap_replace_load().kernel;
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90).unwrap_err();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90).unwrap_err();
     assert!(e.message.contains("tensormap.replace") && e.message.contains("sm_90a"), "{e:?}");
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap(), 83);
-    assert!(cute::validate::check_target(kernel.ir(), Arch::Sm100a).is_ok());
-    assert!(cute::validate::check_target(kernel.ir(), Arch::Sm120a).is_ok());
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap(), 83);
+    assert!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).is_ok());
+    assert!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm120a).is_ok());
     let fences = Kernel::build("fences_only", || {
         let d = param_ptr::<u64>("d");
         cpasync::fence_tma_desc_release();
         cpasync::fence_tma_desc_acquire(&d);
     });
-    let e = cute::validate::check_target(fences.ir(), Arch::Sm89).unwrap_err();
+    let e = cute_rs::validate::check_target(fences.ir(), Arch::Sm89).unwrap_err();
     assert!(e.message.contains("needs sm_90"), "{e:?}");
-    assert_eq!(cute::validate::check_target(fences.ir(), Arch::Sm90).unwrap(), 83);
+    assert_eq!(cute_rs::validate::check_target(fences.ir(), Arch::Sm90).unwrap(), 83);
 }
 
 /// The PTX of each operation, as inline assembly in the MLIR.

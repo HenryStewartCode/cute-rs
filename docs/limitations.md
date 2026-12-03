@@ -118,7 +118,7 @@
   (`MmaFP8Op`, sm_89) and the f16/bf16 sparse `mma.sp` (`MmaF16BF16SparseOp`)
   are implemented, and so are the block-scaled `mma.sync` forms of sm_120a (`MmaMXF4Op`,
   `MmaMXF4NVF4Op`, `MmaMXF8Op`, `MmaMXF8F6F4Op` in `src/nvgpu/warp.rs`, and the sparse
-  `mma.sp` with `.block_scale` through `cute::prims`, `tests/prims_mma.rs`; an sm_120 card ran
+  `mma.sp` with `.block_scale` through `cute_rs::prims`, `tests/prims_mma.rs`; an sm_120 card ran
   them, `tests/gpu_sm120_mma.rs`). Integer `mma.sync` on 4-bit and 1-bit operands is not
   implemented. SM100 `tcgen05` MMAs, TMEM copies and the Blackwell pipelines are implemented,
   simulated, assembled by `ptxas -arch=sm_100a` and run on a B200 (see the Blackwell section below
@@ -240,7 +240,7 @@
 * The warp-specialised example ports (`warp_named_barrier`,
   `pipeline_software_fill`, `cp_async_mbarrier_arrive`,
   `cooperative_launch`) follow CuTe DSL's experimental `prims` front end
-  through `cute::arch`. Their SM90 builds (`mbarrier_try_wait`,
+  through `cute_rs::arch`. Their SM90 builds (`mbarrier_try_wait`,
   `fence.mbarrier_init`) and the 2-CTA cluster kernel have been simulated,
   compiled with `mlir-opt` for sm_90/sm_90a and assembled with `ptxas`, and
   run on an H100, where their outputs equal CuTe DSL's
@@ -520,13 +520,13 @@
   default, follows the kernel's regions and not LLVM's later rewrites of them, and does not
   imitate anything `ptxas` fuses afterwards.
 * The hardware approximations (`Value::exp2`, `log2`, `sin`, `cos`, `rsqrt`
-  and `rcp`, and `cute::math`'s fast mode and `approx=`) are not bit for
+  and `rcp`, and `cute_rs::math`'s fast mode and `approx=`) are not bit for
   bit: the simulator computes the function they approximate, and
   `tests/gpu.rs` holds the GPU to the PTX ISA's error bounds instead. The
   PTX ISA documents no bound for `rcp.approx.ftz.f64` and
   `rsqrt.approx[.ftz].f64`; the simulator follows the ISA's description of
   them and the GPU test allows 2^-19 relative.
-* `cute::math` functions take scalars; their TensorSSA forms are
+* `cute_rs::math` functions take scalars; their TensorSSA forms are
   `TensorSsa` methods of the same names (`t.exp2(true)`), or
   `map_in_place` on a register tensor.
   Precise mode does not give libdevice's bits, only the documented
@@ -545,7 +545,7 @@
   NaN argument through unchanged where the simulator returns the
   instruction's NaN, so a NaN's bits can differ where LLVM simplifies
   arithmetic on it. `abs`, `neg` and `copysign` are bit operations LLVM
-  cannot change, and `cute::math`'s expansions return one canonical NaN, so
+  cannot change, and `cute_rs::math`'s expansions return one canonical NaN, so
   neither is affected.
 * The simulator tracks hazards at warp granularity, and in shared memory
   only. Accesses within a warp, across its convergence groups too, are

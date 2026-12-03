@@ -7,7 +7,7 @@
 
 mod feature_kernels;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use feature_kernels::{Case, all, inputs_with_len, sm86, sm89, sm90, sm90a, sm100, sm100a, sm120a};
 
 /// Simulate a case under every built-in schedule, which must agree.
@@ -408,13 +408,15 @@ fn random_bits(case: &feature_kernels::Case, state: &mut u64) -> Vec<KernelArg> 
     ir.args
         .iter()
         .map(|p| match p {
-            cute::ir::Param::Buffer(b) => {
+            cute_rs::ir::Param::Buffer(b) => {
                 let d = ir.buffer(*b);
                 let n = d.len.expect("sized buffers");
                 let data = (0..n * d.elem.bytes()).map(|_| xorshift(state) as u8).collect();
                 KernelArg::Bytes { elem: d.elem, data }
             }
-            cute::ir::Param::Scalar { .. } | cute::ir::Param::ByValue { .. } => panic!("no scalar parameters here"),
+            cute_rs::ir::Param::Scalar { .. } | cute_rs::ir::Param::ByValue { .. } => {
+                panic!("no scalar parameters here")
+            }
         })
         .collect()
 }
@@ -508,7 +510,7 @@ fn dynamic_tiles_at_several_extents() {
 /// buffers. Counted as the IR's loads and stores of each width.
 #[test]
 fn autovec_copy_vector_widths() {
-    use cute::ir::Op;
+    use cute_rs::ir::Op;
     let widths = |k: &Kernel| {
         let loads = |n: usize| k.ir().count_ops(|op| matches!(op, Op::Load { results, .. } if results.len() == n));
         let stores = |n: usize| k.ir().count_ops(|op| matches!(op, Op::Store { values, .. } if values.len() == n));
@@ -529,7 +531,7 @@ fn autovec_copy_vector_widths() {
 /// `max_alignment`; `AddressSpace` has NVVM's numbers.
 #[test]
 fn tensor_metadata() {
-    use cute::ir::MemSpace;
+    use cute_rs::ir::MemSpace;
     let numbers = [
         AddressSpace::Generic,
         AddressSpace::Gmem,

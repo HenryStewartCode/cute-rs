@@ -25,7 +25,7 @@
 //!
 //! Run with `cargo run --release --example programmatic_dependent_launch`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The tutorial's default problem (`--M 256 --N 256`).
 pub const M: usize = 256;
@@ -131,7 +131,7 @@ pub fn stream_args(
         .into_iter()
         .zip(&kernel.ir().args)
         .map(|(arg, p)| match p {
-            cute::ir::Param::Buffer(_) => buffers.next().expect("three buffers").into(),
+            cute_rs::ir::Param::Buffer(_) => buffers.next().expect("three buffers").into(),
             _ => arg.into(),
         })
         .collect()

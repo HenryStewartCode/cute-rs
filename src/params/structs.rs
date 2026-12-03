@@ -75,7 +75,7 @@ impl NativeLayout {
 /// NamedTuple argument), with its spec and host structs:
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// kernel_params! {
 ///     /// What the copy kernel takes.

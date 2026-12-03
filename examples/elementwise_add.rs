@@ -43,7 +43,7 @@
 //!
 //! Run with `cargo run --example elementwise_add`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 const M: usize = 300;
 const N: usize = 512;

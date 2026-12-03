@@ -8,7 +8,7 @@ reports what that path computes), or it reports the decisions that depend on the
 proves nothing.
 
 ```rust
-use cute::sim::symbolic::Expr;
+use cute_rs::sim::symbolic::Expr;
 
 let proof = kernel.prove(launch, &inputs, &SimOptions::default())?;
 proof.written_exactly_once("c")?;
@@ -126,7 +126,7 @@ Exact transfer functions (the result's term is built from the operands' terms):
 * dense `tcgen05.mma` of `.kind::f16` (Float16, BFloat16), `.kind::tf32`, `.kind::f8f6f4`
   with 8-bit operands (E4M3, E5M2) and `.kind::i8`: one CTA (M = 64 and 128) and CTA pairs
   (M = 128 and 256), A and B from shared memory or A from tensor memory, issued by a warp
-  (`gemm`) or by a thread (`cute::prims`), with the negate bits of a runtime instruction
+  (`gemm`) or by a thread (`cute_rs::prims`), with the negate bits of a runtime instruction
   descriptor and the disable-output-lane mask. Each element of D is one MMA node of D's
   term (when accumulating, else 0) and the K products of its row of A and column of B,
   read through the same descriptors, data-path layouts and pair halves as the simulator's

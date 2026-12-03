@@ -6,8 +6,8 @@
 //! shape (the port's planner then makes the work list) and replaces the queries, cache and
 //! page table with the case's bytes.
 
-use cute::cuda::DeviceArg;
-use cute::prelude::*;
+use cute_rs::cuda::DeviceArg;
+use cute_rs::prelude::*;
 use flashinfer::mla::gpu::Kernels;
 use flashinfer::mla::{Problem, p as arg};
 

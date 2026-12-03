@@ -17,8 +17,8 @@
 use std::error::Error;
 use std::path::PathBuf;
 
-use cute::cuda::{CudaContext, DeviceArg};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, DeviceArg};
+use cute_rs::prelude::*;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "build".to_string()));

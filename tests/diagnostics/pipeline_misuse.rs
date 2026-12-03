@@ -1,12 +1,12 @@
 //! Pipeline primitives and shared-memory partitions: misuse diagnostics.
 
 use super::{build_panic, simulate_err};
-use cute::memory::{SmemAllocator, SmemPartition, get_smem_capacity_in_bytes};
-use cute::pipeline::{
+use cute_rs::memory::{SmemAllocator, SmemPartition, get_smem_capacity_in_bytes};
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, MbarrierArray, PipelineOp, PipelineUserType, agent_sync, alloc_reserved_mbarrier,
     make_pipeline_state,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 type Misuse = (&'static str, Box<dyn FnOnce()>);
 
@@ -85,11 +85,11 @@ fn pipeline_without_a_target_needs_sm90() {
         full.wait(0, 0);
         line.set(line!() - 1);
     });
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm89).unwrap_err();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm89).unwrap_err();
     assert!(e.message.contains("mbarrier.try_wait needs sm_90 or newer"), "{e}");
     let loc = e.loc.expect("a source location");
     assert!(loc.file().ends_with("pipeline_misuse.rs") && loc.line() == line.get(), "{e} (want line {})", line.get());
-    cute::validate::check_target(kernel.ir(), Arch::Sm90).unwrap_or_else(|e| panic!("{e}"));
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm90).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// Without the init sync, nothing stops warp 1 from waiting on an
@@ -100,7 +100,7 @@ fn pipeline_without_a_target_needs_sm90() {
 fn waiting_before_the_pipeline_init_is_reported() {
     let kernel = Kernel::builder("no_init_sync").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
         let out = param_tensor::<i32>("out", Layout::col_major(64));
-        let hold = cute::pipeline::NamedBarrier::new(1, 64);
+        let hold = cute_rs::pipeline::NamedBarrier::new(1, 64);
         if_(warp_idx().eq(0), || hold.arrive_and_wait());
         let full = array(PipelineOp::AsyncThread);
         // Missing: pipeline_init_arrive(None, false); pipeline_init_wait(None);

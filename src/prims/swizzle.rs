@@ -197,7 +197,7 @@ impl<T: Numeric> ScalarOrVector<T> {
     pub fn scalar(self) -> Value<T> {
         match self {
             ScalarOrVector::Scalar(v) => v,
-            ScalarOrVector::Vector(v) => panic!("cute::prims: a vector of {} elements, not a scalar", v.size()),
+            ScalarOrVector::Vector(v) => panic!("cute_rs::prims: a vector of {} elements, not a scalar", v.size()),
         }
     }
 
@@ -206,7 +206,7 @@ impl<T: Numeric> ScalarOrVector<T> {
     pub fn vector(self) -> Vector<T> {
         match self {
             ScalarOrVector::Vector(v) => v,
-            ScalarOrVector::Scalar(_) => panic!("cute::prims: a scalar, not a vector"),
+            ScalarOrVector::Scalar(_) => panic!("cute_rs::prims: a scalar, not a vector"),
         }
     }
 }

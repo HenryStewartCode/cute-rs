@@ -26,7 +26,7 @@
 //! `examples/activation.rs` runs it on the simulator and, with `--features cuda` and
 //! `GPU=1`, on the GPU against the reference, then benchmarks it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 pub use crate::norm::Dtype;
 
@@ -63,8 +63,8 @@ impl Act {
         match self {
             Act::Silu => {
                 // `__expf(-x)`: `ex2.approx.ftz(-x * log2(e))`.
-                let e = cute::math::exp2(x * Float32::from(-std::f32::consts::LOG2_E), true);
-                cute::math::div(x, e + Float32::from(1.0f32), true)
+                let e = cute_rs::math::exp2(x * Float32::from(-std::f32::consts::LOG2_E), true);
+                cute_rs::math::div(x, e + Float32::from(1.0f32), true)
             }
             Act::Gelu => {
                 let t = erf_approx(x * Float32::from(std::f32::consts::FRAC_1_SQRT_2));
@@ -72,7 +72,7 @@ impl Act {
             }
             Act::GeluTanh => {
                 let inner = Float32::from(0.797_884_6_f32) * (x + Float32::from(0.044715f32) * x * x * x);
-                let cdf = Float32::from(0.5f32) * (cute::math::tanh(inner, true) + Float32::from(1.0f32));
+                let cdf = Float32::from(0.5f32) * (cute_rs::math::tanh(inner, true) + Float32::from(1.0f32));
                 x * cdf
             }
         }
@@ -85,10 +85,10 @@ impl Act {
 fn erf_approx(z: Float32) -> Float32 {
     let c = |v: f32| Float32::from(v);
     let a = select(z.lt(0.0f32), c(0.0) - z, z);
-    let t = cute::math::rcp(c(1.0) + c(0.3275911) * a, true);
+    let t = cute_rs::math::rcp(c(1.0) + c(0.3275911) * a, true);
     let poly =
         ((((c(1.061_405_4) * t + c(-1.453_152)) * t + c(1.421_413_8)) * t + c(-0.284_496_74)) * t + c(0.254_829_6)) * t;
-    let y = c(1.0) - poly * cute::math::exp2(a * a * c(-std::f32::consts::LOG2_E), true);
+    let y = c(1.0) - poly * cute_rs::math::exp2(a * a * c(-std::f32::consts::LOG2_E), true);
     select(z.lt(0.0f32), c(0.0) - y, y)
 }
 
@@ -287,9 +287,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{Act, Dtype, Problem};
 
@@ -345,7 +345,7 @@ pub mod gpu {
             })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };

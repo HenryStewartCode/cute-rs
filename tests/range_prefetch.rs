@@ -12,13 +12,13 @@
 #[path = "../examples/tensorop_gemm.rs"]
 mod tensorop_gemm;
 
-use cute::ir::{Op, Region};
-use cute::pipeline::{
+use cute_rs::ir::{Op, Region};
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineBarriers, PipelineCpAsync, PipelineCpAsyncOptions, PipelineTmaAsync,
     PipelineTmaAsyncOptions, PipelineUserType, make_pipeline_state,
 };
-use cute::prelude::*;
-use cute::warpgroup::{self, OperandSource, SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{self, OperandSource, SmemLayoutAtomKind, make_smem_layout_atom};
 use tensorop_gemm::GemmConfig;
 
 // ---------------------------------------------------------------------------
@@ -473,7 +473,7 @@ fn tma_wgmma_pipelined_loop_assembles_for_sm_90a() {
 #[cfg(feature = "cuda")]
 mod gpu {
     use super::*;
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
 
     fn device() -> Option<(CudaContext, Toolchain)> {
         let ctx = CudaContext::new(0).map_err(|e| eprintln!("skipping: {e}")).ok()?;

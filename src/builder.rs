@@ -188,7 +188,7 @@ pub(crate) struct BuilderState {
     target: Option<crate::Arch>,
     /// While set, instructions record this location instead of their own:
     /// the user's call of a library function expanded into many operations
-    /// (`cute::math`).
+    /// (`cute_rs::math`).
     location: Option<Loc>,
     /// The `Kernel::build` call.
     loc: Loc,

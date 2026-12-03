@@ -7,8 +7,8 @@
 //! shape and then replaces every buffer FlashInfer was given (query, cache, page table) with the
 //! case's bytes; the port's own plan decides the split.
 
-use cute::cuda::DeviceArg;
-use cute::prelude::*;
+use cute_rs::cuda::DeviceArg;
+use cute_rs::prelude::*;
 use flashinfer::decode::gpu::Kernels;
 use flashinfer::decode::{KvDtype, Problem, STAGES, mp, p as arg};
 

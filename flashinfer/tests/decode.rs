@@ -4,7 +4,7 @@
 //! against the f64 reference, with cute-rs's race and `cp.async` checks; and, when a
 //! toolchain is found, the PTX it lowers to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::decode::*;
 
 /// Lengths cover a single token, partial and exact last pages, and longer requests; each

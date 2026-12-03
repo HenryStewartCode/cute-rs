@@ -26,9 +26,9 @@ mod blackwell_fp16_gemm;
 #[path = "../examples/blackwell_nvfp4_gemm.rs"]
 mod blackwell_nvfp4_gemm;
 
-use cute::prelude::*;
-use cute::sim::symbolic::{Expr, ProveError};
-use cute::tcgen05::{
+use cute_rs::prelude::*;
+use cute_rs::sim::symbolic::{Expr, ProveError};
+use cute_rs::tcgen05::{
     self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaTF32Op, OperandSource,
     Pack, Repetition, SmemLayoutAtomKind, St32x32bOp, make_tmem_copy,
 };

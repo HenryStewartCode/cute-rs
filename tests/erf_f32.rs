@@ -19,7 +19,7 @@
 //! between 1 and 1.06); fast mode, with `ex2.approx`'s result anywhere
 //! within 2 ulp of the correctly rounded `2^L`, at most 1.629 ulp.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 unsafe extern "C" {
     #[link_name = "erf"]

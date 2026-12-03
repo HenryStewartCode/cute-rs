@@ -17,14 +17,14 @@ mod gemm;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::experimental::{
+use cute_rs::experimental::{
     self, AccumulatorBufferingKind, AccumulatorBufferingOptions, AccumulatorBufferingPlan, EpilogueTmaStoreOptions,
     GenericPipeline, MmaOperand, OperationType, TMAStorePipeline, TMAToUMMAPipeline, plan_accumulator_buffering,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, OperandSource, Repetition, St32x32bOp, make_tmem_copy};
-use cute::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
-use cute::utils::{LayoutEnum, compute_epilogue_tile_shape};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, OperandSource, Repetition, St32x32bOp, make_tmem_copy};
+use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
+use cute_rs::utils::{LayoutEnum, compute_epilogue_tile_shape};
 use gemm::{ONE_SM, ONE_SM_FALLBACK, PersistentDenseGemmConfig, TWO_SM, TWO_SM_MULTICAST};
 
 fn build_panic(f: impl FnOnce()) -> String {
@@ -205,14 +205,14 @@ fn epilogue_drains_an_overlapping_plan_with_amax() {
 // (3) mainloop_mma_sm120
 // ---------------------------------------------------------------------------------------------
 
-type Fp4 = cute::F4E2M1FN;
-type Ue8 = cute::F8E8M0FNU;
+type Fp4 = cute_rs::F4E2M1FN;
+type Ue8 = cute_rs::F8E8M0FNU;
 
 const FP4_VALUES: [f32; 15] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0];
 const SCALES: [f32; 3] = [0.5, 1.0, 2.0];
 
 fn sm120_atom() -> MmaAtom {
-    cute::warp::MmaMXF4Op::new(DType::F4E2M1FN, DType::F32, DType::F8E8M0FNU).into()
+    cute_rs::warp::MmaMXF4Op::new(DType::F4E2M1FN, DType::F32, DType::F8E8M0FNU).into()
 }
 
 /// The scale factors of an `(mn, k)` operand: one per 32 elements of K.
@@ -243,10 +243,10 @@ fn sm120_kernel(accumulate: bool) -> Kernel {
                 frag.store(i, lo);
             }
         }
-        let fsfa = cute::utils::sm120::partition_fragment_sfa(&sfa, &thr);
-        let fsfb = cute::utils::sm120::partition_fragment_sfb(&sfb, &thr);
+        let fsfa = cute_rs::utils::sm120::partition_fragment_sfa(&sfa, &thr);
+        let fsfb = cute_rs::utils::sm120::partition_fragment_sfb(&sfb, &thr);
         let (psfa, psfb) =
-            (cute::utils::sm120::partition_sfa(&sfa, &thr), cute::utils::sm120::partition_sfb(&sfb, &thr));
+            (cute_rs::utils::sm120::partition_sfa(&sfa, &thr), cute_rs::utils::sm120::partition_sfb(&sfb, &thr));
         for i in 0..psfa.size() {
             fsfa.store(i, psfa.load(i));
         }

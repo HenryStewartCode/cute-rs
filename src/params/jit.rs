@@ -207,7 +207,7 @@ impl Kernel {
     /// runtime type is a runtime argument, as in CuTe DSL.
     ///
     /// ```
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     ///
     /// let spec = (ScalarSpec::Plain, make_fake_compact_tensor::<f32>((sym_int32(1, None),), None, false));
     /// let k = Kernel::builder("scale").block_dim([32, 1, 1]).jit(spec, |s: Float32, x: Tensor<f32>| {
@@ -224,14 +224,14 @@ impl Kernel {
     /// launch with the wrong number or types of values does not compile.
     ///
     /// ```compile_fail
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     /// let k = Kernel::jit("k", (ScalarSpec::Plain, ScalarSpec::Plain), |_: Int32, _: Float32| {});
     /// let mut host = (1i32,); // one value for two parameters
     /// k.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut host).unwrap();
     /// ```
     ///
     /// ```compile_fail
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     /// let k = Kernel::jit("k", (ScalarSpec::Plain, ScalarSpec::Plain), |_: Int32, _: Float32| {});
     /// let mut host = (1i32, 2i32); // an i32 for the Float32
     /// k.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut host).unwrap();

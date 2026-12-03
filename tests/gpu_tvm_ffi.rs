@@ -19,9 +19,9 @@ mod kernels;
 use std::path::PathBuf;
 use std::process::Command;
 
-use cute::cuda::{CaptureMode, CudaContext};
-use cute::prelude::*;
-use cute::tvm_ffi::{TVMFFIAny, TVMFFISafeCallType, TvmFfiFunction};
+use cute_rs::cuda::{CaptureMode, CudaContext};
+use cute_rs::prelude::*;
+use cute_rs::tvm_ffi::{TVMFFIAny, TVMFFISafeCallType, TvmFfiFunction};
 use kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -51,13 +51,13 @@ fn exported_add() -> Result<TvmFfiFunction<AddParams>, Box<dyn std::error::Error
     let arch = ctx.best_target(&tc).ok_or("no target")?;
     let k = add_kernel();
     let compiled = k.compile_with(&tc, &CompileOptions::new().gpu_arch(arch))?;
-    let export = cute::ExportedKernel::from_compiled(&compiled);
+    let export = cute_rs::ExportedKernel::from_compiled(&compiled);
     Ok(TvmFfiFunction::from_exported(k, export, add_config)?)
 }
 
-cute::tvm_ffi_export!(gpu_add, compile_add());
-cute::tvm_ffi_export!(gpu_scale, compile_scale());
-cute::tvm_ffi_export!(gpu_add_exported, exported_add());
+cute_rs::tvm_ffi_export!(gpu_add, compile_add());
+cute_rs::tvm_ffi_export!(gpu_scale, compile_scale());
+cute_rs::tvm_ffi_export!(gpu_add_exported, exported_add());
 
 fn call(f: TVMFFISafeCallType, args: &[TVMFFIAny]) -> Result<(), (String, String)> {
     install_stubs();
@@ -280,7 +280,7 @@ fn a_c_program_calls_the_shared_library() {
     std::fs::create_dir_all(&dir).unwrap();
     let (src, exe) = (dir.join("harness.c"), dir.join("harness"));
     std::fs::write(&src, HARNESS).unwrap();
-    let include = cute::aot::cuda_include_dir().expect("cuda.h");
+    let include = cute_rs::aot::cuda_include_dir().expect("cuda.h");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let out = Command::new(&cc)
         .arg(&src)

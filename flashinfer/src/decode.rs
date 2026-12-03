@@ -91,7 +91,7 @@
 //! `examples/batch_decode.rs` runs it on the simulator and, with `--features cuda` and
 //! `GPU=1`, on the GPU against a reference, then benchmarks it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Head dimension.
 pub const HEAD_DIM: usize = 128;
@@ -596,7 +596,7 @@ fn build<KV: KvElem, const VEC: usize>(
                 let dot = warp_reduction_sum(partial, bdx);
                 // FlashInfer's `LogitsTransform`, then the scale to base 2.
                 let logit = if variant.logits_soft_cap {
-                    cute::math::tanh(dot * logits_pre_scale, true) * sm_scale_log2
+                    cute_rs::math::tanh(dot * logits_pre_scale, true) * sm_scale_log2
                 } else if let Some(slope) = slope {
                     let pos = (t_first + t).to::<f32>();
                     (dot * logits_pre_scale + slope * pos) * sm_scale_log2
@@ -608,8 +608,8 @@ fn build<KV: KvElem, const VEC: usize>(
                 // `ex2.approx.ftz`, as nvcc emits for FlashInfer: the non-`ftz` form costs
                 // extra range checks. (The multiply-adds here fuse into `fma` because the
                 // kernels are compiled with contraction, cute-rs's default.)
-                let correction = cute::math::exp2(m.get() - m_new, true);
-                let p = cute::math::exp2(s - m_new, true);
+                let correction = cute_rs::math::exp2(m.get() - m_new, true);
+                let p = cute_rs::math::exp2(s - m_new, true);
                 d.set(d.get() * correction + p);
                 for (a, ve) in acc.iter().zip(KV::widen(&vv)) {
                     a.set(a.get() * correction + p * ve);
@@ -1262,9 +1262,9 @@ pub fn execute(p: &Problem, plan: &Plan) -> (Vec<f32>, Vec<f32>) {
 pub mod gpu {
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{KvDtype, Plan, Problem, Variant, kernel_shape, max_error, merge_kernel_shape};
 
@@ -1452,7 +1452,7 @@ pub mod gpu {
             DeviceArg::Scalar(KernelArg::ScalarI32(p.num_qo_heads() as i32)),
         ];
         let (dk, df) = if plan.split { (&ks.split.0, &ks.split.1) } else { (&ks.decode.0, &ks.decode.1) };
-        let launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(dk, df, p.launch(plan)).stream(s).args(&args).submit()?;
             if plan.split {
                 ctx.launch_builder(&ks.merge.0, &ks.merge.1, p.merge_launch()).stream(s).args(&margs).submit()?;
@@ -1480,7 +1480,7 @@ pub mod gpu {
             let opts = BenchmarkOptions::new().warmup_iterations(10).iterations(100);
             let direct = benchmark(&stream, &opts, &mut launch)?;
             let graph = benchmark(&stream, &opts.clone().use_cuda_graphs(true), &mut launch)?;
-            let decode_only = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+            let decode_only = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
                 ctx.launch_builder(dk, df, p.launch(plan)).stream(s).args(&args).submit()?;
                 Ok(())
             };

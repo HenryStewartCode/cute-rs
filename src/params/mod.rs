@@ -32,7 +32,7 @@
 //! arguments, and [`TypedKernel`] checks the names against it.
 //!
 //! ```
-//! use cute::prelude::*;
+//! use cute_rs::prelude::*;
 //!
 //! // One runtime extent shared by both tensors, a multiple of 4.
 //! let n = sym_int32(4, Some("n"));

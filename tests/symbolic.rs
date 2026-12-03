@@ -20,8 +20,8 @@ mod tensorop_gemm;
 #[path = "../examples/tma_copy.rs"]
 mod tma_copy;
 
-use cute::prelude::*;
-use cute::sim::symbolic::{Expr, ProveError, ProveOptions};
+use cute_rs::prelude::*;
+use cute_rs::sim::symbolic::{Expr, ProveError, ProveOptions};
 
 fn zeros(n: usize) -> KernelArg {
     KernelArg::f32(vec![0.0; n])

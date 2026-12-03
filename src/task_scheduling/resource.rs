@@ -768,8 +768,8 @@ impl WorkDecl {
 /// A builder of [`WorkDecl`]s.
 ///
 /// ```
-/// use cute::prelude::*;
-/// use cute::task_scheduling::{TaskLocalVariable, Work, WorkResults};
+/// use cute_rs::prelude::*;
+/// use cute_rs::task_scheduling::{TaskLocalVariable, Work, WorkResults};
 ///
 /// let item = TaskLocalVariable::<Int16>::scalar("item", 0, "the element of this iteration");
 /// let get_item = Work::consumer("get_item").returns(&item).run({

@@ -91,7 +91,7 @@ results), and `scripts/pod-run.sh` drives it on a rented machine over SSH.
   against Rust semantics, and `tests/vars.rs` checks the IR that `Var`s
   turn into (loop-carried values and `if` results) and more `Var`
   patterns, simulated against Rust.
-* `tests/math.rs` sweeps every `cute::math` function on every type
+* `tests/math.rs` sweeps every `cute_rs::math` function on every type
   (signed zeros, infinities, NaN, subnormals, extremes, known hard cases,
   uniform and random samples; `CUTE_MATH_SWEEP=n` inputs per function, 2^14
   by default) against an independent double-double reference
@@ -192,7 +192,7 @@ results), and `scripts/pod-run.sh` drives it on a rented machine over SSH.
   the loop hints (`unroll=4` gives four copies of the body plus a
   remainder, `unroll=1` `.pragma "nounroll"`, `unroll_full` a loop without a
   branch, `at_least_once` a loop without the zero-trip check in front), and
-  every `cute::math` function on every type in both modes: precise PTX
+  every `cute_rs::math` function on every type in both modes: precise PTX
   contains no approximation and no libdevice call, fast PTX the
   approximations the documentation names, and float `abs`, `neg` and
   `copysign` are `and.bN` and `xor.bN`, never `abs.f32` or `neg.f32`, and
@@ -235,7 +235,7 @@ results), and `scripts/pod-run.sh` drives it on a rented machine over SSH.
   instructions in no more PTX. It also compiles
   kernels for each of sm_80, sm_86, sm_89, sm_90, sm_100 and sm_120. For
   the compile options it checks that the split pipeline gives every example
-  and feature kernel, and a kernel for each of `cute::math`'s instruction
+  and feature kernel, and a kernel for each of `cute_rs::math`'s instruction
   forms and a vectorized loop, the PTX of the single pipeline, and so does
   MLIR 21's fallback pass list on every installed `mlir-opt` (at O0 to O2
   too, for the examples); that 128-bit accesses, `mma.sync`, `ldmatrix`,
@@ -284,7 +284,7 @@ results), and `scripts/pod-run.sh` drives it on a rented machine over SSH.
   assembled only). Results must match bit for bit, except that
   `mma.sync` kernels on data that has to round only need to agree within the
   f32 summation error bound, because the GPU rounds differently from the
-  simulator. It also runs every `cute::math` function on the GPU (2^16
+  simulator. It also runs every `cute_rs::math` function on the GPU (2^16
   inputs per function and type, every bit pattern of the 16-bit types for
   the unary functions): precise mode, the rounding modes, the `ftz` forms,
   `absi`, and `abs`, `neg` and `copysign` (on NaN payloads, alone in a
@@ -829,7 +829,7 @@ and compared again, all identical, and 95 runs of six more examples for the firs
 | `synthetic_custom_epilogue_dense_gemm` | 14 | 14 | 0 |
 | `rmsnorm_cluster` | 11 | 11 | 0 |
 
-The 12 are the `gelu`, `silu`, `sigmoid` and `tanh` epilogues: `cute::math`'s `exp` and `tanh`
+The 12 are the `gelu`, `silu`, `sigmoid` and `tanh` epilogues: `cute_rs::math`'s `exp` and `tanh`
 are other instruction sequences than CuTe DSL's. `nvfp4_gemm_1`, `fp16_gemm_5` and `_6` and
 the rest of `blackwell/kernel` have no port.
 
@@ -873,7 +873,7 @@ a `HANG` line and so covers what the first run lost; use `--no-fail-fast` so the
 binaries run. (The limit was added after the runs below and has not run on a GPU yet: its
 timer and its reading of the log are tested, the ending of a process with a kernel still
 running is not.)
-(`cute::cuda::crosscheck` describes what can legitimately differ.)
+(`cute_rs::cuda::crosscheck` describes what can legitimately differ.)
 
 `CUTE_RS_CROSSCHECK_DUMP=<directory>` also saves the buffers of every kernel that differs
 (before the run, from the device and from the simulator). With
@@ -1073,7 +1073,7 @@ On an RTX 2000 Ada with apache-tvm-ffi 0.1.16 and jax 0.12.1, all 31 TVM-FFI che
 the 21 JAX checks pass in each of three modes (the default handler, the `nograph` handler,
 and XLA's command-buffer flags). Other versions are untried.
 
-The Rust tests of `cute::xla_ffi` and `cute::tvm_ffi` call the handlers with call frames
+The Rust tests of `cute_rs::xla_ffi` and `cute_rs::tvm_ffi` call the handlers with call frames
 built in this repository. [`scripts/bindings-check`](../scripts/bindings-check) calls them
 through the libraries themselves on a GPU: `tvm_ffi.load_module` on torch CUDA tensors, and
 `jax.ffi.register_ffi_target` with `jax.ffi.ffi_call`, comparing results with numpy and torch.

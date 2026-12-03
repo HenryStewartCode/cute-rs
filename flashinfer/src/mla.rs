@@ -92,7 +92,7 @@
 //! the GPU against the f64 reference, then benchmarks it on the shapes of FlashInfer's
 //! `benchmarks/bench_deepseek_mla.py` (`examples/mla_flashinfer_bench.py`).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Width of `q_nope`, `ckv` and the output.
 pub const HEAD_DIM_CKV: usize = 512;
@@ -538,7 +538,7 @@ fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
                     }
                     for j in 0..2 {
                         let m_scaled = fmax(m_v[j] * sm_scale_log2, Float32::from(-f32::MAX));
-                        let o_scale = cute::math::exp2(m_prev[j] * sm_scale_log2 - m_scaled, true);
+                        let o_scale = cute_rs::math::exp2(m_prev[j] * sm_scale_log2 - m_scaled, true);
                         d_v[j] = d_v[j] * o_scale;
                         for md in 0..NUM_MMA_D_HALF {
                             for e in [0, 1, 4, 5] {
@@ -548,7 +548,7 @@ fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
                         for mk in 0..mma_kv_wg {
                             for e in [0, 1, 4, 5] {
                                 let x = &mut pr[8 * mk + 2 * j + e];
-                                *x = cute::math::exp2(*x * sm_scale_log2 - m_scaled, true);
+                                *x = cute_rs::math::exp2(*x * sm_scale_log2 - m_scaled, true);
                             }
                         }
                     }
@@ -626,12 +626,12 @@ fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
                 }
                 let empty: Vec<Boolean> = m_v.iter().map(|m| m.eq(neg_inf)).collect();
                 let d_rcp: Vec<Float32> =
-                    (0..2).map(|j| select(empty[j], zero, cute::math::rcp(d_v[j], true))).collect();
+                    (0..2).map(|j| select(empty[j], zero, cute_rs::math::rcp(d_v[j], true))).collect();
                 for (k, ov) in o_v.iter_mut().enumerate() {
                     *ov = *ov * d_rcp[(k % 4) / 2];
                 }
                 let lse_v: Vec<Float32> = (0..2)
-                    .map(|j| select(empty[j], neg_inf, cute::math::log2(d_v[j], true) + m_v[j] * sm_scale_log2))
+                    .map(|j| select(empty[j], neg_inf, cute_rs::math::log2(d_v[j], true) + m_v[j] * sm_scale_log2))
                     .collect();
 
                 // f16 pairs into this warp's rows (and warpgroup's half) of the Q tile.
@@ -755,8 +755,8 @@ fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
                 let (m_prev, d_prev) = (m.get(), d.get());
                 let m_new = fmax(m_prev, l);
                 // fmax drops the NaN of (-inf) - (-inf), as FlashInfer's `state_t::merge`.
-                let f1 = cute::math::exp2(fmax(m_prev - m_new, neg_inf), true);
-                let f2 = cute::math::exp2(fmax(l - m_new, neg_inf), true);
+                let f1 = cute_rs::math::exp2(fmax(m_prev - m_new, neg_inf), true);
+                let f2 = cute_rs::math::exp2(fmax(l - m_new, neg_inf), true);
                 d.set(d_prev * f1 + f2);
                 let a: Vec<Float32> = acc.get().iter().zip(&ov).map(|(a, v)| *a * f1 + *v * f2).collect();
                 acc.set(a);
@@ -766,7 +766,7 @@ fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
             let d_rcp = select(dd.gt(zero), Float32::from(1.0f32) / dd, zero);
             let out: Vec<Value<F16>> = acc.get().iter().map(|a| (*a * d_rcp).to::<F16>()).collect();
             o_g.slice((.., fin * vc + col)).store_values(&out);
-            if_(col.eq(0), || lse.store_at(fin, m.get() + cute::math::log2(dd, true)));
+            if_(col.eq(0), || lse.store_at(fin, m.get() + cute_rs::math::log2(dd, true)));
         });
     })
 }
@@ -1237,9 +1237,9 @@ pub mod gpu {
     use std::error::Error;
     use std::rc::Rc;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg, HardwareInfo};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{KernelSpec, Plan, Problem, SmemConfig, kernel, max_error};
 
@@ -1307,7 +1307,7 @@ pub mod gpu {
         let scalar = KernelArg::ScalarF32(p.sm_scale * std::f32::consts::LOG2_E);
         let mut args: Vec<DeviceArg> = bufs.iter().map(DeviceArg::Buffer).collect();
         args.push(DeviceArg::Scalar(scalar));
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, plan.launch()).stream(s).args(&args).submit()?;
             Ok(())
         };

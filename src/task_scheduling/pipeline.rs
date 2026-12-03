@@ -106,9 +106,9 @@ pub struct TsPipelineOptions {
 /// [`create`](Self::create).
 ///
 /// ```
-/// use cute::pipeline::{Agent, CooperativeGroup, Pipeline};
-/// use cute::prelude::*;
-/// use cute::task_scheduling::{TsPipeline, TsPipelineOptions, PipelineType};
+/// use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline};
+/// use cute_rs::prelude::*;
+/// use cute_rs::task_scheduling::{TsPipeline, TsPipelineOptions, PipelineType};
 ///
 /// let k = Kernel::builder("ts_pipe").block_dim([64, 1, 1]).target(Arch::Sm100a).build(|| {
 ///     let one = CooperativeGroup::new(Agent::Thread, 1);

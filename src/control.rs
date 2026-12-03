@@ -133,7 +133,7 @@ carry_tuple!((A 0), (A 0, B 1), (A 0, B 1, C 2), (A 0, B 1, C 2, D 3), (A 0, B 1
 /// The first form declares the struct, and carries every field:
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// carry_struct! {
 ///     /// A running mean.
@@ -163,7 +163,7 @@ carry_tuple!((A 0), (A 0, B 1), (A 0, B 1, C 2), (A 0, B 1, C 2, D 3), (A 0, B 1
 /// brackets, and tuple-struct fields are numbers:
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// #[derive(Clone)]
 /// struct Accumulator<T: Numeric> {
@@ -292,7 +292,7 @@ macro_rules! carry_struct {
 /// outside it, and the builder panics when it sees such an update.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// let kernel = Kernel::builder("triangle").block_dim([32, 1, 1]).build(|| {
 ///     let out = param_tensor::<i32>("out", Layout::col_major(32));

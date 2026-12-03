@@ -1,4 +1,4 @@
-//! Host tensor helpers (`cute::host`), the dtype conversion kernel (`cute::testing::convert`
+//! Host tensor helpers (`cute_rs::host`), the dtype conversion kernel (`cute_rs::testing::convert`
 //! on the simulator) and dtype interop. The GPU half is `tests/gpu_host_tensor.rs`.
 
 // The examples are included as modules: their `main`s, and the helpers this file does not call, are unused here.
@@ -9,14 +9,14 @@ mod sgemm;
 
 use std::sync::Mutex;
 
-use cute::external::DLDataType;
-use cute::external::dlpack::type_code;
-use cute::host::HostTensor;
-use cute::host::*;
-use cute::layout::Layout;
-use cute::params::HostTensor as ParamTensor;
-use cute::prelude::*;
-use cute::testing::{CONVERT_DTYPES, convert_kernels_built, convert_sim, elem_per_copy};
+use cute_rs::external::DLDataType;
+use cute_rs::external::dlpack::type_code;
+use cute_rs::host::HostTensor;
+use cute_rs::host::*;
+use cute_rs::layout::Layout;
+use cute_rs::params::HostTensor as ParamTensor;
+use cute_rs::prelude::*;
+use cute_rs::testing::{CONVERT_DTYPES, convert_kernels_built, convert_sim, elem_per_copy};
 
 /// Conversions share the kernel cache, whose size one test reads.
 static CONVERT: Mutex<()> = Mutex::new(());
@@ -36,7 +36,7 @@ const SWEEP: [DType; 10] = [
 ];
 
 fn offsets(layout: &Layout) -> Vec<usize> {
-    cute::host::HostTensor::<u8>::zeros(layout.clone()).offsets()
+    cute_rs::host::HostTensor::<u8>::zeros(layout.clone()).offsets()
 }
 
 /// A launch tensor of `dtype` over `layout` whose logical element `i` is `values[i]` (rounded
@@ -69,7 +69,7 @@ fn quarters(n: usize, seed: u64) -> Vec<f64> {
 
 /// Multiples of a quarter up to `limit / 4` in magnitude.
 fn quarters_within(n: usize, seed: u64, limit: usize) -> Vec<f64> {
-    let mut rng = cute::utils::gemm::Rng::new(seed);
+    let mut rng = cute_rs::utils::gemm::Rng::new(seed);
     (0..n).map(|_| (rng.below(2 * limit + 1) as f64 - limit as f64) / 4.0).collect()
 }
 

@@ -147,7 +147,7 @@ fn static_sizes_of_dynamic_layouts() {
     });
     assert!(
         msg.contains("Layout::size: layout (?,8):(1,?) has the dynamic extent %")
-            && msg.contains("at mode [0], so its size is only known at run time; use cute::size(&layout, &[])"),
+            && msg.contains("at mode [0], so its size is only known at run time; use cute_rs::size(&layout, &[])"),
         "{msg}"
     );
     let msg = build_panic(|| {
@@ -158,7 +158,7 @@ fn static_sizes_of_dynamic_layouts() {
     });
     assert!(
         msg.contains("Layout::cosize: layout (4,8):(?,1) has the dynamic stride %")
-            && msg.contains("so its cosize is only known at run time; use cute::cosize(&layout, &[])"),
+            && msg.contains("so its cosize is only known at run time; use cute_rs::cosize(&layout, &[])"),
         "{msg}"
     );
     let msg = build_panic(|| {
@@ -169,7 +169,7 @@ fn static_sizes_of_dynamic_layouts() {
     });
     assert!(
         msg.contains("size: shape (4,(?,2)) has the dynamic extent %")
-            && msg.contains("at mode [1, 0], so its size is only known at run time; use cute::size(&shape, &[])"),
+            && msg.contains("at mode [1, 0], so its size is only known at run time; use cute_rs::size(&shape, &[])"),
         "{msg}"
     );
     // A runtime stride on a size-1 mode does not count.
@@ -730,7 +730,7 @@ fn static_sizes_of_dynamic_tensors() {
     });
     assert!(
         msg.contains("Tensor::size: tensor (?,8):(1,?) has the dynamic extent %")
-            && msg.contains("at mode [0], so its size is only known at run time; use cute::size(&tensor, &[])"),
+            && msg.contains("at mode [0], so its size is only known at run time; use cute_rs::size(&tensor, &[])"),
         "{msg}"
     );
     type Visit = fn(&Tensor<f32>);

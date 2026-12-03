@@ -75,7 +75,7 @@ comparisons! {
 /// broadcast to one shape, and each element is one `select`.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("relu", || {
 ///     let x = param_tensor::<f32>("x", Layout::col_major(8));
 ///     let out = param_tensor::<f32>("out", Layout::col_major(8));
@@ -87,7 +87,7 @@ comparisons! {
 /// The operands must have one type:
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("where_types", || {
 ///     let a = full::<f32>(4, 1.0);
 ///     let b = full::<F16>(4, 1.0);
@@ -98,7 +98,7 @@ comparisons! {
 /// and the condition must be Boolean:
 ///
 /// ```compile_fail
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 /// Kernel::build("where_cond", || {
 ///     let a = full::<f32>(4, 1.0);
 ///     let _ = where_(&a, &a, 0.0);
@@ -205,7 +205,7 @@ impl<T: Arith> TensorSsa<T> {
     /// [`reduce_all`](TensorSsa::reduce_all).
     ///
     /// ```
-    /// use cute::prelude::*;
+    /// use cute_rs::prelude::*;
     /// Kernel::build("row_max", || {
     ///     let x = param_tensor::<f32>("x", Layout::row_major((2, 8)));
     ///     let out = param_tensor::<f32>("out", Layout::col_major(2));

@@ -8,8 +8,8 @@
 mod feature_kernels;
 mod pipeline_kernels;
 
-use cute::ir::Op;
-use cute::prelude::*;
+use cute_rs::ir::Op;
+use cute_rs::prelude::*;
 use pipeline_kernels::*;
 
 /// Every `PipelineAsync` feature kernel (sm_89 hand-offs in three styles,
@@ -65,7 +65,7 @@ fn try_wait_tokens_take_both_paths() {
 /// waits unconditionally (no branch either way).
 #[test]
 fn constant_tokens_fold() {
-    use cute::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
+    use cute_rs::pipeline::{Agent, CooperativeGroup, Pipeline, PipelineAsync, PipelineAsyncOptions};
     let waits = |token: Option<bool>| {
         let kernel = Kernel::builder("constant_token").block_dim([32, 1, 1]).target(Arch::Sm89).build(|| {
             let warp = CooperativeGroup::new(Agent::Warp, 1);

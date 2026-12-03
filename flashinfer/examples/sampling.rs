@@ -25,8 +25,8 @@
 use std::error::Error;
 
 #[cfg(feature = "cuda")]
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 #[cfg(feature = "cuda")]
 use flashinfer::sampling::gpu::{
     Kernels, OpKernels, TransformKernels, run, run_filtered, run_logits, run_op, run_top_k_first_compact, run_transform,

@@ -150,12 +150,12 @@ fn random_kernels() {
 /// `CUTE_RS_RANDOM_PTX_DIR=<folder>`: write each kernel's PTX (for the run's architecture, no
 /// `ptxas`) to `<folder>/<seed>_<index>_<form>.ptx`, to assemble it where there is a `ptxas`.
 fn write_ptx(dir: &str, seed: u64, index: u64, case: &Case) {
-    let tc = cute::prelude::Toolchain::discover().expect("CUTE_RS_RANDOM_PTX_DIR needs mlir-opt (CUTE_MLIR_OPT)");
+    let tc = cute_rs::prelude::Toolchain::discover().expect("CUTE_RS_RANDOM_PTX_DIR needs mlir-opt (CUTE_MLIR_OPT)");
     let ptx = case
         .kernel
         .compile_with(
             &tc,
-            &cute::prelude::CompileOptions::new()
+            &cute_rs::prelude::CompileOptions::new()
                 .gpu_arch(rk::families::target())
                 .fp_contract(false)
                 .use_ptxas(false)
@@ -228,27 +228,27 @@ fn tcgen05_samples_of_saved_run() {
 /// integers, where every sum is exact, the simulator's D is the exact one.
 #[test]
 fn tcgen05_kernels_compute_their_tiles() {
-    use cute::prelude::DType;
+    use cute_rs::prelude::DType;
     let mut checked = 0;
     for index in 0..300 {
-        let mut case = rk::families::generate_for(1, index, cute::prelude::Arch::Sm100a);
+        let mut case = rk::families::generate_for(1, index, cute_rs::prelude::Arch::Sm100a);
         let Some(tile) = case.umma else { continue };
         case.kernel.simulate(case.cfg, &mut case.args).unwrap_or_else(|e| panic!("{}: {e}", case.kernel.name()));
         if tile.values != "small integers" {
             continue;
         }
         let raw = |arg: usize, ty: DType, i: usize| -> u64 {
-            let cute::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
+            let cute_rs::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
             let w = ty.bytes();
             let mut b = [0u8; 8];
             b[..w].copy_from_slice(&data[i * w..(i + 1) * w]);
             u64::from_le_bytes(b)
         };
-        let value = |arg: usize, ty: DType, i: usize| cute::host::decode_f64(ty, raw(arg, ty, i));
+        let value = |arg: usize, ty: DType, i: usize| cute_rs::host::decode_f64(ty, raw(arg, ty, i));
         let acc = |arg: usize, i: usize| {
             let bits = raw(arg, DType::U32, i);
             let bits = if tile.acc.bits() == 16 { bits & 0xffff } else { bits };
-            cute::host::decode_f64(tile.acc, bits)
+            cute_rs::host::decode_f64(tile.acc, bits)
         };
         use rk::tcgen05::{ARG_A, ARG_B, ARG_C, ARG_D, mem_type};
         let (ta, tb) = (mem_type(tile.a), mem_type(tile.b));
@@ -272,13 +272,13 @@ fn tcgen05_kernels_compute_their_tiles() {
 /// seed's kernels are the ones it gave before.
 #[test]
 fn tcgen05_extended_kernels_compute_their_tiles() {
-    use cute::prelude::DType;
+    use cute_rs::prelude::DType;
     use rk::tcgen05::{ARG_A, ARG_B, ARG_C, ARG_D, ARG_SFA, ARG_SFB, codes, encoding};
     let mut checked: BTreeMap<String, usize> = BTreeMap::new();
     let mut generated = 0;
     for index in 0..600 {
-        let plain = rk::families::generate_with(1, index, cute::prelude::Arch::Sm100a, false);
-        let mut case = rk::families::generate_with(1, index, cute::prelude::Arch::Sm100a, true);
+        let plain = rk::families::generate_with(1, index, cute_rs::prelude::Arch::Sm100a, false);
+        let mut case = rk::families::generate_with(1, index, cute_rs::prelude::Arch::Sm100a, true);
         let Some(tile) = case.umma else { continue };
         let Some(ext) = tile.ext else {
             assert_eq!(case.kernel.dump(), plain.kernel.dump(), "{}", case.kernel.name());
@@ -292,10 +292,10 @@ fn tcgen05_extended_kernels_compute_their_tiles() {
             continue;
         }
         let bytes = |arg: usize| -> &Vec<u8> {
-            let cute::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
+            let cute_rs::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
             data
         };
-        let value = |ty: DType, code: u64| cute::host::decode_f64(ty, code);
+        let value = |ty: DType, code: u64| cute_rs::host::decode_f64(ty, code);
         let a = codes(encoding(tile.a, ext.packed()), bytes(ARG_A), tile.m * tile.k);
         let b = codes(encoding(tile.b, ext.packed()), bytes(ARG_B), tile.n * tile.k);
         let acc = |arg: usize, i: usize| {
@@ -350,7 +350,7 @@ fn tcgen05_extended_kernels_compute_their_tiles() {
 /// [`triage::tcgen05_samples_of`].
 #[test]
 fn tcgen05_samples_carry_the_extended_operands() {
-    use cute::prelude::Arch;
+    use cute_rs::prelude::Arch;
     let dir = std::env::temp_dir().join(format!("cute-rs-tcgen05-samples-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let generate = |seed: u64, index: u64| rk::families::generate_with(seed, index, Arch::Sm100a, true);
@@ -364,7 +364,7 @@ fn tcgen05_samples_carry_the_extended_operands() {
         let mut args = case.args.clone();
         case.kernel.simulate(case.cfg, &mut args).unwrap_or_else(|e| panic!("{}: {e}", case.kernel.name()));
         for (i, (before, after)) in case.args.iter().zip(&args).enumerate() {
-            let (cute::sim::KernelArg::Bytes { data: b, .. }, cute::sim::KernelArg::Bytes { data: a, .. }) =
+            let (cute_rs::sim::KernelArg::Bytes { data: b, .. }, cute_rs::sim::KernelArg::Bytes { data: a, .. }) =
                 (before, after)
             else {
                 unreachable!()
@@ -402,18 +402,18 @@ fn tcgen05_samples_carry_the_extended_operands() {
 fn wgmma_kernels_compute_their_tiles() {
     let mut checked = 0;
     for index in 0..400 {
-        let mut case = rk::families::generate_for(1, index, cute::prelude::Arch::Sm90a);
+        let mut case = rk::families::generate_for(1, index, cute_rs::prelude::Arch::Sm90a);
         let Some(tile) = case.tile else { continue };
         case.kernel.simulate(case.cfg, &mut case.args).unwrap_or_else(|e| panic!("{}: {e}", case.kernel.name()));
         if tile.values != "small integers" {
             continue;
         }
-        let value = |arg: usize, ty: cute::prelude::DType, i: usize| -> f64 {
-            let cute::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
+        let value = |arg: usize, ty: cute_rs::prelude::DType, i: usize| -> f64 {
+            let cute_rs::sim::KernelArg::Bytes { data, .. } = &case.args[arg] else { unreachable!() };
             let w = ty.bytes();
             let mut b = [0u8; 8];
             b[..w].copy_from_slice(&data[i * w..(i + 1) * w]);
-            cute::host::decode_f64(ty, u64::from_le_bytes(b))
+            cute_rs::host::decode_f64(ty, u64::from_le_bytes(b))
         };
         use rk::wgmma::{ARG_A, ARG_B, ARG_C, ARG_D};
         for r in 0..64 {

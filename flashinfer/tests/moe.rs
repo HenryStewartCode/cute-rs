@@ -3,7 +3,7 @@
 //! The fused MoE pipeline on the simulator (with cute-rs's race and alignment checks) against
 //! the f64 reference, and the PTX its GEMMs lower to.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::moe::*;
 
 /// Decode-sized: experts with zero, one and a few rows, FlashInfer's 16-row tile.

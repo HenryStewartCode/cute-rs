@@ -106,7 +106,7 @@
 //! `examples/sampling.rs` runs it on the simulator and, with `--features cuda` and `GPU=1`,
 //! on the GPU against the reference, then benchmarks it.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Probabilities per thread per chunk (one 16-byte load of Float32).
 pub const VEC: usize = 4;
@@ -723,7 +723,8 @@ pub fn logits_kernel(cfg: Config) -> Kernel {
             let mut bi = best_i.get();
             for j in 0..VEC {
                 let u = w[j].to::<f32>() * TWO_POW_M32 + TWO_POW_M32 / 2.0;
-                let l2 = cute::math::log2(Float32::constant(0.0) - cute::math::log2(u * GUMBEL_SCALE, true), true);
+                let l2 =
+                    cute_rs::math::log2(Float32::constant(0.0) - cute_rs::math::log2(u * GUMBEL_SCALE, true), true);
                 let g = l2 * -std::f32::consts::LN_2;
                 let val = select(inb, x[j] + g, Float32::constant(f32::NEG_INFINITY));
                 let better = val.ge(bv) & col.lt(chunks * nt);
@@ -1021,9 +1022,9 @@ pub fn op_kernel(cfg: OpConfig) -> Kernel {
                     nm = fmax(nm, e);
                 }
                 let nm_safe = safe(nm);
-                let mut t = s.get() * cute::math::exp2(m.get() - nm_safe, true);
+                let mut t = s.get() * cute_rs::math::exp2(m.get() - nm_safe, true);
                 for e in z {
-                    t = t + cute::math::exp2(e - nm_safe, true);
+                    t = t + cute_rs::math::exp2(e - nm_safe, true);
                 }
                 s.set(t);
                 m.set(nm);
@@ -1031,11 +1032,11 @@ pub fn op_kernel(cfg: OpConfig) -> Kernel {
             // Merge across the block: max, then the sums rescaled to it.
             let big_m = block_reduce(m.get(), &|a, b| fmax(a, b), neg_inf);
             let big_m = safe(big_m);
-            let total = block_reduce(s.get() * cute::math::exp2(m.get() - big_m, true), &|a, b| a + b, zero);
+            let total = block_reduce(s.get() * cute_rs::math::exp2(m.get() - big_m, true), &|a, b| a + b, zero);
             let inv = Float32::constant(1.0) / total;
             // Pass 2.
             for_chunks(chunks, nt, tid, &|c| load(c, zero), &|col, x| {
-                store(col, z_of(col, x).map(|e| cute::math::exp2(e - big_m, true) * inv));
+                store(col, z_of(col, x).map(|e| cute_rs::math::exp2(e - big_m, true) * inv));
             });
             return;
         }
@@ -1319,15 +1320,15 @@ fn split_kernel(cfg: OpConfig, stage: usize) -> Kernel {
                         nm = fmax(nm, e);
                     }
                     let nm_safe = safe(nm);
-                    let mut t = s.get() * cute::math::exp2(m.get() - nm_safe, true);
+                    let mut t = s.get() * cute_rs::math::exp2(m.get() - nm_safe, true);
                     for e in z {
-                        t = t + cute::math::exp2(e - nm_safe, true);
+                        t = t + cute_rs::math::exp2(e - nm_safe, true);
                     }
                     s.set(t);
                     m.set(nm);
                 });
                 let big_m = safe(reduce(m.get(), &|a, b| fmax(a, b), neg_inf));
-                let total = reduce(s.get() * cute::math::exp2(m.get() - big_m, true), &|a, b| a + b, zero);
+                let total = reduce(s.get() * cute_rs::math::exp2(m.get() - big_m, true), &|a, b| a + b, zero);
                 if_(tid.eq(0), || {
                     wsf.store_at(wf + 8 + cta * 2, big_m);
                     wsf.store_at(wf + 9 + cta * 2, total);
@@ -1339,12 +1340,12 @@ fn split_kernel(cfg: OpConfig, stage: usize) -> Kernel {
                 }
                 let mut total = zero;
                 for i in 0..split as i32 {
-                    total =
-                        total + wsf.load_at(wf + 9 + i * 2) * cute::math::exp2(wsf.load_at(wf + 8 + i * 2) - gm, true);
+                    total = total
+                        + wsf.load_at(wf + 9 + i * 2) * cute_rs::math::exp2(wsf.load_at(wf + 8 + i * 2) - gm, true);
                 }
                 let inv = Float32::constant(1.0) / total;
                 for_chunks(chunks, nt, tid, &|c| load(c, zero), &|col, x| {
-                    store(col, z_of(col, x).map(|e| cute::math::exp2(e - gm, true) * inv));
+                    store(col, z_of(col, x).map(|e| cute_rs::math::exp2(e - gm, true) * inv));
                 });
             }
             return;
@@ -2407,9 +2408,9 @@ pub mod spec {
     pub mod gpu {
         use std::error::Error;
 
-        use cute::cuda::{CudaContext, DeviceArg};
-        use cute::prelude::*;
-        use cute::testing::{BenchmarkOptions, benchmark};
+        use cute_rs::cuda::{CudaContext, DeviceArg};
+        use cute_rs::prelude::*;
+        use cute_rs::testing::{BenchmarkOptions, benchmark};
 
         use super::{Problem, kernel, p};
 
@@ -2442,7 +2443,7 @@ pub mod spec {
                     })
                     .collect();
             let stream = ctx.stream()?;
-            let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+            let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
                 ctx.launch_builder(&k, &f, p.launch(threads)).stream(s).args(&args).submit()?;
                 Ok(())
             };
@@ -2500,14 +2501,14 @@ pub fn compact_softmax_kernel() -> Kernel {
         let s = Var::new(zero);
         for_range(0, iters, 1, |it| {
             let z = (get(it * threads as i32 + tid) - big_m) * LOG2_E;
-            s.set(s.get() + cute::math::exp2(z, true));
+            s.set(s.get() + cute_rs::math::exp2(z, true));
         });
         let total = block_reduce_fn(warp, lane, nwarps, s.get(), &|a, b| a + b, zero);
         let inv = select(total.eq(0.0f32), zero, Float32::constant(1.0) / total);
         for_range(0, iters, 1, |it| {
             let i = it * threads as i32 + tid;
             let z = (get(i) - big_m) * LOG2_E;
-            if_(i.lt(kp), || probs.store_at(row * kp + i, cute::math::exp2(z, true) * inv));
+            if_(i.lt(kp), || probs.store_at(row * kp + i, cute_rs::math::exp2(z, true) * inv));
         });
     })
 }
@@ -3115,9 +3116,9 @@ pub mod gpu {
     use std::collections::HashMap;
     use std::error::Error;
 
-    use cute::cuda::{CudaContext, CudaFunction, DeviceArg};
-    use cute::prelude::*;
-    use cute::testing::{BenchmarkOptions, benchmark};
+    use cute_rs::cuda::{CudaContext, CudaFunction, DeviceArg};
+    use cute_rs::prelude::*;
+    use cute_rs::testing::{BenchmarkOptions, benchmark};
 
     use super::{
         Config, FilterOrder, LogitsProblem, MAX_SPLIT, Mode, Op, OpConfig, OpProblem, Problem, VEC, WS_I, kernel, l,
@@ -3178,7 +3179,7 @@ pub mod gpu {
             .map(|a| if is_scalar(a) { DeviceArg::Scalar(a.clone()) } else { DeviceArg::Buffer(bi.next().unwrap()) })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(k, f, p.launch(cfg)).stream(s).args(&args).submit()?;
             Ok(())
         };
@@ -3252,7 +3253,7 @@ pub mod gpu {
             .map(|a| if is_scalar(a) { DeviceArg::Scalar(a.clone()) } else { DeviceArg::Buffer(bi.next().unwrap()) })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             for (k, f) in kernels {
                 ctx.launch_builder(k, f, p.launch(cfg)).stream(s).args(&args).submit()?;
             }
@@ -3322,7 +3323,7 @@ pub mod gpu {
             .collect();
         let launch_cfg = p.launch(cfg);
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             for (k, f) in kernels {
                 ctx.launch_builder(k, f, launch_cfg).stream(s).args(&args).submit()?;
             }
@@ -3419,7 +3420,7 @@ pub mod gpu {
             DeviceArg::Scalar(KernelArg::Scalar { ty: DType::U64, bits: p.offset }),
         ];
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             for (c, args) in cfgs.iter().zip(&op_args) {
                 let launch =
                     OpProblem { batch: b, d, input: Vec::new(), top_k: Vec::new(), param: Vec::new() }.launch(*c);
@@ -3526,7 +3527,7 @@ pub mod gpu {
         let gather = LaunchConfig::new([b as u32, 1, 1], [32, 1, 1]);
         let sampler_launch = LaunchConfig::new([b as u32, 1, 1], [threads as u32, 1, 1]);
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             for (kn, f) in oks.loaded(tcfg) {
                 ctx.launch_builder(kn, f, top_launch).stream(s).args(&top_args).submit()?;
             }
@@ -3575,7 +3576,7 @@ pub mod gpu {
             .map(|a| if is_scalar(a) { DeviceArg::Scalar(a.clone()) } else { DeviceArg::Buffer(bi.next().unwrap()) })
             .collect();
         let stream = ctx.stream()?;
-        let mut launch = |s: &cute::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
+        let mut launch = |s: &cute_rs::cuda::CudaStream<'_>, _w: usize| -> Result<(), Box<dyn Error>> {
             ctx.launch_builder(&k, &f, p.launch(cfg)).stream(s).args(&args).submit()?;
             Ok(())
         };

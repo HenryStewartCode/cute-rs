@@ -18,7 +18,7 @@
 //!
 //! Run with `cargo run --release --example red`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The example's default element count (`_DEFAULT_N`) and block size
 /// (`_DEFAULT_THREADS`).

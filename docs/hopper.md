@@ -9,7 +9,7 @@ these descriptors are described below.
 |---|---|
 | `cutlass.GridConstant[T]`, `cutlass.grid_constant` | `param_bytes(name, size, align, true)` (one `.param .align A .b8 k_param_i[N]`, `llvm.byval` and `nvvm.grid_constant` set on the lowered `llvm.func`); `StructParam::address()` is its generic address in place (`cvta.param.u64`, PTX 7.7). The simulator keeps it read-only |
 | a TMA atom's `CUtensorMap` (`TmaTrait`), passed as a 128-byte `__grid_constant__` | `tma_descriptor(&tensor, &box_dims, stride_order, &TensorMapOptions)`: a hidden parameter appended after the kernel's own (launches pass the same arguments), described by a `TmaDescSpec` whose extents, byte strides and start are expressions over constants and scalar parameters. `KernelSignature::hidden_tensor_map` turns it into a `TmaDesc` for each launch; the CUDA launcher encodes that with `cuTensorMapEncodeTiled` from the tensor's device address, the simulator with its own 128-byte encoding (`TmaDesc::to_sim_bytes`: magic `CuTM`, version, fields) from its address map. `TmaDescriptor::get_ptr()` is the descriptor's generic address |
-| `cutlass.experimental.cuda.create_tensor_map_tiled(global_address, dtype, global_dims, global_strides, box_dims, traversal_strides=, interleave=, swizzle=, l2_promotion=, oob_fill=, tma_format=)`, `create_tensor_map_tiled_from_view(tensor, box_dims, stride_order=, ...)`, `TensorMap` (`element_type`, `box_volume`, `shared_storage_dtype`, `shared_storage_bytes`, `global_tx_bytes`, `get_ptr`) | `create_tensor_map_tiled(address, dtype, &dims, &strides_16b, &box, &TensorMapOptions)` (strides of dimensions 1 and up in 16-byte units, TMA order), `create_tensor_map_tiled_from_view(&TensorMapView, &box, stride_order, &opts)`, `TensorMap` with the same queries; also `cute::cuda::tensor_map`. A kernel takes one with `param_tensormap(name)`, a launch with `KernelArg::tensor_map(&map)`; `TmaDescriptor::get_ptr()` is `get_ptr` |
+| `cutlass.experimental.cuda.create_tensor_map_tiled(global_address, dtype, global_dims, global_strides, box_dims, traversal_strides=, interleave=, swizzle=, l2_promotion=, oob_fill=, tma_format=)`, `create_tensor_map_tiled_from_view(tensor, box_dims, stride_order=, ...)`, `TensorMap` (`element_type`, `box_volume`, `shared_storage_dtype`, `shared_storage_bytes`, `global_tx_bytes`, `get_ptr`) | `create_tensor_map_tiled(address, dtype, &dims, &strides_16b, &box, &TensorMapOptions)` (strides of dimensions 1 and up in 16-byte units, TMA order), `create_tensor_map_tiled_from_view(&TensorMapView, &box, stride_order, &opts)`, `TensorMap` with the same queries; also `cute_rs::cuda::tensor_map`. A kernel takes one with `param_tensormap(name)`, a launch with `KernelArg::tensor_map(&map)`; `TmaDescriptor::get_ptr()` is `get_ptr` |
 | `TensorMapDataType`, `TensorMapDataFormat`, `TensorMapInterleave`, `TensorMapSwizzle`, `TensorMapL2Promotion`, `TensorMapFloatOOBFill` | the same names and values (the driver's codes). The FP4/FP6 encodings (`f416u4_align8b`, `B4X16`, ...) are supported; `s128b_atom_32b` is supported on sm_100 and newer, and the other `s128b_atom_*` swizzles exist and are refused |
 | `cute.nvgpu.warp.StMatrix8x8x16bOp(transpose, num_matrices)` | `CopyOp::StMatrix { num, trans }`: `stmatrix.sync.aligned.m8n8.x{1,2,4}[.trans].shared.b16` (sm_90, PTX 7.8), thread-value layouts of CuTe C++'s `SM90_U32x{1,2,4}_STSM_N` / `SM90_U16x{2,4,8}_STSM_T`. Works with `make_tiled_copy_c_atom` and `make_tiled_copy_s`, as Hopper epilogues use it |
 | `cute.nvgpu.warp.StMatrix16x8x8bOp(transpose=True, num_matrices)` | `CopyOp::StMatrix16x8x8b { num, trans: true }`: `stmatrix.sync.aligned.m16n8.x{1,2,4}.trans.shared.b8` (sm_100a, sm_101a/sm_110a, sm_120a; the f families from PTX 8.8), CuTe C++'s `SM100_U8x{4,8,16}_STSM_T`. `CopyOp::LdMatrix16x8x8b` loads it back |
@@ -23,7 +23,7 @@ these descriptors are described below.
   interleave only with the 32-byte swizzle, the NaN fill only for floating-point encodings.
   Static violations fail `Kernel::build` at the user's line; launch-time ones fail the
   launch (or `simulate`), naming the hidden parameter and its tensor.
-* **The pure model** (`cute::tma`): `TmaDesc::box_elements` (the box's elements with
+* **The pure model** (`cute_rs::tma`): `TmaDesc::box_elements` (the box's elements with
   their coordinates, shared-memory offsets and global addresses, `None` out of bounds,
   traversal strides counted), `TensorMapSwizzle::apply` (the 32B/64B/128B swizzles XOR the
   16-byte chunk index with address bits 7 and up of the absolute shared-memory address) and
@@ -63,7 +63,7 @@ Building and partitioning TMA atoms; the next section issues the loads.
 
 | CuTe DSL (Python) | cute-rs |
 |---|---|
-| `cpasync.CopyBulkTensorTileG2SOp(cta_group)`, `CopyBulkTensorTileG2SMulticastOp(cta_group)`, `CopyBulkTensorTileS2GOp()`, `CopyReduceBulkTensorTileS2GOp(reduction_kind)`, `CtaGroup`, `ReductionKind` | the same names in `cute::cpasync` (`CtaGroup::{ONE, TWO}`, `ReductionKind::{ADD, MIN, MAX, INC, DEC, AND, OR, XOR}`), converting into `CopyOp::TmaLoad { multicast, cta_group }`, `CopyOp::TmaStore` and `CopyOp::TmaReduce(kind)`. `CtaGroup::TWO` loads a CTA pair (sm_100 and newer) |
+| `cpasync.CopyBulkTensorTileG2SOp(cta_group)`, `CopyBulkTensorTileG2SMulticastOp(cta_group)`, `CopyBulkTensorTileS2GOp()`, `CopyReduceBulkTensorTileS2GOp(reduction_kind)`, `CtaGroup`, `ReductionKind` | the same names in `cute_rs::cpasync` (`CtaGroup::{ONE, TWO}`, `ReductionKind::{ADD, MIN, MAX, INC, DEC, AND, OR, XOR}`), converting into `CopyOp::TmaLoad { multicast, cta_group }`, `CopyOp::TmaStore` and `CopyOp::TmaReduce(kind)`. `CtaGroup::TWO` loads a CTA pair (sm_100 and newer) |
 | `cpasync.make_tiled_tma_atom(op, gmem_tensor, smem_layout, cta_tiler, num_multicast=1, *, gmem_coord_tensor=None, internal_type=None)` -> `TmaInfo` (`.atom`, `.tma_tensor`, `.smem_layout`; unpacks to `(atom, tma_tensor)`) | `cpasync::make_tiled_tma_atom(op, &gmem, smem_layout, cta_tiler, num_multicast)` -> `TmaInfo { atom, tma_tensor, smem_layout }` (`let (atom, t) = info.into()`); `make_tiled_tma_atom_with(.., &TmaAtomOptions)` takes the keyword arguments (`gmem_coord_tensor`, `internal_type`). C++ CuTe's algorithm (`make_tma_atom`): the box is the SMEM layout's largest contiguous run along unit steps of the global modes, merged up to 256 elements, other modes appended with extent 1, folded to at most 5 dimensions, split across the multicast; the swizzle is the layout's restated on bytes (`Swizzle<1|2|3,4,3>`). A staged layout (one more mode than the tiler) uses its first stage. The atom registers a hidden descriptor parameter (`atom.tma_info().unwrap().descriptor()`), one thread issues it (`thr_id` `1:0`) and it moves the whole box (`num_val_src`). The TMA tensor is a coordinate tensor over the global shape with scaled-basis strides (`(m,k):(1@1,1@0)` for a K-major tile) |
 | `cpasync.tma_partition(atom, cta_coord, cta_layout, smem_tensor, gmem_tensor)` -> `(tXsX, tXgX)` | `cpasync::tma_partition(&atom, cta_coord, &cta_layout, &smem, &gmem)` -> `(tXsX, tXgX)`, mode 0 `(TMA, TMA_Iter)`, both views starting at the CTA's multicast share. The list form for gather4/scatter4 is `tma_partition_indexed`, and for the override copies `tma_partition_override` |
 
@@ -198,7 +198,7 @@ each need their own tensor map.
 | the experimental `tensormap_replace(field, ptr, new_value=, ord=)` | `cpasync::tensormap_replace(&ptr, TensormapField::{GlobalAddress, GlobalDim(ord), GlobalStride(ord)}, value)`. A stride is in bytes, ordinal 0 being dimension 1's (C++ CuTe's numbering; `ptxas` from CUDA 12.5 takes bytes, older ones took 16-byte units). The box, element strides, rank, element type and swizzle fields are not exposed |
 | `cpasync.fence_tma_desc_acquire(ptr)`, `fence_tma_desc_release()`, `cp_fence_tma_desc_release(gptr, sptr)` | the same names: `fence.proxy.tensormap::generic.acquire.gpu [p], 128`, `fence.proxy.tensormap::generic.release.gpu` and `tensormap.cp_fenceproxy.global.shared::cta.tensormap::generic.release.gpu.sync.aligned [g], [s], 128` (sm_90, PTX 8.3) |
 | `cute.copy(..., tma_desc_ptr=ptr)` | `CopyArgs::tma_desc_ptr(ptr.toint_i64())`: the copy reads the descriptor at that generic address |
-| `cutlass.utils.TensorMapManager(tensormap_update_mode, bytes_per_tensormap)`, `TensorMapUpdateMode.{GMEM, SMEM}` (`cutlass/tensor_utils/tensormap.py`) | `cute::utils::{TensorMapManager, TensorMapUpdateMode}`: `get_tensormap_ptr(&ptr, AddressSpace::Gmem)` (an aligned raw pointer), `init_tensormap_from_atom(&atom, &dst, warp_id)` (that warp's elected lane copies, then `sync_warp`), `fence_tensormap_initialization()` (`fence.acq_rel.cta` in GMEM mode), `fence_tensormap_update(&ptr)` (the acquire) and `update_tensormap(&[&tensors], &[&atoms], &[gmem_ptrs], warp_id, &[smem_ptrs])`: SMEM mode edits the shared copies, waits for the bulk groups (commit, `wait_group.read 0`) and publishes with `tensormap.cp_fenceproxy`; GMEM mode edits in place, then `sync_warp` and the release fence. The tensors and atoms share one element type. The workspace is a kernel buffer of `descriptors x 128` bytes, 128-byte aligned (`param_tensor_aligned::<u64>(.., 128)`), or shared memory |
+| `cutlass.utils.TensorMapManager(tensormap_update_mode, bytes_per_tensormap)`, `TensorMapUpdateMode.{GMEM, SMEM}` (`cutlass/tensor_utils/tensormap.py`) | `cute_rs::utils::{TensorMapManager, TensorMapUpdateMode}`: `get_tensormap_ptr(&ptr, AddressSpace::Gmem)` (an aligned raw pointer), `init_tensormap_from_atom(&atom, &dst, warp_id)` (that warp's elected lane copies, then `sync_warp`), `fence_tensormap_initialization()` (`fence.acq_rel.cta` in GMEM mode), `fence_tensormap_update(&ptr)` (the acquire) and `update_tensormap(&[&tensors], &[&atoms], &[gmem_ptrs], warp_id, &[smem_ptrs])`: SMEM mode edits the shared copies, waits for the bulk groups (commit, `wait_group.read 0`) and publishes with `tensormap.cp_fenceproxy`; GMEM mode edits in place, then `sync_warp` and the release fence. The tensors and atoms share one element type. The workspace is a kernel buffer of `descriptors x 128` bytes, 128-byte aligned (`param_tensor_aligned::<u64>(.., 128)`), or shared memory |
 
 * **Inline PTX.** LLVM 21 has no `nvvm.tensormap.replace` (LLVM 23 has) and no LLVM has
   `tensormap.cp_fenceproxy`, so all of these are inline assembly, as CuTe DSL emits them.
@@ -281,13 +281,13 @@ each need their own tensor map.
 |---|---|
 | `cpasync.make_tiled_tma_atom`, `TmaInfo` | `cpasync::make_tiled_tma_atom` -> `TmaInfo { atom, tma_tensor, smem_layout }` (TMA atoms, above) |
 | `cpasync.tma_partition` | `cpasync::tma_partition` |
-| `CopyBulkTensorTileG2SOp`, `CopyBulkTensorTileG2SMulticastOp`, `CopyBulkTensorTileS2GOp`, `CopyReduceBulkTensorTileS2GOp`, `CopyBulkG2SOp`, `CopyBulkG2SMulticastOp`, `CopyBulkS2GOp`, `CopyBulkS2SOp` | the same names in `cute::cpasync` |
+| `CopyBulkTensorTileG2SOp`, `CopyBulkTensorTileG2SMulticastOp`, `CopyBulkTensorTileS2GOp`, `CopyReduceBulkTensorTileS2GOp`, `CopyBulkG2SOp`, `CopyBulkG2SMulticastOp`, `CopyBulkS2GOp`, `CopyBulkS2SOp` | the same names in `cute_rs::cpasync` |
 | `cute.copy(...)` keywords (`tma_bar_ptr`, `mcast_mask`, `cache_policy`, `tma_desc_ptr`, `mbar_ptr`, `cta_rank`), `atom.with_(...)` | `CopyArgs` builders and `CopyAtom::with_` / `TiledCopy::with_` |
 | `cpasync.create_tma_multicast_mask`, `cute.make_layout_image_mask` | `cpasync::create_tma_multicast_mask`, `make_layout_image_mask` |
 | `cpasync.prefetch_descriptor`, `cute.prefetch` | `cpasync::prefetch_descriptor`, `prefetch_atom` |
 | `cute.arch.fence_proxy`, `fence_view_async_shared`, `cp_async_bulk_commit_group`, `cp_async_bulk_wait_group`, `store_async_dsmem` | the same names (`fence_proxy_with` for the keyword arguments) |
 | `cpasync.copy_tensormap`, `update_tma_descriptor`, `fence_tma_desc_acquire`, `fence_tma_desc_release`, `cp_fence_tma_desc_release`, `TensorMapManager` | the same names (in-kernel tensor-map updates, above) |
-| `cutlass.experimental.cuda.create_tensor_map_tiled`, `create_tensor_map_tiled_from_view` | the same names in `cute::tensor_map` (TMA descriptors, above) |
+| `cutlass.experimental.cuda.create_tensor_map_tiled`, `create_tensor_map_tiled_from_view` | the same names in `cute_rs::tensor_map` (TMA descriptors, above) |
 
 The TMA tutorials `tma_v0.py` and `tma_v1.py` are ported as the `tma_copy` and
 `tma_transpose` examples (see Examples). Porting them found no missing API; what differs
@@ -353,8 +353,8 @@ with `mlir-opt` and their PTX assembled with `ptxas` for sm_90a and sm_90.
 | `warpgroup.MmaF8Op(a_dtype, b_dtype, acc_dtype, instruction_shape, a_src, a_major_mode, b_major_mode)` | `warpgroup::MmaF8Op::new(a, b, acc, (64, n), src, K, K)`: `wgmma...m64n{N}k32.{f32,f16}.{e4m3,e5m2}.{e4m3,e5m2}`, A and B each Float8E4M3FN or Float8E5M2, K-major only (MN-major is refused) |
 | `warpgroup.MmaI8Op(...)` | `warpgroup::MmaI8Op::new(a, b, Int32, (64, n), src, K, K)`: `wgmma...m64n{N}k32.s32.{s8,u8}.{s8,u8}`, N 8, 24 or a multiple of 16; mixed signedness needs PTX 8.4 (the kernel's PTX version is raised); sums wrap (no `.satfinite`) |
 | `OperandSource.RMEM` | `OperandSource::RMEM` on any of the three: A comes from a register fragment (`ALayout_64x16` / `ALayout_64x32`, four stacked `mma.sync` A fragments) that `make_fragment_a`/`partition_fragment_a` make and the kernel fills (`ldmatrix` through `make_tiled_copy_a`, or a converted accumulator) before `warpgroup::fence()`; A must be K-major. The fence passes the A registers through its operand fence, and `wait_group` keeps the A registers of the MMAs it completes live until then, so LLVM cannot reuse them while the tensor cores read them (an MMA issued inside a loop body and completed after it is not covered: a follow-up) |
-| `cutlass.utils.sm90.make_trivial_tiled_mma(...)` (`sm90_make_trivial_tiled_mma`) | `cute::utils::sm90::make_trivial_tiled_mma(a, b, a_major, b_major, acc, atom_layout_mnk, tiler_mn, a_source)` (and `sm90_make_trivial_tiled_mma`): F16/BF16 pairs, FP8 pairs and 8-bit integer pairs; anything else panics (`TypeError`) |
-| `cute.arch.map_dsmem_ptr(smem_ptr, cta_rank)` | `map_dsmem_ptr(&ptr, rank)`: a pointer into CTA `rank`'s shared memory (memspace `Dsmem`), keeping type, alignment and swizzle. Tensors made from it are read and written with `ld`/`st` on `.shared::cluster` after `mapa`; `cute::load`/`store` (`ss` `None` or `Cluster`), the atomics and `red`, mbarrier arrivals on a mapped mbarrier, `CopyOp::Universal`, `S2R`/`R2S` and `DsmemStore` copies take them; other instructions refuse them |
+| `cutlass.utils.sm90.make_trivial_tiled_mma(...)` (`sm90_make_trivial_tiled_mma`) | `cute_rs::utils::sm90::make_trivial_tiled_mma(a, b, a_major, b_major, acc, atom_layout_mnk, tiler_mn, a_source)` (and `sm90_make_trivial_tiled_mma`): F16/BF16 pairs, FP8 pairs and 8-bit integer pairs; anything else panics (`TypeError`) |
+| `cute.arch.map_dsmem_ptr(smem_ptr, cta_rank)` | `map_dsmem_ptr(&ptr, rank)`: a pointer into CTA `rank`'s shared memory (memspace `Dsmem`), keeping type, alignment and swizzle. Tensors made from it are read and written with `ld`/`st` on `.shared::cluster` after `mapa`; `cute_rs::load`/`store` (`ss` `None` or `Cluster`), the atomics and `red`, mbarrier arrivals on a mapped mbarrier, `CopyOp::Universal`, `S2R`/`R2S` and `DsmemStore` copies take them; other instructions refuse them |
 | `CopyS2ROp()`, `CopyR2SOp()` with `memory_order`, `memory_scope`, `shared_space` | `CopyOp::S2R { bits, attrs: S2RAttrs { .. } }`, `CopyOp::R2S { bits, attrs: R2SAttrs { .. } }` (`bits` 0: the widest vector) |
 | `cpasync.CopyDsmemStoreOp()`, `cute.copy(atom, src, dst, mbar_ptr=)` | `CopyOp::DsmemStore { bits }` (0, 32, 64, 128), `copy_with(&atom, &regs, &dsmem_dst, CopyArgs::new().mbar_ptr(&map_dsmem_ptr(&mbar, rank)))`: `st.async...mbarrier::complete_tx::bytes{.v2,.v4}.b32` |
 
@@ -393,17 +393,17 @@ Every API it uses, and where it is described:
 | `cute.arch.map_dsmem_ptr(ptr, rank)` | `map_dsmem_ptr(&ptr, rank)` | WGMMA variants and distributed shared memory |
 | `CopyS2ROp`, `CopyR2SOp` (`shared_space=`) | `CopyOp::S2R { bits, attrs }`, `CopyOp::R2S { bits, attrs }` | WGMMA variants and distributed shared memory |
 | `cpasync.CopyDsmemStoreOp` | `CopyOp::DsmemStore { bits }` | WGMMA variants and distributed shared memory |
-| `cutlass.utils.sm90`: `get_smem_layout_atom`, `make_smem_layout_a/b/epi`, `make_trivial_tiled_mma` | `cute::utils::sm90::{get_smem_layout_atom, make_smem_layout_a, make_smem_layout_b, make_smem_layout_epi, make_trivial_tiled_mma}` | CuTe DSL → cute-rs; WGMMA variants |
+| `cutlass.utils.sm90`: `get_smem_layout_atom`, `make_smem_layout_a/b/epi`, `make_trivial_tiled_mma` | `cute_rs::utils::sm90::{get_smem_layout_atom, make_smem_layout_a, make_smem_layout_b, make_smem_layout_epi, make_trivial_tiled_mma}` | CuTe DSL → cute-rs; WGMMA variants |
 | `cutlass.utils.LayoutEnum` | `LayoutEnum` (`from_tensor`, `sm90_mma_major_mode`, `is_k_major_a`, ...) | CuTe DSL → cute-rs |
 | `cute.nvgpu.OperandMajorMode` | `OperandMajorMode::{K, MN}` | CuTe DSL → cute-rs |
 
 What the port uses from the TMA is in "The TMA APIs at a glance" above. Its
 `compute_tile_shape_or_override` and `sm90_get_smem_store_op` (`cutlass.utils.sm90`) come
-from `cute::utils::sm90`.
+from `cute_rs::utils::sm90`.
 
 ## TMA pipelines
 
-The Hopper mainloop and epilogue pipelines, in `cute::pipeline`. Simulated (single CTA,
+The Hopper mainloop and epilogue pipelines, in `cute_rs::pipeline`. Simulated (single CTA,
 2x1, 1x2 and 2x2 clusters, seeded schedules) and assembled for sm_90a; no SM90 GPU runs
 them yet.
 
@@ -417,7 +417,7 @@ them yet.
 ## GEMM host helpers
 
 SM90 epilogue helpers, the Blackwell TMA alignment preflight checks and torch-free GEMM
-host tensors, under `cute::utils::{sm90, sm100, gemm}`. The checks return a
+host tensors, under `cute_rs::utils::{sm90, sm100, gemm}`. The checks return a
 `testing::CantImplement` with CuTe DSL's message; the host tensors need no GPU.
 
 | CuTe DSL (Python) | cute-rs |

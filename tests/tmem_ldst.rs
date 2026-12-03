@@ -4,8 +4,8 @@
 
 mod feature_kernels;
 
-use cute::prelude::*;
-use cute::tcgen05::{Ld16x64bOp, Ld32x32bOp, Repetition, St32x32bOp};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{Ld16x64bOp, Ld32x32bOp, Repetition, St32x32bOp};
 
 #[test]
 fn tmem_ldst_kernels_match_the_rust_reference() {
@@ -97,8 +97,8 @@ fn tmem_ldst_mlir_and_fences() {
 #[test]
 fn tmem_ldst_target_requirements() {
     let kernel = feature_kernels::tmem_copy_f32().kernel;
-    cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("tcgen05"), "{e}");
 }
 
@@ -215,13 +215,13 @@ fn dealloc_before_the_store_wait_is_reported() {
 
 #[test]
 fn tmem_atom_build_time_checks() {
-    let e = std::panic::catch_unwind(|| make_copy_atom::<f32>(cute::tcgen05::Ld16x256bOp::new(Repetition::X64)))
+    let e = std::panic::catch_unwind(|| make_copy_atom::<f32>(cute_rs::tcgen05::Ld16x256bOp::new(Repetition::X64)))
         .map(|_| ())
         .unwrap_err();
     let e = e.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(e.contains("at most 128"), "{e}");
     let e = std::panic::catch_unwind(|| {
-        make_copy_atom::<f32>(Ld16x64bOp::new(Repetition::X1).with_pack(cute::tcgen05::Pack::Pack16bIn32b))
+        make_copy_atom::<f32>(Ld16x64bOp::new(Repetition::X1).with_pack(cute_rs::tcgen05::Pack::Pack16bIn32b))
     })
     .map(|_| ())
     .unwrap_err();

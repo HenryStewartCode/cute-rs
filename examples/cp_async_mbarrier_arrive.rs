@@ -39,7 +39,7 @@
 //!
 //! Run with `cargo run --release --example cp_async_mbarrier_arrive`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Float32 elements per lane: one 16-byte copy (`_ELEMS_PER_THREAD`).
 const ELEMS_PER_THREAD: usize = 4;

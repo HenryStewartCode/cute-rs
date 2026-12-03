@@ -8,8 +8,8 @@
 #[path = "support/dlpack_alloc.rs"]
 mod dlpack_alloc;
 
-use cute::external::dlpack::{self, DLDataType, DLDevice, device_type, type_code};
-use cute::prelude::*;
+use cute_rs::external::dlpack::{self, DLDataType, DLDevice, device_type, type_code};
+use cute_rs::prelude::*;
 use dlpack_alloc::{Owned, f32_type, managed};
 
 type AddParams<H> = (DlTensor<f32, H>, DlTensor<f32, H>, DlTensor<f32, H>);
@@ -303,11 +303,12 @@ fn cache_keys() {
     let set: std::collections::HashSet<TensorSpec> = [a.clone(), a.clone(), s.clone()].into_iter().collect();
     assert_eq!(set.len(), 2);
     // Pointer descriptors: CuTe DSL's (dtype, addr_space, assumed_align).
-    let p = PointerSpec::new(DType::F16, cute::tensor::AddressSpace::Gmem, None);
+    let p = PointerSpec::new(DType::F16, cute_rs::tensor::AddressSpace::Gmem, None);
     assert_eq!(p.assumed_align, 2);
-    assert_eq!(p.cache_key(), PointerSpec::new(DType::F16, cute::tensor::AddressSpace::Gmem, Some(2)));
-    assert_ne!(p.cache_key(), PointerSpec::new(DType::F16, cute::tensor::AddressSpace::Gmem, Some(16)));
-    let e = PointerSpec::new(DType::F32, cute::tensor::AddressSpace::Gmem, Some(16)).check_address(0x1004).unwrap_err();
+    assert_eq!(p.cache_key(), PointerSpec::new(DType::F16, cute_rs::tensor::AddressSpace::Gmem, Some(2)));
+    assert_ne!(p.cache_key(), PointerSpec::new(DType::F16, cute_rs::tensor::AddressSpace::Gmem, Some(16)));
+    let e =
+        PointerSpec::new(DType::F32, cute_rs::tensor::AddressSpace::Gmem, Some(16)).check_address(0x1004).unwrap_err();
     assert!(e.contains("0x1004") && e.contains("16 bytes"), "{e}");
     // DLPack tensors marked the same way key the same.
     let (t, _) = managed(Owned::f32(&floats(12)), f32_type(), &[3, 4], None, 0, 0, cpu(), true);

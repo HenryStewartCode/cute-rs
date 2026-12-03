@@ -1,8 +1,8 @@
 //! The static persistent tile schedulers: misuse diagnostics.
 
 use super::build_panic;
-use cute::prelude::*;
-use cute::utils::{
+use cute_rs::prelude::*;
+use cute_rs::utils::{
     PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentRuntimeTileScheduler,
 };
 
@@ -41,7 +41,7 @@ fn schedulers_refuse_bad_arguments() {
 #[cfg(feature = "cuda")]
 #[test]
 fn hardware_info_refuses_bad_cluster_sizes() {
-    let Ok(info) = cute::cuda::HardwareInfo::new(0) else {
+    let Ok(info) = cute_rs::cuda::HardwareInfo::new(0) else {
         eprintln!("skipping: no CUDA device");
         return;
     };

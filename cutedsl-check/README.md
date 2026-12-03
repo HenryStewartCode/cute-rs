@@ -695,7 +695,7 @@ The log-sum-exp: CuTe DSL's `tail` computes it as `s_max * scale_softmax + _math
 which it compiles to the precise `logf` (an inlined polynomial; its PTX has no `lg2`). The port
 took `Value::ln` (`lg2.approx.f32` times ln 2) there, which this comparison showed as a fault:
 21 to 57% of the rows differed and the port's largest error against float64 was up to twice
-CuTe DSL's. It now takes `cute::math::log(sum, false)`. What is left is cute-rs's precise `log`
+CuTe DSL's. It now takes `cute_rs::math::log(sum, false)`. What is left is cute-rs's precise `log`
 (fdlibm's algorithm) rounding a few arguments the other way from CUDA's `logf`: 1 to 4% of the
 rows (3 of 256 to 480 of 16,384) by one or two ulp, the port's largest error at most 1.18 times
 CuTe DSL's and equal in half the cases.

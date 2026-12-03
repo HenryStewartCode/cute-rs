@@ -1,10 +1,10 @@
 //! cp.async ordering misuse diagnostics.
 
 use super::simulate_err;
-use cute::pipeline::{
+use cute_rs::pipeline::{
     Agent, CooperativeGroup, Pipeline, PipelineCpAsync, PipelineCpAsyncOptions, PipelineOrder, PipelineOrderOptions,
 };
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 const ITEMS: i32 = 6;
 

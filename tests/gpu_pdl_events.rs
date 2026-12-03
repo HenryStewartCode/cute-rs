@@ -14,8 +14,8 @@
 #[path = "../examples/cooperative_launch.rs"]
 mod cooperative_launch;
 
-use cute::cuda::{CudaContext, CudaEvent, CudaFunction, DeviceArg, EventFlags};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, CudaEvent, CudaFunction, DeviceArg, EventFlags};
+use cute_rs::prelude::*;
 
 const N: usize = 4096;
 
@@ -188,7 +188,7 @@ fn launch_events_on_this_device() {
 #[test]
 fn a_too_large_cooperative_grid_is_refused_clearly() {
     let Some((ctx, tc)) = device() else { return };
-    assert_eq!(ctx.device_attribute(cute::cuda::DeviceAttribute::CooperativeLaunch).unwrap(), 1);
+    assert_eq!(ctx.device_attribute(cute_rs::cuda::DeviceAttribute::CooperativeLaunch).unwrap(), 1);
     let kernel = cooperative_launch::build();
     let f = load(&ctx, &tc, &kernel);
     let per_sm = f.max_active_blocks_per_multiprocessor(128, 0).unwrap();

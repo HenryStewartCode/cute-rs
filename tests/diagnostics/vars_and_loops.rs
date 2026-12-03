@@ -162,7 +162,7 @@ fn loop_hints_are_validated() {
 /// The vectorize hint needs sm_100 (CuTe DSL raises UNSUP_ARCH below it).
 #[test]
 fn vectorize_needs_sm100() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let kernel = Kernel::build("vectorized", || {
         let x = param_tensor::<f32>("x", Layout::col_major(64));
         let opts = LoopOptions { vectorize: true, ..LoopOptions::default() };

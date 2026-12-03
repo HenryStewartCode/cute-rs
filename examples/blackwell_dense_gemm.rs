@@ -38,7 +38,7 @@
 //!
 //! Differences from the Python:
 //! - the example defines its own `epilogue_tma_store`; the port builds the epilogue from the
-//!   packaged one ([`cute::utils::gemm::sm100::epilogue_tma_store`]). The packaged one waits for each TMEM load explicitly (the
+//!   packaged one ([`cute_rs::utils::gemm::sm100::epilogue_tma_store`]). The packaged one waits for each TMEM load explicitly (the
 //!   simulator requires it) and releases the accumulator from one thread per warp, so the
 //!   accumulator pipeline's consumer group counts the four epilogue warps, and its
 //!   named barrier is 2 (the example's own is 1; 1 is the TMEM free's here).
@@ -56,24 +56,24 @@
 //!
 //! Run with `cargo run --release --example blackwell_dense_gemm`.
 
-use cute::cpasync;
-use cute::memory::{
+use cute_rs::cpasync;
+use cute_rs::memory::{
     SmemAllocator, SmemPartition, TmemAllocator, TmemAllocatorOptions, get_num_tmem_alloc_cols,
     get_smem_capacity_in_bytes,
 };
-use cute::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
-use cute::pipeline::{
+use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
+use cute_rs::pipeline::{
     self, Agent, CooperativeGroup, NamedBarrier, Pipeline, PipelineConsumer, PipelineProducer, PipelineState,
     PipelineTmaStore, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
 };
-use cute::prelude::*;
-use cute::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
-use cute::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
-use cute::utils::sm100::{
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
+use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
+use cute_rs::utils::sm100::{
     cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
     make_smem_layout_epi, make_trivial_tiled_mma,
 };
-use cute::utils::{LayoutEnum, compute_epilogue_tile_shape};
+use cute_rs::utils::{LayoutEnum, compute_epilogue_tile_shape};
 
 /// Float16 operands, Float32 accumulation.
 pub type AbDtype = F16;

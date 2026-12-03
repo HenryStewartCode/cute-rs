@@ -1,8 +1,8 @@
 //! The grouped-GEMM tile scheduler: misuse diagnostics.
 
 use super::{build_panic, simulate_err};
-use cute::prelude::*;
-use cute::utils::{PersistentTileSchedulerParams, StaticPersistentGroupTileScheduler, create_initial_search_state};
+use cute_rs::prelude::*;
+use cute_rs::utils::{PersistentTileSchedulerParams, StaticPersistentGroupTileScheduler, create_initial_search_state};
 
 /// The grouped search is warp-collective: called from half a warp, its
 /// shuffles read lanes that did not take part, which the simulator

@@ -13,7 +13,7 @@
 #[path = "../examples/hopper_fp8_gelu_persistent_gemm.rs"]
 mod hopper_fp8_gelu_persistent_gemm;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use hopper_fp8_gelu_persistent_gemm::{Data, GeluKind, HopperFP8GeluPersistentGemmKernel as Gemm, Majors, Problem};
 
 const E4: DType = DType::F8E4M3FN;

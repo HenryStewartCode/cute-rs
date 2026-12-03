@@ -15,10 +15,10 @@ mod extern_kernels;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::cuda::{CudaContext, CudaFunction, ModuleImage, MulticastGroup};
-use cute::ffi::BitCode;
-use cute::prelude::*;
-use cute::utils::distributed::{red_add1, spin_lock_atom_cas_acquire_wait, spin_lock_ld_lt_relaxed_wait};
+use cute_rs::cuda::{CudaContext, CudaFunction, ModuleImage, MulticastGroup};
+use cute_rs::ffi::BitCode;
+use cute_rs::prelude::*;
+use cute_rs::utils::distributed::{red_add1, spin_lock_atom_cas_acquire_wait, spin_lock_ld_lt_relaxed_wait};
 use extern_kernels::*;
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -75,14 +75,14 @@ fn libdevice_through_extern() {
         .returns::<f32>()
         .convergent(false)
         .source(BitCode::new(&libdevice))
-        .sim_body(|a| Some(cute::math::erf(a[0].value::<f32>(), false).into()));
+        .sim_body(|a| Some(cute_rs::math::erf(a[0].value::<f32>(), false).into()));
     let powf = ExternFn::new("__nv_powf")
         .param::<f32>()
         .param::<f32>()
         .returns::<f32>()
         .convergent(false)
         .source(BitCode::new(&libdevice))
-        .sim_body(|a| Some(cute::math::pow(a[0].value::<f32>(), a[1].value::<f32>(), false).into()));
+        .sim_body(|a| Some(cute_rs::math::pow(a[0].value::<f32>(), a[1].value::<f32>(), false).into()));
     let k = Kernel::builder("libdevice_calls").block_dim([128, 1, 1]).build(move || {
         let x = param_tensor::<f32>("x", Layout::col_major(128));
         let e = param_tensor::<f32>("e", Layout::col_major(128));

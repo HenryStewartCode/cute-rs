@@ -13,7 +13,7 @@ mod rmsnorm_cluster;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use rmsnorm_cluster::{Misuse, RMSNormConfig, rmsnorm, rmsnorm_with_misuse, run_bf16, run_f16, run_f32};
 
 /// `(N, SM version, cluster_n)` for 16-bit elements: every threads-per-row
@@ -167,10 +167,10 @@ fn cta_exiting_before_the_cluster_barrier_is_reported() {
 #[test]
 fn cluster_kernels_need_sm_90() {
     let cluster = rmsnorm::<F16>(RMSNormConfig::new(DType::F16, 20000, true, 90));
-    let e = cute::validate::check_target(cluster.ir(), Arch::Sm80).unwrap_err().to_string();
+    let e = cute_rs::validate::check_target(cluster.ir(), Arch::Sm80).unwrap_err().to_string();
     assert!(e.contains("sm_90"), "{e}");
     let single = rmsnorm::<F16>(RMSNormConfig::new(DType::F16, 20000, true, 80));
-    cute::validate::check_target(single.ir(), Arch::Sm80).unwrap();
+    cute_rs::validate::check_target(single.ir(), Arch::Sm80).unwrap();
 }
 
 /// The MLIR maps the reduction slots and mbarrier with `mapa` and stores

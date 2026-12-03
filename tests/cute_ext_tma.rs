@@ -10,10 +10,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::cpasync::ReductionKind;
-use cute::experimental::{self, OperationType, TMAStorePipeline, TmaLoadOptions, WorkspaceSize};
-use cute::prelude::*;
-use cute::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
+use cute_rs::cpasync::ReductionKind;
+use cute_rs::experimental::{self, OperationType, TMAStorePipeline, TmaLoadOptions, WorkspaceSize};
+use cute_rs::prelude::*;
+use cute_rs::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom};
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");
@@ -372,7 +372,7 @@ fn per_cta_scratch_two_pass_reduction() {
 #[cfg(feature = "cuda")]
 #[test]
 fn per_cta_scratch_two_pass_reduction_on_gpu() {
-    use cute::cuda::CudaContext;
+    use cute_rs::cuda::CudaContext;
     let Ok(ctx) = CudaContext::new(0).map_err(|e| eprintln!("skipping: {e}")) else { return };
     let Some(tc) = Toolchain::discover() else {
         eprintln!("skipping: no mlir-opt found (set CUTE_MLIR_OPT)");

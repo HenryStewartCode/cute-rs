@@ -37,7 +37,7 @@ mod tma_copy;
 #[path = "support/gpu_device.rs"]
 mod gpu_device;
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use gpu_device::{Device, device, report};
 
 fn blackwell(what: &str) -> Option<Device> {

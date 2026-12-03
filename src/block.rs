@@ -95,7 +95,7 @@ pub fn block_copy<'a, T: Numeric, S: CopyElem<T>, D: CopyElem<T>>(
         }
         op => panic!(
             "cute: block_copy supports TMA atoms and S2T (tcgen05.Cp..Op) tiled copies, not {op:?}: copy it with \
-             cute::copy"
+             cute_rs::copy"
         ),
     }
 }

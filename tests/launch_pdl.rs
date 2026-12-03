@@ -12,8 +12,8 @@ mod programmatic_dependent_launch;
 use std::path::PathBuf;
 use std::process::Command;
 
-use cute::prelude::*;
-use cute::validate::check_target;
+use cute_rs::prelude::*;
+use cute_rs::validate::check_target;
 
 const N: usize = 64;
 

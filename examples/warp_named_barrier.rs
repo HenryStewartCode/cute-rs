@@ -19,7 +19,7 @@
 //! barrier 1 (64 threads) without waiting; warp 2 (the epilogue) waits at
 //! barrier 1 and stores the result. `num_tiles` is a runtime parameter.
 //!
-//! The example's `prims` front end maps onto `cute::arch`: `mbarrier_init`,
+//! The example's `prims` front end maps onto `cute_rs::arch`: `mbarrier_init`,
 //! `mbarrier_arrive`, `fence_mbarrier_init` (`mbarrier_init_fence`),
 //! `barrier_cta_sync(0)` (`sync_threads`), `barrier_cta_sync(id,
 //! thread_count=)` (`barrier`), `barrier_cta_arrive` (`barrier_arrive`) and
@@ -30,7 +30,7 @@
 //!
 //! Run with `cargo run --release --example warp_named_barrier`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// Three warps: producer, consumer, epilogue (`_BLOCK`).
 pub const BLOCK: u32 = 96;

@@ -21,8 +21,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::ir::Param;
-use cute::prelude::*;
+use cute_rs::ir::Param;
+use cute_rs::prelude::*;
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected a panic");

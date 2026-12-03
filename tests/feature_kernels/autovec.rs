@@ -3,7 +3,7 @@
 //! `autovec_copy` on `max_common_layout`: tiles and the fragments
 //! `make_fragment_like` gives them, held to plain Rust.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 use super::Case;
 

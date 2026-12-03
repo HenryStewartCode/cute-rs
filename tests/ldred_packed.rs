@@ -4,8 +4,8 @@
 //! The `.f32x2` forms assemble for sm_100a (see `tests/ptxas.rs`); `tcgen05.ld.red` is PTX 8.8
 //! and the mixed forms and `.ue5m3x2` PTX 9.4, so those are checked as MLIR text only.
 
-use cute::prelude::*;
-use cute::tcgen05::{Ld32x32bOp, LdRed16x32bx2Op, LdRed32x32bOp, Repetition, St32x32bOp, TmemLoadRedOp};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{Ld32x32bOp, LdRed16x32bx2Op, LdRed32x32bOp, Repetition, St32x32bOp, TmemLoadRedOp};
 
 /// A deterministic stream of Float32 test values: random bit patterns of every kind, with the
 /// special values in the first few.
@@ -269,9 +269,9 @@ fn ld_red_target_rule_and_mlir() {
     let kernel = ld_red_kernel("ld_red_target", 64, ld, 4, x32(4), true);
     let ir = kernel.ir();
     for arch in [Arch::Sm110a, Arch::Sm103a, Arch::Sm103f, Arch::Sm110f] {
-        cute::validate::check_target(ir, arch).unwrap_or_else(|e| panic!("{arch}: {}", e.message));
+        cute_rs::validate::check_target(ir, arch).unwrap_or_else(|e| panic!("{arch}: {}", e.message));
     }
-    let e = cute::validate::check_target(ir, Arch::Sm100a).unwrap_err().message;
+    let e = cute_rs::validate::check_target(ir, Arch::Sm100a).unwrap_err().message;
     assert!(e.contains("tcgen05.ld.red"), "{e}");
     let text = kernel.to_mlir_with(&MlirOptions { llvm_major: Some(23), ..Default::default() });
     assert!(text.contains("nvvm.tcgen05.ld.red max"), "{text}");
@@ -554,8 +554,8 @@ fn packed_f32x2_mlir_and_deprecated_exp() {
 #[test]
 fn packed_f32x2_needs_sm100_and_fma_needs_a_rounding_mode() {
     let kernel = f32x2_kernel(Arith::Mul);
-    cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
     assert!(e.contains("f32x2"), "{e}");
     let panic = std::panic::catch_unwind(|| {
         Kernel::build("fma_no_rounding", || {
@@ -820,8 +820,8 @@ fn mixed_packed_from_half_widens_then_rounds_once() {
 #[test]
 fn mixed_packed_mlir_and_target() {
     for kernel in [to_half_kernel(), from_half_kernel()] {
-        cute::validate::check_target(kernel.ir(), Arch::Sm107f).unwrap();
-        let e = cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap_err().message;
+        cute_rs::validate::check_target(kernel.ir(), Arch::Sm107f).unwrap();
+        let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap_err().message;
         assert!(e.contains("mixed-precision packed"), "{e}");
     }
     let text = to_half_kernel().to_mlir();
@@ -934,8 +934,8 @@ fn ue5m3_conversion_mlir_and_target() {
     let kernel = ue5m3_kernel();
     let text = kernel.to_mlir();
     assert!(text.matches("cvt.rp.satfinite.ue5m3x2.f32").count() == 2, "{text}");
-    cute::validate::check_target(kernel.ir(), Arch::Sm107f).unwrap();
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap_err().message;
+    cute_rs::validate::check_target(kernel.ir(), Arch::Sm107f).unwrap();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap_err().message;
     assert!(e.contains("ue5m3x2"), "{e}");
 }
 

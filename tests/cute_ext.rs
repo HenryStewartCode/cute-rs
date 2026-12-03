@@ -1,13 +1,13 @@
-//! cute_ext foundations: `cute::experimental`'s allocate,
+//! cute_ext foundations: `cute_rs::experimental`'s allocate,
 //! partition, copy with automatic predication, warp_reduce, elementwise and dot, simulated
 //! against plain Rust; the pooled TMEM allocation in the simulator and (when `mlir-opt` and
 //! `ptxas` are installed) assembled for sm_100a; and the build-time diagnostics.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cute::experimental::{self, OperationType};
-use cute::prelude::*;
-use cute::tcgen05::{Ld32x32bOp, Repetition, St32x32bOp, make_tmem_copy};
+use cute_rs::experimental::{self, OperationType};
+use cute_rs::prelude::*;
+use cute_rs::tcgen05::{Ld32x32bOp, Repetition, St32x32bOp, make_tmem_copy};
 
 fn build_panic(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected the kernel build to panic");

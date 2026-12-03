@@ -2,7 +2,7 @@
 
 //! `flashinfer::norm` on the inputs of `reference/cases_norm.py`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 use flashinfer::norm::{Config, Dtype, Problem, Variant, qk_config};
 
 use crate::case::{Case, Gpu, Res, launch};
@@ -52,7 +52,7 @@ pub fn run(gpu: &Gpu, case: &Case) -> Res<()> {
         args[2] = KernelArg::buffer(&case.tensor("beta").f32s());
     }
     let args = launch(gpu, &p.config.kernel(dtype, variant), p.launch(variant), args)?;
-    let bytes = |i: usize| cute::host::arg_bytes(&args[i]);
+    let bytes = |i: usize| cute_rs::host::arg_bytes(&args[i]);
     match variant {
         Variant::Rms | Variant::GemmaRms | Variant::QkRms | Variant::RmsQuant => case.write("out", &bytes(2)),
         Variant::LayerNorm => case.write("out", &bytes(3)),

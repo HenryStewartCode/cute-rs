@@ -9,8 +9,8 @@
 //! cargo test --release --features cuda --test gpu_tma_modes -- --nocapture
 //! ```
 
-use cute::cuda::{CUDA_ERROR_INVALID_VALUE, CUDA_ERROR_NOT_SUPPORTED, CudaContext};
-use cute::tma::{Im2colParams, TensorMapDataType, TensorMapSwizzle, TmaDesc};
+use cute_rs::cuda::{CUDA_ERROR_INVALID_VALUE, CUDA_ERROR_NOT_SUPPORTED, CudaContext};
+use cute_rs::tma::{Im2colParams, TensorMapDataType, TensorMapSwizzle, TmaDesc};
 
 fn device() -> Option<CudaContext> {
     CudaContext::new(0).map_err(|e| eprintln!("skipping: {e}")).ok()

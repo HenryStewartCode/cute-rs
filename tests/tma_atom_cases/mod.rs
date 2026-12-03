@@ -9,9 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use cute::cpasync::TmaInfo;
-use cute::ir::ValueId;
-use cute::prelude::*;
+use cute_rs::cpasync::TmaInfo;
+use cute_rs::ir::ValueId;
+use cute_rs::prelude::*;
 
 /// Where the global tensor starts in the model.
 pub const GBASE: u64 = 0x1000_0000;
@@ -92,8 +92,8 @@ impl Atom {
         }
     }
 
-    pub fn kind(self, k_major: bool) -> cute::warpgroup::SmemLayoutAtomKind {
-        use cute::warpgroup::SmemLayoutAtomKind::*;
+    pub fn kind(self, k_major: bool) -> cute_rs::warpgroup::SmemLayoutAtomKind {
+        use cute_rs::warpgroup::SmemLayoutAtomKind::*;
         match (self, k_major) {
             (Atom::SW128, true) => K_SW128,
             (Atom::SW64, true) => K_SW64,

@@ -7,19 +7,19 @@
 //! and the SM120 shared-memory layouts; the constructors' and targets' diagnostics; the
 //! MLIR; and the sm_120a PTX (assembled by `ptxas` when it is on PATH).
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
-type Fp4 = cute::F4E2M1FN;
-type E4 = cute::F8E4M3FN;
-type E5 = cute::F8E5M2;
-type Ue8 = cute::F8E8M0FNU;
-type H16 = cute::F16;
-use cute::utils::sm120::{
+type Fp4 = cute_rs::F4E2M1FN;
+type E4 = cute_rs::F8E4M3FN;
+type E5 = cute_rs::F8E5M2;
+type Ue8 = cute_rs::F8E8M0FNU;
+type H16 = cute_rs::F16;
+use cute_rs::utils::sm120::{
     get_layout_sfa_tv, get_layout_sfb_tv, get_permutation_mnk, partition_fragment_sfa, partition_fragment_sfb,
     partition_sfa, partition_sfb, sm120_get_smem_store_op,
 };
-use cute::utils::{sm120_make_smem_layout_sfa, sm120_make_smem_layout_sfb, tile_atom_to_shape_sf};
-use cute::warp::{Field, MXF8F6F4_SUPPORTED_PAIRS, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op, MmaMXF8Op};
+use cute_rs::utils::{sm120_make_smem_layout_sfa, sm120_make_smem_layout_sfb, tile_atom_to_shape_sf};
+use cute_rs::warp::{Field, MXF8F6F4_SUPPORTED_PAIRS, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op, MmaMXF8Op};
 
 /// Host values of the narrow formats. Kernels take the operands as bytes, one value per
 /// byte (an FP4 value in the low nibble), since a packed FP4 tensor cannot be read element
@@ -439,10 +439,10 @@ fn block_scaled_mmas_need_sm120() {
     for atom in ops {
         let kernel = targeted(atom);
         for arch in [Arch::Sm120a, Arch::Sm121a, Arch::Sm120f, Arch::Sm121f] {
-            cute::validate::check_target(kernel.ir(), arch).unwrap_or_else(|e| panic!("{arch:?}: {}", e.message));
+            cute_rs::validate::check_target(kernel.ir(), arch).unwrap_or_else(|e| panic!("{arch:?}: {}", e.message));
         }
         for arch in [Arch::Sm100a, Arch::Sm89, Arch::Sm90a, Arch::Sm120] {
-            let e = cute::validate::check_target(kernel.ir(), arch).unwrap_err().message;
+            let e = cute_rs::validate::check_target(kernel.ir(), arch).unwrap_err().message;
             assert!(e.contains("block-scaled mma.sync"), "{arch:?}: {e}");
         }
     }

@@ -9,8 +9,8 @@
 
 mod support;
 
-use cute::cuda::CudaContext;
-use cute::prelude::*;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::*;
 use support::child;
 
 fn device() -> Option<(CudaContext, Toolchain)> {
@@ -29,7 +29,7 @@ fn asserting_kernel() -> Kernel {
     Kernel::builder("asserting").block_dim([32, 1, 1]).build(|| {
         let x = param_ptr::<i32>("x");
         let t = thread_idx().x;
-        cute::testing::assert_(x.load_at(t).ge(0), "inputs are non-negative");
+        cute_rs::testing::assert_(x.load_at(t).ge(0), "inputs are non-negative");
         x.store_at(t, x.load_at(t) + 1);
     })
 }

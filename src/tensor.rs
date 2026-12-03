@@ -586,7 +586,7 @@ impl<T> Tensor<T> {
         };
         panic!(
             "Tensor::size: tensor {} has the dynamic extent {leaf:?} at mode {path:?}, so its size is only known at \
-             run time; use cute::size(&tensor, &[]), an IndexExpr, where a static size is not needed",
+             run time; use cute_rs::size(&tensor, &[]), an IndexExpr, where a static size is not needed",
             self.layout
         )
     }
@@ -605,7 +605,7 @@ impl<T> Tensor<T> {
         panic!(
             "{what}: tensor {} has the dynamic extent {leaf:?} at mode {path:?}, but {what} visits every element when \
              the kernel is built, so its size must be static: for a runtime number of tiles, write a for_range over \
-             the rest mode (cute::size(&tensor, &[mode]) is its extent) and work on one tile per iteration",
+             the rest mode (cute_rs::size(&tensor, &[mode]) is its extent) and work on one tile per iteration",
             self.layout
         )
     }
@@ -1317,7 +1317,7 @@ pub(crate) fn refuse_dsmem(peer: Option<ValueId>, what: &str) {
     if peer.is_some() {
         panic!(
             "cute: {what} is in another CTA's shared memory (a map_dsmem_ptr pointer, distributed shared memory), \
-             which this instruction cannot reach: loads and stores (Tensor::load and store, cute::load and store, \
+             which this instruction cannot reach: loads and stores (Tensor::load and store, cute_rs::load and store, \
              CopyUniversalOp, CopyS2ROp and CopyR2SOp copies), atomics and reductions, and CopyDsmemStoreOp reach it"
         );
     }
@@ -2147,7 +2147,7 @@ fn ptr_tensor<T: Numeric>(ptr: &Ptr<T>, c: ComposedLayout) -> Tensor<T> {
 /// checked here.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// // Swizzle<3,4,3> on bytes is Swizzle<3,3,3> on f16 elements.
 /// let kernel = Kernel::builder("ptr_swizzle").block_dim([64, 1, 1]).build(|| {
@@ -2211,7 +2211,7 @@ pub fn alloc_smem<T: Numeric>(count: usize, align: usize) -> Ptr<T> {
 /// shared-memory window (see [`SharedMemoryLayout`](crate::ir::SharedMemoryLayout)).
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// let kernel = Kernel::builder("scratch").block_dim([32, 1, 1]).build(|| {
 ///     let out = param_tensor::<u32>("out", Layout::col_major(32));
@@ -2675,7 +2675,7 @@ impl<T> fmt::Debug for Tensor<T> {
 ///   must divide its number of registers.
 ///
 /// ```
-/// use cute::prelude::*;
+/// use cute_rs::prelude::*;
 ///
 /// // Bytes viewed as Int4: twice the elements, element 0 in the low nibble.
 /// let kernel = Kernel::builder("bytes_as_int4").block_dim([32, 1, 1]).build(|| {

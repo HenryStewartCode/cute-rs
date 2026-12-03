@@ -19,8 +19,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cute::cuda::{CudaContext, DeviceArg};
-use cute::prelude::*;
+use cute_rs::cuda::{CudaContext, DeviceArg};
+use cute_rs::prelude::*;
 use support::child;
 
 const N: usize = 256;
@@ -145,7 +145,7 @@ fn exported_kernels_round_trip_in_a_fresh_process() {
     let ptxas = toolchain.cuda_tools().ptxas.is_some();
     let options = CompileOptions::new().gpu_arch(arch).use_ptxas(ptxas);
     let compiled = axpy().compile_with(&toolchain, &options).unwrap_or_else(|e| panic!("{e}"));
-    let no_object = cute::ExportOptions { compile_object: false, ..Default::default() };
+    let no_object = cute_rs::ExportOptions { compile_object: false, ..Default::default() };
     compiled.export_c_with(&dir, "aot_axpy", "", &no_object).unwrap_or_else(|e| panic!("{e}"));
     let gemm = runtime_gemm::build().compile_with(&toolchain, &CompileOptions::new().gpu_arch(arch)).unwrap();
     gemm.export_c_with(&dir, "runtime_gemm", "", &no_object).unwrap();
@@ -281,7 +281,7 @@ fn c_program_matches_the_simulator() {
             .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-I"])
             .arg(&dir)
             .arg("-I")
-            .arg(cute::aot::cuda_include_dir().expect("the object was built, so cuda.h was found"))
+            .arg(cute_rs::aot::cuda_include_dir().expect("the object was built, so cuda.h was found"))
             .arg(dir.join("main.c"))
             .arg(&object)
             .args(["-lcuda", "-o"])

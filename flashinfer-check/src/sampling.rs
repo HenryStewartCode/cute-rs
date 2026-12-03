@@ -12,8 +12,8 @@ use flashinfer::sampling::{Config, FilterOrder, LogitsProblem, Mode, Op, OpConfi
 
 use std::cell::RefCell;
 
-use cute::cuda::CudaContext;
-use cute::prelude::Toolchain;
+use cute_rs::cuda::CudaContext;
+use cute_rs::prelude::Toolchain;
 
 use crate::case::{Case, Gpu, Res};
 

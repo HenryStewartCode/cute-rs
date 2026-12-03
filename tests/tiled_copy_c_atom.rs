@@ -13,7 +13,7 @@
 //! one-value copy has to pick the fragment slot for each repeat itself, as the
 //! tests below do.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 const M: usize = 16;
 const N: usize = 8;

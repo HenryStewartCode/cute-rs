@@ -46,7 +46,7 @@ within 6% (see [Known gaps](#known-gaps)).
 ## By its own tests only
 
 The other tests, about 1,850 of them, were written together with the code they test. They
-compare kernels with CPU references and `cute::math` with a double-double reference, and they
+compare kernels with CPU references and `cute_rs::math` with a double-double reference, and they
 catch regressions, but they are weaker evidence than the comparisons above: the three faults
 in the FlashInfer ports had passed them. In particular:
 

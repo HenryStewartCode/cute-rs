@@ -32,7 +32,7 @@
 //!
 //! Run with `cargo run --release --example redux_sync`.
 
-use cute::prelude::*;
+use cute_rs::prelude::*;
 
 /// The integer operations of kernel 1, in its output order.
 pub const INT_KINDS: [ReduxKind; 8] = [

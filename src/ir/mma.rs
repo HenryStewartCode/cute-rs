@@ -159,7 +159,7 @@ impl MmaKind {
 /// `kind::mxf4nvf4` with UE4M3 scales per 16), with A and B packed eight
 /// values per register; otherwise `m16n8k32 kind::mxf8f6f4` with UE8M0
 /// scales per 32 elements, four 8-bit containers per register (an FP4 value
-/// in bits 5:2 of its container). Built by the `cute::warp` operations,
+/// in bits 5:2 of its container). Built by the `cute_rs::warp` operations,
 /// which check the combination.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BlockScaledMmaKind {

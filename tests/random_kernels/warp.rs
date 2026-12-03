@@ -7,7 +7,7 @@
 //! formats, dense and sparse) and `ldmatrix`. For sm_90 also `elect.sync`, `activemask` and
 //! `stmatrix`.
 
-use cute::ir::*;
+use cute_rs::ir::*;
 
 use super::prog::Tol;
 use super::scalar::Gen;
@@ -54,7 +54,7 @@ fn small_int(ty: DType, k: i32) -> u128 {
     match ty {
         DType::F32 => x.to_bits() as u128,
         DType::F64 => (k as f64).to_bits() as u128,
-        DType::F16 => cute::F16::from_f32(x).0 as u128,
+        DType::F16 => cute_rs::F16::from_f32(x).0 as u128,
         DType::BF16 => (x.to_bits() >> 16) as u128,
         DType::F8E4M3FN | DType::F8E5M2 => {
             if k == 0 {
@@ -286,7 +286,7 @@ impl Gen<'_> {
                         let sign = (g.rng.next() & 1) as u32;
                         let mant = (g.rng.next() & 0x7f_ffff) as u32;
                         let f = f32::from_bits(sign << 31 | ((127 + e) as u32) << 23 | mant);
-                        if ty == DType::F16 { cute::F16::from_f32(f).0 as u128 } else { f.to_bits() as u128 }
+                        if ty == DType::F16 { cute_rs::F16::from_f32(f).0 as u128 } else { f.to_bits() as u128 }
                     }
                     (true, _) => values::input_bits(ty, g.rng),
                 };

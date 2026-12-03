@@ -70,9 +70,9 @@ fn ue8m0_conversions_need_sm100a() {
         out.store(2 * t, a);
         out.store(2 * t + 1, b);
     });
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm90).unwrap_err();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90).unwrap_err();
     assert!(e.message.contains("cvt with .ue8m0x2") && e.message.contains("sm_100a"), "{e}");
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap(), 86);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap(), 86);
     // FP8 conversions need sm_89.
     let fp8 = Kernel::build("fp8_on_sm80", || {
         let x = param_tensor::<f32>("x", Layout::col_major(32));
@@ -80,7 +80,7 @@ fn ue8m0_conversions_need_sm100a() {
         let t = thread_idx().x;
         out.store(t, x.load(t).to::<F8E4M3FN>());
     });
-    let e = cute::validate::check_target(fp8.ir(), Arch::Sm86).unwrap_err();
+    let e = cute_rs::validate::check_target(fp8.ir(), Arch::Sm86).unwrap_err();
     assert!(e.message.contains("needs sm_89 or newer"), "{e}");
 }
 
@@ -252,9 +252,9 @@ fn fp8_and_sparse_mma_constructors() {
         c.fill(0.0);
         gemm(&mma, &c, &a, &b, &c);
     });
-    let e = cute::validate::check_target(kernel.ir(), Arch::Sm80).unwrap_err();
+    let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm80).unwrap_err();
     assert!(e.to_string().contains("sm_89") && e.to_string().contains("FP8 mma.sync"), "{e}");
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm89).unwrap(), 84);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm89).unwrap(), 84);
 }
 
 /// `LdMatrix8x16x8bOp` takes 8-bit elements, unpacks only 4 or 6 bits, and
@@ -420,10 +420,10 @@ fn fp4_fp6_misuse() {
         out.store(0, lo);
     });
     for arch in [Arch::Sm90, Arch::Sm90a, Arch::Sm100] {
-        let e = cute::validate::check_target(kernel.ir(), arch).unwrap_err().to_string();
+        let e = cute_rs::validate::check_target(kernel.ir(), arch).unwrap_err().to_string();
         assert!(e.contains(".e2m1x2") && e.contains("sm_100a"), "{e}");
     }
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm120a).unwrap(), 87);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm120a).unwrap(), 87);
     let msg = build_panic(|| {
         Kernel::build("fp6_by_eights", || {
             let src = param_tensor::<F6E2M3FN>("src", Layout::col_major(64));
@@ -745,12 +745,12 @@ fn ldmatrix_b8_misuse() {
         }
     });
     for arch in [Arch::Sm90a, Arch::Sm100] {
-        let e = cute::validate::check_target(kernel.ir(), arch).unwrap_err().to_string();
+        let e = cute_rs::validate::check_target(kernel.ir(), arch).unwrap_err().to_string();
         assert!(e.contains("ldmatrix.m16n16 with .b8") && e.contains("needs sm_100a"), "{e}");
         assert!(e.contains(&format!("compiled for {}", arch.chip())), "{e}");
     }
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap(), 86);
-    assert_eq!(cute::validate::check_target(kernel.ir(), Arch::Sm120a).unwrap(), 87);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap(), 86);
+    assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm120a).unwrap(), 87);
     assert_eq!(kernel.min_llvm_version(), Some(22));
 }
 
@@ -808,7 +808,7 @@ fn pointer_swizzle_misuse() {
 /// the target with `target_arch`.
 #[test]
 fn build_time_targets() {
-    use cute::validate::check_target;
+    use cute_rs::validate::check_target;
     let fp4 = |arch: Arch| {
         Kernel::builder("fp4_pair").block_dim([32, 1, 1]).target(arch).build(|| {
             let out = param_tensor::<F4E2M1FN>("out", Layout::col_major(64));

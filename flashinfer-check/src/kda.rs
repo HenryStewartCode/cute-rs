@@ -80,6 +80,6 @@ pub fn run(gpu: &Gpu, case: &Case) -> Res<()> {
         p.accepted = case.tensor("accepted").i32s();
     }
     let args = launch(gpu, &p.kernel(), p.launch(), p.args())?;
-    case.write("out", &cute::host::arg_bytes(&args[8]))?;
-    case.write("state", &cute::host::arg_bytes(&args[0]))
+    case.write("out", &cute_rs::host::arg_bytes(&args[8]))?;
+    case.write("state", &cute_rs::host::arg_bytes(&args[0]))
 }
