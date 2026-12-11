@@ -48,7 +48,8 @@ impl<'a> Machine<'a> {
                 format!(
                     "{} reads a value that a masked-off lane of the masked load at {loc} left undefined (the load has \
                      no pass_thru); pick it away with a select (where_) or give the load a pass_thru",
-                    op.name()
+                    op.name(),
+                    loc = loc.shown()
                 ),
                 Some(t),
             )

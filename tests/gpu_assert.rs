@@ -87,7 +87,7 @@ fn failing_device_assertion() {
         .find(|l| l.contains("Assertion"))
         .unwrap_or_else(|| panic!("{}\n{}", out.stdout, out.stderr));
     assert!(assert_line.contains("inputs are non-negative"), "{assert_line}");
-    assert!(assert_line.contains(&format!("{}:{ASSERT_LINE}", file!())), "{assert_line}");
+    assert!(assert_line.contains(&format!("{}:{ASSERT_LINE}", file!().replace('\\', "/"))), "{assert_line}");
     assert!(assert_line.contains("block: [0,0,0], thread: [5,0,0]"), "{assert_line}");
     let launch = out.stdout.lines().find(|l| l.starts_with("LAUNCH ERROR: ")).expect("the launch error");
     assert!(launch.contains("CUDA_ERROR_ASSERT: device-side assert triggered"), "{launch}");

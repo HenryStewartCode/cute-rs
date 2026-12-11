@@ -437,7 +437,8 @@ pub(crate) fn var_value_note(e: &IndexExpr) -> String {
     format!(
         "; {v} is the value of the Var created at {created}, which a runtime loop carries (a loop carries every \
          Var it touches, even one it only reads), so what is known about the Var's value outside the loop does \
-         not hold inside it: read the Var before the loop and use that value"
+         not hold inside it: read the Var before the loop and use that value",
+        created = created.shown()
     )
 }
 
@@ -1066,7 +1067,9 @@ impl BuilderState {
                      register fragments are build-time arrays of SSA values, which a runtime loop does not carry \
                      by itself. Keep the fragment in a Var and change it with Var::update, or carry it with \
                      for_range_carry",
-                    slot.1
+                    slot.1,
+                    read = read.shown(),
+                    loc = loc.shown()
                 );
             }
             r.fragment_writes.insert(slot);
@@ -1138,7 +1141,8 @@ impl BuilderState {
             alive,
             "cute: the Var created at {} is used at {loc} outside the region it was created in (a Var created \
              inside an if_/for_range/while_carry body is local to it)",
-            info.loc
+            info.loc.shown(),
+            loc = loc.shown()
         );
     }
 
@@ -1179,7 +1183,7 @@ impl BuilderState {
                 loc,
                 format!(
                     "cute: the Var created at {} holds {}, but is set to {}; a Var's type cannot change",
-                    info.loc,
+                    info.loc.shown(),
                     type_list(&info.types),
                     type_list(&types)
                 ),
@@ -1191,7 +1195,7 @@ impl BuilderState {
                 format!(
                     "cute: the Var created at {} is set to a value of another structure ({mismatch}); a Var's type \
                      cannot change, and a register tensor's layout is part of its type",
-                    info.loc
+                    info.loc.shown()
                 ),
             );
         }
@@ -1201,7 +1205,8 @@ impl BuilderState {
             !in_condition,
             "cute: the Var created at {} is set at {loc} inside a while_carry condition, which can only read the \
              Vars created outside it; set it in the loop body",
-            info.loc
+            info.loc.shown(),
+            loc = loc.shown()
         );
         // Touch it first, so that the loops around carry it.
         let _ = self.var_lookup(var, depth);

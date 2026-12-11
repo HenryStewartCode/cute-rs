@@ -17,7 +17,7 @@ fn errors_carry_code_frames() {
     let e = cute_rs::Error::from(e);
     assert_eq!(e.to_string(), plain);
     let loc = e.loc().expect("a location");
-    assert_eq!(loc.file, file!());
+    assert_eq!(loc.file, file!().replace('\\', "/"));
     let framed = format!("{e:#}");
     assert!(framed.starts_with(&plain), "{framed}");
     assert!(
@@ -40,7 +40,7 @@ fn builder_misuse_names_the_users_line() {
             let _b = param_scalar::<f32>("a");
         });
     });
-    assert!(msg.starts_with(&format!("{}:{line}:", file!())), "{msg}");
+    assert!(msg.starts_with(&format!("{}:{line}:", file!().replace('\\', "/"))), "{msg}");
     assert!(msg.contains("duplicate parameter name \"a\""), "{msg}");
 }
 
@@ -63,7 +63,7 @@ fn mlir_opt_errors_name_the_line() {
     });
     let e = k.compile_ptx(&tc, Arch::Sm80).unwrap_err();
     let loc = e.loc().unwrap_or_else(|| panic!("no location in {e}"));
-    assert_eq!((loc.file.as_str(), loc.line), (file!(), line), "{e}");
+    assert_eq!((loc.file.as_str(), loc.line), (file!().replace('\\', "/").as_str(), line), "{e}");
     let rendered = cute_rs::Error::from(e).render();
     assert!(rendered.contains("MlirOp::new(\"nvvm.cp.async"), "{rendered}");
 }
@@ -182,7 +182,7 @@ fn assertions_compile_only_when_enabled() {
         let ptx = k.compile_with(&tc, &opts).unwrap_or_else(|e| panic!("{e}")).into_ptx();
         assert!(ptx.contains("__assertfail"), "{ptx}");
         // The file name is a byte array in the PTX.
-        let bytes: Vec<String> = file!().bytes().map(|b| b.to_string()).collect();
+        let bytes: Vec<String> = file!().replace('\\', "/").bytes().map(|b| b.to_string()).collect();
         assert!(ptx.contains(&bytes.join(", ")), "the assertion's file is not in the PTX:\n{ptx}");
     }
 }
@@ -256,7 +256,7 @@ fn runtime_assertions_on_the_simulator() {
             (Ok(()), None) => {}
             (Err(f), Some((index, msg))) => {
                 assert_eq!((f.index, f.message.as_str()), (index, msg));
-                assert_eq!(f.loc.file, file!());
+                assert_eq!(f.loc.file, file!().replace('\\', "/"));
                 assert_eq!(f.loc.line, if index == 2 { line + 1 } else { line });
             }
             (got, want) => panic!("x = {x}: {got:?}, want {want:?}"),

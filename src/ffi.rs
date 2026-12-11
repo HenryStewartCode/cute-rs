@@ -62,6 +62,7 @@
 //! every caller must call it convergently. [`DeviceFunction::compile_relocatable`] assembles it
 //! as relocatable device code (`ptxas -c`, CuTe DSL's `cute.RDC`), to link into CUDA C++.
 
+use crate::diagnostics::ShownFile;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -632,7 +633,7 @@ fn declare(decl: ExternDecl, source: Option<PathBuf>, loc: crate::ir::Loc) -> Ex
                         "cute: conflicting prototypes for external function `{}`: `{}` (declared at {}) and `{}`",
                         decl.symbol,
                         existing.prototype(),
-                        existing.loc,
+                        existing.loc.shown(),
                         decl.prototype()
                     ),
                 );
@@ -646,7 +647,8 @@ fn declare(decl: ExternDecl, source: Option<PathBuf>, loc: crate::ir::Loc) -> Ex
                     format!(
                         "cute: external function `{}` is called both inlined and not inlined (declared at {}): \
                          use one inline setting per symbol in a kernel",
-                        decl.symbol, existing.loc
+                        decl.symbol,
+                        existing.loc.shown()
                     ),
                 );
             }

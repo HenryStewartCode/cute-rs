@@ -1,0 +1,4 @@
+# Test data compared byte for byte: keep LF line ends on every checkout, Windows included
+# (core.autocrlf would otherwise turn them into CRLF).
+*.ptx text eol=lf
+tests/aot_golden/** text eol=lf
