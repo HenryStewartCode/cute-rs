@@ -39,8 +39,8 @@ const BASIC: usize = 16;
 /// and an outer product (`[3, 4, 5, 6, 8, 10]`).
 pub fn vector_basic_types() -> Case {
     let kernel = Kernel::builder("vector_basic_types").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let scales = param_tensor::<f32>("scales", Layout::col_major(THREADS));
-        let out = param_tensor::<f32>("out", Layout::col_major((BASIC, THREADS)));
+        let scales = global_parameter_tensor::<f32>("scales", Layout::col_major(THREADS));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((BASIC, THREADS)));
         let t = thread_idx().x;
         let dst = out.slice((.., t));
         let row = Vector::<f32>::from_elements([1.0, 2.0, 3.0, 4.0]);
@@ -91,9 +91,9 @@ const CONCEPTS: usize = 4 * V + 6;
 /// reductions, a runtime-bounded mask, and a vector carried through a loop.
 pub fn vector_concepts() -> Case {
     let kernel = Kernel::builder("vector_concepts").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((V, THREADS)));
-        let n = param_tensor::<i32>("n", Layout::col_major(THREADS));
-        let out = param_tensor::<f32>("out", Layout::col_major((CONCEPTS, THREADS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((V, THREADS)));
+        let n = global_parameter_tensor::<i32>("n", Layout::col_major(THREADS));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((CONCEPTS, THREADS)));
         let t = thread_idx().x;
         let src = x.slice((.., t));
         let dst = out.slice((.., t));
@@ -156,8 +156,8 @@ macro_rules! thread_vector_reduce {
         /// with add, max and min.
         pub fn $name() -> Case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([THREADS as u32, 1, 1]).build(|| {
-                let x = param_tensor::<$t>("x", Layout::col_major((V, THREADS)));
-                let out = param_tensor::<$t>("out", Layout::col_major((3, THREADS)));
+                let x = global_parameter_tensor::<$t>("x", Layout::col_major((V, THREADS)));
+                let out = global_parameter_tensor::<$t>("out", Layout::col_major((3, THREADS)));
                 let t = thread_idx().x;
                 let src = x.slice((.., t));
                 let values = Vector::<$t>::from_elements((0..V).map(|i| src.load(i)));
@@ -194,11 +194,11 @@ thread_vector_reduce!(vector_reduce_i32, i32, false, |v| v as f64, |v| v as i64 
 /// back, and a conversion to Float16.
 pub fn vector_bitcasts() -> Case {
     let kernel = Kernel::builder("vector_bitcasts").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let h = param_tensor::<F16>("h", Layout::col_major((8, THREADS)));
-        let b = param_tensor::<u8>("b", Layout::col_major((4, THREADS)));
-        let f = param_tensor::<f32>("f", Layout::col_major((2, THREADS)));
-        let words = param_tensor::<u32>("words", Layout::col_major((4, THREADS)));
-        let halves = param_tensor::<F16>("halves", Layout::col_major((10, THREADS)));
+        let h = global_parameter_tensor::<F16>("h", Layout::col_major((8, THREADS)));
+        let b = global_parameter_tensor::<u8>("b", Layout::col_major((4, THREADS)));
+        let f = global_parameter_tensor::<f32>("f", Layout::col_major((2, THREADS)));
+        let words = global_parameter_tensor::<u32>("words", Layout::col_major((4, THREADS)));
+        let halves = global_parameter_tensor::<F16>("halves", Layout::col_major((10, THREADS)));
         let t = thread_idx().x;
         let hv = Vector::<F16>::from_elements((0..2).map(|i| h.load((i, t))));
         words.store((0, t), hv.bitcast::<u32>().get(0));
@@ -246,9 +246,9 @@ pub fn vector_bitcasts() -> Case {
 /// `to_elements` keep the order.
 pub fn vector_tensor_interop() -> Case {
     let kernel = Kernel::builder("vector_tensor_interop").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<i32>("x", Layout::col_major((12, THREADS)));
-        let cols = param_tensor::<i32>("cols", Layout::col_major((6, THREADS)));
-        let rows = param_tensor::<i32>("rows", Layout::col_major((24, THREADS)));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major((12, THREADS)));
+        let cols = global_parameter_tensor::<i32>("cols", Layout::col_major((6, THREADS)));
+        let rows = global_parameter_tensor::<i32>("rows", Layout::col_major((24, THREADS)));
         let t = thread_idx().x;
         let src = x.slice((.., t));
         let v = Vector::<i32>::new((2, 3), (0..6).map(|i| src.load(i)).collect());
@@ -302,10 +302,10 @@ pub fn vector_tensor_interop() -> Case {
 /// as one 32-bit word each (butterfly and indexed).
 pub fn vector_shuffles() -> Case {
     let kernel = Kernel::builder("vector_shuffles").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let h = param_tensor::<F16>("h", Layout::col_major((2, THREADS)));
-        let b = param_tensor::<i8>("b", Layout::col_major((4, THREADS)));
-        let ho = param_tensor::<F16>("ho", Layout::col_major((2, THREADS)));
-        let bo = param_tensor::<i8>("bo", Layout::col_major((4, THREADS)));
+        let h = global_parameter_tensor::<F16>("h", Layout::col_major((2, THREADS)));
+        let b = global_parameter_tensor::<i8>("b", Layout::col_major((4, THREADS)));
+        let ho = global_parameter_tensor::<F16>("ho", Layout::col_major((2, THREADS)));
+        let bo = global_parameter_tensor::<i8>("bo", Layout::col_major((4, THREADS)));
         let t = thread_idx().x;
         let pair = h.slice((.., t)).load_ssa();
         ho.slice((.., t)).store_ssa(&shuffle_sync_bfly(pair, 5));

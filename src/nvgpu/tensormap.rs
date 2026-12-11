@@ -38,7 +38,7 @@ use crate::atom::copy::CopyAtom;
 use crate::builder;
 use crate::ir::{DType, Op, ValueId};
 use crate::layout::{IndexExpr, StrideLeaf};
-use crate::tensor::{AddressSpace, Ptr, Tensor, TensorInner, recast_ptr};
+use crate::tensor::{AddressSpace, Ptr, SwizzlingOptions, Tensor, recast_ptr};
 use crate::value::{AnyValue, IntoValue, Numeric};
 
 /// A field of a tiled tensor map that `tensormap.replace` rewrites (the PTX
@@ -212,7 +212,7 @@ pub fn update_tma_descriptor<T: Numeric, U: Numeric>(atom: &CopyAtom<T>, gmem_te
         AddressSpace::Gmem | AddressSpace::Generic => {}
         other => panic!("{func}: the tensor is in {other} memory; a TMA descriptor describes global memory"),
     }
-    if gmem_tensor.is_register() || !matches!(gmem_tensor.inner, TensorInner::Identity) {
+    if gmem_tensor.is_register() || !matches!(gmem_tensor.swizzling_options, SwizzlingOptions::Identity_NoSwizzle) {
         panic!("{func}: the tensor is not a plain strided tensor in memory, which is what a descriptor describes");
     }
     let flat = gmem_tensor.layout().flatten();

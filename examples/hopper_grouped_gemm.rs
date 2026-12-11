@@ -332,9 +332,11 @@ impl HopperGroupedGemmPersistentKernel {
                 let a = param_ptr_aligned::<A>("a", 16);
                 let b = param_ptr_aligned::<B>("b", 16);
                 let c = param_ptr_aligned::<C>("c", 16);
-                let problem_shape_mnkl = param_tensor::<i32>("problem_shape_mnkl", Layout::row_major((groups, 4)));
-                let strides_abc = param_tensor::<i32>("strides_abc", Layout::row_major((groups, 3, 2)));
-                let tensor_address_abc = param_tensor::<i32>("tensor_address_abc", Layout::row_major((groups, 3)));
+                let problem_shape_mnkl =
+                    global_parameter_tensor::<i32>("problem_shape_mnkl", Layout::row_major((groups, 4)));
+                let strides_abc = global_parameter_tensor::<i32>("strides_abc", Layout::row_major((groups, 3, 2)));
+                let tensor_address_abc =
+                    global_parameter_tensor::<i32>("tensor_address_abc", Layout::row_major((groups, 3)));
                 let tensormaps = param_ptr_aligned::<u64>("tensormaps", BYTES_PER_TENSORMAP);
                 let total_num_clusters = param_scalar::<i32>("total_num_clusters");
                 let initial_extent = param_extent("initial_extent", GROUP_ALIGN);
@@ -879,15 +881,15 @@ impl HopperGroupedGemmPersistentKernel {
             // Partition shared tensor for the TiledMMA's A/B/C
             let mma_warp_group_thread_layout = make_layout(this.num_mma_warp_groups, this.num_threads_per_warp_group);
             let mma_warp_group = warp_group_idx - this.num_dma_warp_groups as i32;
-            let thr_mma = tiled_mma.get_slice(crd2idx(mma_warp_group, &mma_warp_group_thread_layout));
-            let t_cs_a = thr_mma.partition_a(&s_a);
-            let t_cs_b = thr_mma.partition_b(&s_b);
+            let thr_mma = tiled_mma.create_mma_thread_view(crd2idx(mma_warp_group, &mma_warp_group_thread_layout));
+            let t_cs_a = thr_mma.create_thread_view_a(&s_a);
+            let t_cs_b = thr_mma.create_thread_view_b(&s_b);
             let t_cr_a = tiled_mma.make_fragment_a(&t_cs_a);
             let t_cr_b = tiled_mma.make_fragment_b(&t_cs_b);
             let num_k_blocks = static_usize(size(&t_cr_a, &[2]));
             // One CTA's C tile, for the accumulators' shape
             let g_c_tile0 = local_tile(m_c_mnl, (bm, bn), (Int32::from(0), Int32::from(0), Int32::from(0)));
-            let acc_shape = thr_mma.partition_c(&g_c_tile0).shape().clone();
+            let acc_shape = thr_mma.create_thread_view_c(&g_c_tile0).shape().clone();
             let accumulators = tiled_mma.make_fragment_c::<Acc>(&acc_shape);
 
             // Partition for epilogue (`hopper_gemm`'s, once for all tiles)
@@ -898,10 +900,10 @@ impl HopperGroupedGemmPersistentKernel {
             let tiled_copy_c_atom = make_tiled_copy_c_atom(&copy_atom_c, &tiled_mma);
             let tiled_copy_r2s = make_tiled_copy_s(&copy_atom_r2s, &tiled_copy_c_atom);
             // The destination, with the staging buffer as its last mode
-            let thr_copy_r2s =
-                tiled_copy_r2s.get_slice(tidx - (this.num_dma_warp_groups * this.num_threads_per_warp_group) as i32);
-            let t_rs_sd = thr_copy_r2s.partition_d(&s_c);
-            let rd_shape = thr_copy_r2s.partition_s(&s_c).shape().clone();
+            let thr_copy_r2s = tiled_copy_r2s
+                .copy_thread_view(tidx - (this.num_dma_warp_groups * this.num_threads_per_warp_group) as i32);
+            let t_rs_sd = thr_copy_r2s.create_destination_view_for_thread(&s_c);
+            let rd_shape = thr_copy_r2s.create_source_view_for_thread(&s_c).shape().clone();
             let t_rs_rd_shape: Shape = Tree::Branch((0..3).map(|i| rd_shape.mode(i).clone()).collect());
             let size_t_rs_rd = make_fragment::<Acc>(t_rs_rd_shape.clone()).size();
             let epi_buffers = static_usize(size(&t_rs_sd, &[3]));

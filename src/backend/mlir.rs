@@ -27,8 +27,8 @@ use crate::ir::{
     AsmConstraint, AsmInput, AtomicKind, AtomicType, BarrierKind, BinaryOp, BufferId, BulkCompletion, BulkDirection,
     CarryFn, CmpPred, CvtFn, DType, FenceScope, FloatFn, FloatMode, HalfFn, HalfModifiers, HalfType, Inst, IntFn,
     KernelIr, LaneMask, LdMatrixForm, Literal, Loc, LoopOptions, MatchKind, MbarrierWaitKind, MemAttrs, MemScopeKind,
-    MemSpace, MemoryOrder, MemoryScope, MmaKind, MxKind, Op, Param, Region, ShuffleKind, SpecialReg, StMatrixForm,
-    UnaryOp, ValueId, VoteKind, asm_clobbers_memory, asm_constraints, atomic_inst_name, carry_inst_name,
+    MemSpace, MemoryOrder, MemoryScope, MxKind, Op, Param, PreHopperMmaKind, Region, ShuffleKind, SpecialReg,
+    StMatrixForm, UnaryOp, ValueId, VoteKind, asm_clobbers_memory, asm_constraints, atomic_inst_name, carry_inst_name,
     float_inst_name, half_inst_name, int_inst_name,
 };
 use crate::tensor::AddressSpace;
@@ -187,8 +187,8 @@ fn constraint(ty: DType) -> &'static str {
 
 /// Rows and columns of an `nvgpu.mma.sync` operand vector: one row per
 /// 32-bit register (64-bit for f64).
-fn mma_shape(kind: MmaKind, operand: char) -> (usize, usize) {
-    use MmaKind::*;
+fn mma_shape(kind: PreHopperMmaKind, operand: char) -> (usize, usize) {
+    use PreHopperMmaKind::*;
     match (kind, operand) {
         (M16N8K16F32F16 | M16N8K16F16F16 | M16N8K16F32BF16, 'a') => (4, 2),
         (M16N8K16F32F16 | M16N8K16F16F16 | M16N8K16F32BF16, 'b') => (2, 2),
@@ -928,7 +928,7 @@ impl Emitter<'_> {
         &mut self,
         indent: usize,
         inst: &Inst,
-        kind: MmaKind,
+        kind: PreHopperMmaKind,
         d: &[ValueId],
         a: &[ValueId],
         b: &[ValueId],
@@ -973,7 +973,7 @@ impl Emitter<'_> {
         &mut self,
         indent: usize,
         inst: &Inst,
-        kind: MmaKind,
+        kind: PreHopperMmaKind,
         d: &[ValueId],
         a: &[ValueId],
         b: &[ValueId],

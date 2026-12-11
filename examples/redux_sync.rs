@@ -67,9 +67,9 @@ fn int_combine(kind: ReduxKind, a: Int32, b: Int32) -> Int32 {
 /// butterfly of `shuffle_sync_bfly`).
 pub fn integer_reductions() -> Kernel {
     Kernel::builder("integer_reductions").block_dim([WARP_SIZE as u32, 1, 1]).build(|| {
-        let vals = param_tensor::<i32>("vals", Layout::col_major(WARP_SIZE));
-        let out = param_tensor::<i32>("out", Layout::col_major(INT_KINDS.len()));
-        let tree = param_tensor::<i32>("tree", Layout::col_major(INT_KINDS.len()));
+        let vals = global_parameter_tensor::<i32>("vals", Layout::col_major(WARP_SIZE));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(INT_KINDS.len()));
+        let tree = global_parameter_tensor::<i32>("tree", Layout::col_major(INT_KINDS.len()));
         let tidx = thread_idx().x;
         let v = vals.load(tidx);
         let results: Vec<Int32> = INT_KINDS.iter().map(|&k| warp_redux_sync(v, k)).collect();
@@ -111,8 +111,8 @@ pub fn integer_reference(vals: &[i32]) -> [i32; 8] {
 /// max, the largest and the smallest absolute value. sm_100a.
 pub fn float_reductions() -> Kernel {
     Kernel::builder("float_reductions").block_dim([WARP_SIZE as u32, 1, 1]).build(|| {
-        let vals = param_tensor::<f32>("vals", Layout::col_major(WARP_SIZE));
-        let out = param_tensor::<f32>("out", Layout::col_major(4));
+        let vals = global_parameter_tensor::<f32>("vals", Layout::col_major(WARP_SIZE));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(4));
         let tidx = thread_idx().x;
         let v = vals.load(tidx);
         let abs = ReduxOptions { abs: true, ..Default::default() };
@@ -136,9 +136,9 @@ pub fn float_reductions() -> Kernel {
 pub fn redux_vs_shuffle(redux: bool) -> Kernel {
     let name = if redux { "redux_vs_shuffle" } else { "shuffle_absmax" };
     Kernel::builder(name).block_dim([WARP_SIZE as u32, 1, 1]).build(move || {
-        let vals = param_tensor::<f32>("vals", Layout::col_major(WARP_SIZE));
-        let redux_arr = param_tensor::<f32>("redux_arr", Layout::col_major(1));
-        let shuffle_arr = param_tensor::<f32>("shuffle_arr", Layout::col_major(1));
+        let vals = global_parameter_tensor::<f32>("vals", Layout::col_major(WARP_SIZE));
+        let redux_arr = global_parameter_tensor::<f32>("redux_arr", Layout::col_major(1));
+        let shuffle_arr = global_parameter_tensor::<f32>("shuffle_arr", Layout::col_major(1));
         let tidx = thread_idx().x;
         let v = vals.load(tidx);
         let absmax_redux = redux.then(|| {
@@ -187,9 +187,9 @@ fn shuffle_absmax(v: Float32) -> Float32 {
 pub fn absmax_quantize(rows: usize, redux: bool) -> Kernel {
     let name = if redux { "absmax_quantize" } else { "absmax_quantize_shuffle" };
     Kernel::builder(name).block_dim([WARP_SIZE as u32, 1, 1]).build(move || {
-        let inp = param_tensor::<BF16>("inp", Layout::row_major((rows, WARP_SIZE)));
-        let fp8_arr = param_tensor::<F8E4M3FN>("fp8_arr", Layout::row_major((rows, WARP_SIZE)));
-        let scales_arr = param_tensor::<f32>("scales_arr", Layout::col_major(rows));
+        let inp = global_parameter_tensor::<BF16>("inp", Layout::row_major((rows, WARP_SIZE)));
+        let fp8_arr = global_parameter_tensor::<F8E4M3FN>("fp8_arr", Layout::row_major((rows, WARP_SIZE)));
+        let scales_arr = global_parameter_tensor::<f32>("scales_arr", Layout::col_major(rows));
         let tidx = thread_idx().x;
         let row = block_idx().x;
         let inv_fp8_max = (1.0f64 / FP8_MAX as f64) as f32;

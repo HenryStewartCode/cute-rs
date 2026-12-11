@@ -164,7 +164,7 @@ fn tma_async_data() -> Kernel {
         let cols = param_extent("cols", 16);
         let rows = param_extent("rows", 1);
         let src = param_tensor_aligned::<F16>("src", Layout::new((tm, cols), (cols, 1)), 16);
-        let dst = param_tensor::<f32>("dst", Layout::new((rows, tn), (tn, 1)));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::new((rows, tn), (tn, 1)));
         let n = param_scalar::<i32>("n");
         let smem_layout = Layout::new((tm, tn), (tn, 1));
         let (atom, tma_src) =
@@ -230,7 +230,7 @@ cute_struct! {
 fn clc_sched() -> Kernel {
     let (mt, nt, lt) = CLC_PROBLEM;
     Kernel::builder("clc_kernel").block_dim([64, 1, 1]).target(Arch::Sm100a).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(mt * nt * lt));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(mt * nt * lt));
         let params = ClcDynamicPersistentTileSchedulerParams::new(CLC_PROBLEM, [1, 1, 1], Default::default());
         let warp = make_warp_uniform(warp_idx());
         let storage = ClcStorage::allocate_aligned(64);

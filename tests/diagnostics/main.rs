@@ -23,14 +23,14 @@ fn build_panic(f: impl FnOnce()) -> String {
 /// Stage 64 floats through shared memory with cp.async, then read them back.
 fn staged_copy(wait: bool) -> Kernel {
     Kernel::builder("staged_copy").block_dim([32, 1, 1]).build(|| {
-        let src = param_tensor::<f32>("src", Layout::col_major(128));
-        let dst = param_tensor::<f32>("dst", Layout::col_major(128));
-        let smem = make_smem_tensor::<f32>(Layout::col_major(128));
+        let src = global_parameter_tensor::<f32>("src", Layout::col_major(128));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::col_major(128));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major(128));
         let t = thread_idx().x;
         let atom = make_copy_atom::<f32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-        let thr = tiled.get_slice(t);
-        copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&smem));
+        let thr = tiled.copy_thread_view(t);
+        copy(&tiled, &thr.create_source_view_for_thread(&src), &thr.create_destination_view_for_thread(&smem));
         cp_async_commit_group();
         if wait {
             cp_async_wait_group(0);

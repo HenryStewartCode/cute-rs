@@ -24,8 +24,8 @@ fn cfg() -> LaunchConfig {
 /// `w[i] = u[i] + 1`, then a hint for the dependent.
 fn producer() -> Kernel {
     Kernel::builder("producer").block_dim([32, 1, 1]).build(|| {
-        let u = param_tensor::<f32>("u", Layout::col_major(N));
-        let w = param_tensor::<f32>("w", Layout::col_major(N));
+        let u = global_parameter_tensor::<f32>("u", Layout::col_major(N));
+        let w = global_parameter_tensor::<f32>("w", Layout::col_major(N));
         let i = block_idx().x * 32 + thread_idx().x;
         w.store(i, u.load(i) + 1.0f32);
         griddepcontrol_launch_dependents();
@@ -44,10 +44,10 @@ enum Dependent {
 /// `y[i] = w[i] + x[i]`, and in one shape a write to `u`.
 fn dependent(shape: Dependent) -> Kernel {
     Kernel::builder("dependent").block_dim([32, 1, 1]).build(move || {
-        let u = param_tensor::<f32>("u", Layout::col_major(N));
-        let w = param_tensor::<f32>("w", Layout::col_major(N));
-        let x = param_tensor::<f32>("x", Layout::col_major(N));
-        let y = param_tensor::<f32>("y", Layout::col_major(N));
+        let u = global_parameter_tensor::<f32>("u", Layout::col_major(N));
+        let w = global_parameter_tensor::<f32>("w", Layout::col_major(N));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(N));
         let i = block_idx().x * 32 + thread_idx().x;
         let xi = x.load(i);
         match shape {

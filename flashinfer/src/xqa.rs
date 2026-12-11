@@ -330,7 +330,7 @@ fn body<T: InputElem, KV: Numeric + Copy>(cfg: &Config) {
 
     // ---- Shared memory: each warp's ring of `STAGES` (K, V) tiles of 16 rows.
     let smem = make_smem_tensor_aligned::<T>(Layout::col_major(cfg.smem_words()), 16);
-    let flag = make_smem_tensor::<i32>(Layout::col_major(1));
+    let flag = make_shared_memory_tensor::<i32>(Layout::col_major(1));
     let sv = make_tensor(&smem.ptr(), Layout::col_major((8, cfg.smem_words() / 8)));
     let tile_vecs = (STEP * chunks) as i32;
     let warp_vec_base = warp * (STAGES * 2) as i32 * tile_vecs;
@@ -399,8 +399,10 @@ fn body<T: InputElem, KV: Numeric + Copy>(cfg: &Config) {
         })
         .collect();
 
-    let mma =
-        make_tiled_mma(MmaF16BF16Op::new(<T as Numeric>::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
+    let mma = make_tiled_mma(
+        PreHopperMmaF16BF16Op::new(<T as Numeric>::DTYPE, DType::F32, (16, 8, 16)),
+        Layout::col_major((1, 1, 1)),
+    );
     let mma16 = |a: &[Value<T>], bv: &[Value<T>], c: &[Float32]| -> Vec<Float32> {
         let (fa, fb, fc) =
             (make_fragment::<T>((8, 1, 1)), make_fragment::<T>((4, 1, 1)), make_fragment::<f32>((4, 1, 1)));

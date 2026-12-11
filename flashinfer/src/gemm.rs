@@ -144,7 +144,7 @@ fn tiled_mma(ab: DType, tile: Tile) -> TiledMma {
     let mma = if fp8 {
         make_tiled_mma(MmaFP8Op::new(ab, DType::F32, (16, 8, 32)), warps)
     } else {
-        make_tiled_mma(MmaF16BF16Op::new(ab, DType::F32, (16, 8, 16)), warps)
+        make_tiled_mma(PreHopperMmaF16BF16Op::new(ab, DType::F32, (16, 8, 16)), warps)
     };
     let perm = |n: usize| Some(Layout::new(n, 1));
     mma.with_permutation_mnk([perm(16 * tile.wm), perm(16 * tile.wn), perm(if fp8 { 32 } else { 16 })])
@@ -160,7 +160,7 @@ fn mainloop<AB: Numeric>(
     a_rows: Int32,
     g_b: &Tensor<AB>,
     b_n_major: bool,
-) -> (ThrMma, Tensor<f32>) {
+) -> (MmaThreadView, Tensor<f32>) {
     let Tile { bm, bn, bk, stages, .. } = tile;
     let width = AB::DTYPE.bits();
     let fp8 = width == 8;
@@ -170,11 +170,11 @@ fn mainloop<AB: Numeric>(
     let threads = tile.threads();
     let tid = thread_idx().x;
 
-    let s_a = make_smem_tensor::<AB>(k_major_smem(width, bm, bk, stages));
+    let s_a = make_shared_memory_tensor::<AB>(k_major_smem(width, bm, bk, stages));
     let s_b = if b_n_major {
-        make_smem_tensor::<AB>(n_major_smem(bn, bk, stages))
+        make_shared_memory_tensor::<AB>(n_major_smem(bn, bk, stages))
     } else {
-        make_smem_tensor::<AB>(k_major_smem(width, bn, bk, stages))
+        make_shared_memory_tensor::<AB>(k_major_smem(width, bn, bk, stages))
     };
 
     // Global -> shared: 16-byte `cp.async`, `bk / vec` threads per K-major row; N-major B has
@@ -191,20 +191,20 @@ fn mainloop<AB: Numeric>(
     } else {
         k_major_copy()
     };
-    let thr_a = g2s_a.get_slice(tid);
-    let thr_b = g2s_b.get_slice(tid);
-    let t_a_g = thr_a.partition_s(g_a); // (CPY, CPY_M, CPY_K, k)
-    let t_a_s = thr_a.partition_d(&s_a); // (CPY, CPY_M, CPY_K, stage)
-    let t_b_g = thr_b.partition_s(g_b);
-    let t_b_s = thr_b.partition_d(&s_b);
-    let c_a = thr_a.partition_s(&make_identity_tensor((bm, bk)));
+    let thr_a = g2s_a.copy_thread_view(tid);
+    let thr_b = g2s_b.copy_thread_view(tid);
+    let t_a_g = thr_a.create_source_view_for_thread(g_a); // (CPY, CPY_M, CPY_K, k)
+    let t_a_s = thr_a.create_destination_view_for_thread(&s_a); // (CPY, CPY_M, CPY_K, stage)
+    let t_b_g = thr_b.create_source_view_for_thread(g_b);
+    let t_b_s = thr_b.create_destination_view_for_thread(&s_b);
+    let c_a = thr_a.create_source_view_for_thread(&make_identity_tensor((bm, bk)));
     let p_a = make_predicate(&c_a, |c| elem_less(c.mode(0).clone(), a_rows));
 
     let mma = tiled_mma(AB::DTYPE, tile);
-    let thr_mma = mma.get_slice(tid);
-    let r_a = thr_mma.partition_fragment_a::<AB, _>(&s_a.slice((.., .., 0)));
-    let r_b = thr_mma.partition_fragment_b::<AB, _>(&s_b.slice((.., .., 0)));
-    let acc = thr_mma.partition_fragment_c::<f32, _>(&make_identity_tensor((bm, bn)));
+    let thr_mma = mma.create_mma_thread_view(tid);
+    let r_a = thr_mma.create_fragment_tensor_for_a::<AB, _>(&s_a.slice((.., .., 0)));
+    let r_b = thr_mma.create_fragment_tensor_for_b::<AB, _>(&s_b.slice((.., .., 0)));
+    let acc = thr_mma.create_fragment_c::<f32, _>(&make_identity_tensor((bm, bn)));
     acc.fill(0.0);
 
     let (ld_a, ld_b) = if fp8 {
@@ -215,12 +215,12 @@ fn mainloop<AB: Numeric>(
     };
     let s2r_a = make_tiled_copy_a(&make_copy_atom::<AB>(ld_a), &mma);
     let s2r_b = make_tiled_copy_b(&make_copy_atom::<AB>(ld_b), &mma);
-    let thr_s2r_a = s2r_a.get_slice(tid);
-    let thr_s2r_b = s2r_b.get_slice(tid);
-    let t_a_sv = thr_s2r_a.partition_s(&s_a);
-    let t_b_sv = thr_s2r_b.partition_s(&s_b);
-    let r_a_v = thr_s2r_a.retile_d(&r_a);
-    let r_b_v = thr_s2r_b.retile_d(&r_b);
+    let thr_s2r_a = s2r_a.copy_thread_view(tid);
+    let thr_s2r_b = s2r_b.copy_thread_view(tid);
+    let t_a_sv = thr_s2r_a.create_source_view_for_thread(&s_a);
+    let t_b_sv = thr_s2r_b.create_source_view_for_thread(&s_b);
+    let r_a_v = thr_s2r_a.retile_destination(&r_a);
+    let r_b_v = thr_s2r_b.retile_destination(&r_b);
     let k_blocks = r_a.shape().mode(2).size();
 
     let issue = |k_tile: Int32, stage: Int32| {
@@ -254,7 +254,7 @@ fn mainloop<AB: Numeric>(
 /// Store `f(acc[i], i)` to `g_c` `(BM, BN)` in `O`, rows at or past `rows` skipped; with
 /// `accumulate`, `f` gets the old value of `C` too (as f32), else 0.
 fn epilogue<O: Numeric>(
-    thr_mma: &ThrMma,
+    thr_mma: &MmaThreadView,
     acc: &Tensor<f32>,
     g_c: &Tensor<O>,
     tile: Tile,
@@ -262,8 +262,8 @@ fn epilogue<O: Numeric>(
     accumulate: bool,
     f: impl Fn(Float32, Float32) -> Float32,
 ) {
-    let t_c_g = thr_mma.partition_c(g_c);
-    let c_c = thr_mma.partition_c(&make_identity_tensor((tile.bm, tile.bn)));
+    let t_c_g = thr_mma.create_thread_view_c(g_c);
+    let c_c = thr_mma.create_thread_view_c(&make_identity_tensor((tile.bm, tile.bn)));
     let pred = make_predicate(&c_c, |c| elem_less(c.mode(0).clone(), rows));
     let atom = make_copy_atom::<O>(CopyOp::Universal { bits: 32 });
     let old = make_fragment_like::<O, _>(acc);

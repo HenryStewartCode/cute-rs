@@ -63,7 +63,7 @@ fn by_value_parameter_misuse() {
 #[test]
 fn signature_checks_name_the_leaf() {
     let k = Kernel::builder("leaves").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((64,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((64,)));
         let n = param_extent("n", 4);
         let wide = param_extent_i64("wide", 1);
         let s = param_bytes("s", 16, 8, false);
@@ -173,7 +173,7 @@ fn module_global_misuse_is_diagnosed() {
         Kernel::build("too_much_constant", || {
             let a = module_global::<f32>(Some("a"), 10_000, AddressSpace::Cmem, None, false);
             let b = module_global::<f32>(Some("b"), 8_000, AddressSpace::Cmem, None, false);
-            let out = param_tensor::<f32>("out", Layout::col_major((1,)));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major((1,)));
             out.store(0, a.load(0) + b.load(0));
         });
     });
@@ -187,7 +187,7 @@ fn module_global_misuse_is_diagnosed() {
     let msg = build_panic(|| {
         Kernel::build("duplicate", || {
             let _ = module_global::<f32>(Some("x"), 1, AddressSpace::Gmem, None, false);
-            let _ = param_tensor::<f32>("x", Layout::col_major((1,)));
+            let _ = global_parameter_tensor::<f32>("x", Layout::col_major((1,)));
         });
     });
     assert!(msg.contains("duplicate parameter name \"x\""), "{msg}");
@@ -276,8 +276,13 @@ fn overlays_share_bytes_under_the_race_checker() {
     let msg = build_panic(|| {
         Kernel::build("overlay_two", || {
             let _ = smem_overlay(
-                || (make_smem_tensor::<f32>(Layout::col_major((4,))), make_smem_tensor::<f32>(Layout::col_major((4,)))),
-                || make_smem_tensor::<i32>(Layout::col_major((4,))),
+                || {
+                    (
+                        make_shared_memory_tensor::<f32>(Layout::col_major((4,))),
+                        make_shared_memory_tensor::<f32>(Layout::col_major((4,))),
+                    )
+                },
+                || make_shared_memory_tensor::<i32>(Layout::col_major((4,))),
             );
         });
     });

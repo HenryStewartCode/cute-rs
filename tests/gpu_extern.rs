@@ -84,9 +84,9 @@ fn libdevice_through_extern() {
         .source(BitCode::new(&libdevice))
         .sim_body(|a| Some(cute_rs::math::pow(a[0].value::<f32>(), a[1].value::<f32>(), false).into()));
     let k = Kernel::builder("libdevice_calls").block_dim([128, 1, 1]).build(move || {
-        let x = param_tensor::<f32>("x", Layout::col_major(128));
-        let e = param_tensor::<f32>("e", Layout::col_major(128));
-        let p = param_tensor::<f32>("p", Layout::col_major(128));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(128));
+        let e = global_parameter_tensor::<f32>("e", Layout::col_major(128));
+        let p = global_parameter_tensor::<f32>("p", Layout::col_major(128));
         let t = thread_idx().x;
         let v = x.load(t);
         e.store(t, erff.call_value::<f32>(&[v.into()]));
@@ -167,7 +167,7 @@ extern "C" __global__ void k(float *out) { out[threadIdx.x] = axpy(2.0f, (float)
     let f = ctx.load_module(ModuleImage::Cubin(&linked), &[], "k").unwrap_or_else(|e| panic!("{e}"));
     // A kernel of the same signature, for the launcher to check and pack the arguments.
     let stub = Kernel::build("k", || {
-        let _ = param_tensor::<f32>("out", Layout::col_major(32));
+        let _ = global_parameter_tensor::<f32>("out", Layout::col_major(32));
     });
     let mut args = vec![KernelArg::f32(vec![0.0; 32])];
     ctx.launch(&stub, &f, LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_or_else(|e| panic!("{e}"));
@@ -178,8 +178,8 @@ extern "C" __global__ void k(float *out) { out[threadIdx.x] = axpy(2.0f, (float)
 /// the block count (acquire CAS, reset to 0, or a relaxed load).
 fn handshake(cas: bool) -> Kernel {
     Kernel::build(if cas { "gpu_handshake_cas" } else { "gpu_handshake_ld" }, move || {
-        let flags = param_tensor::<i32>("flag", Layout::col_major(8));
-        let out = param_tensor::<i32>("out", Layout::col_major(8));
+        let flags = global_parameter_tensor::<i32>("flag", Layout::col_major(8));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(8));
         let n = param_scalar::<i32>("n");
         let b = block_idx().x;
         if_(thread_idx().x.eq(0), || {

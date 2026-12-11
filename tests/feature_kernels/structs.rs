@@ -39,9 +39,9 @@ cute_struct! {
 /// and an empty mbarrier per slot.
 pub fn struct_mbarrier_pipeline() -> Case {
     let kernel = Kernel::builder("struct_mbarrier_pipeline").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<f32>("src", Layout::col_major(ITERS * 32));
-        let out = param_tensor::<f32>("out", Layout::col_major(ITERS * 32));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let src = global_parameter_tensor::<f32>("src", Layout::col_major(ITERS * 32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(ITERS * 32));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let s = PipelineStorage::allocate(STAGES);
@@ -109,9 +109,9 @@ cute_struct! {
 /// as its own type too) against the layout's offsets.
 pub fn struct_scalar_members() -> Case {
     let kernel = Kernel::builder("struct_scalar_members").block_dim([T as u32, 1, 1]).build(|| {
-        let ints = param_tensor::<i32>("ints", Layout::col_major(4));
-        let floats = param_tensor::<f32>("floats", Layout::col_major(2));
-        let out = param_tensor::<u32>("out", Layout::col_major(10));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major(4));
+        let floats = global_parameter_tensor::<f32>("floats", Layout::col_major(2));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(10));
         let s = Scalars::allocate();
         if_(thread_idx().x.eq(0), || {
             s.alpha.store_from(ints.load(0));
@@ -180,8 +180,8 @@ cute_struct! {
 /// at the same offset).
 pub fn struct_union_alias() -> Case {
     let kernel = Kernel::builder("struct_union_alias").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, 4)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, 4)));
         let t = thread_idx().x;
         let s = WithUnion::allocate(T);
         s.u.words.get_tensor(Layout::col_major(T)).store(t, xs.load(t));

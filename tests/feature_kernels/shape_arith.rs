@@ -25,12 +25,12 @@ const COPY_COLS: usize = 16;
 pub fn shape_arith() -> Case {
     let kernel = Kernel::builder("shape_arith").block_dim([T as u32, 1, 1]).build(|| {
         let n = param_extent("n", 1);
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, SHAPE_ARITH_COLS)));
-        let src = param_tensor::<i32>("src", Layout::col_major((n, COPY_COLS)));
-        let dst = param_tensor::<i32>("dst", Layout::col_major((n, COPY_COLS)));
-        let flags = param_tensor::<bool>("flags", Layout::col_major((n, COPY_COLS)));
-        let picked = param_tensor::<u32>("picked", Layout::col_major((n, COPY_COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, SHAPE_ARITH_COLS)));
+        let src = global_parameter_tensor::<i32>("src", Layout::col_major((n, COPY_COLS)));
+        let dst = global_parameter_tensor::<i32>("dst", Layout::col_major((n, COPY_COLS)));
+        let flags = global_parameter_tensor::<bool>("flags", Layout::col_major((n, COPY_COLS)));
+        let picked = global_parameter_tensor::<u32>("picked", Layout::col_major((n, COPY_COLS)));
         let t = thread_idx().x;
         let x = (xs.load(t) % 1024u32 + t.to::<u32>()).to::<i32>();
         let (m, m2, xm) = (x % 7 + 1, x / 7 % 7 + 1, x % 100);
@@ -153,23 +153,23 @@ pub fn coord_tensor_copy() -> Case {
     let kernel = Kernel::builder("coord_tensor_copy").block_dim([CC_THREADS as u32, 1, 1]).build(|| {
         let m = param_extent("m", 1);
         let k = param_extent("k", 1);
-        let a = param_tensor::<f32>("a", Layout::col_major((m, k)));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major((m, k)));
         let k_tiles = (k + (CC_BK as i32 - 1)) / CC_BK as i32;
-        let y = param_tensor::<f32>("y", Layout::col_major((CC_BM, CC_BK, k_tiles)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((CC_BM, CC_BK, k_tiles)));
         let residue = IndexExpr::signed(k - k_tiles * CC_BK as i32);
         let bid = block_idx().x;
         let g_a = domain_offset((0, residue.clone(), 0), &local_tile(&a, (CC_BM, CC_BK), (bid, ..)));
         let id = make_identity_tensor(a.shape());
         let c_a = domain_offset((0, residue, 0), &local_tile(&id, (CC_BM, CC_BK), (bid, ..)));
-        let smem = make_smem_tensor::<f32>(Layout::col_major((CC_BM, CC_BK)));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major((CC_BM, CC_BK)));
         let atom = make_copy_atom::<f32>(CopyOp::CpAsync { bytes: 4, bypass_l1: false });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major((16, 2)), &Layout::col_major((1, 4)));
         let t = thread_idx().x;
-        let thr = tiled.get_slice(t);
-        let t_s = thr.partition_d(&smem);
+        let thr = tiled.copy_thread_view(t);
+        let t_s = thr.create_destination_view_for_thread(&smem);
         for_range(0, k_tiles, 1, |j| {
-            let t_g = thr.partition_s(&g_a.slice((.., .., j)));
-            let t_c = thr.partition_s(&c_a.slice((.., .., j)));
+            let t_g = thr.create_source_view_for_thread(&g_a.slice((.., .., j)));
+            let t_c = thr.create_source_view_for_thread(&c_a.slice((.., .., j)));
             let pred = make_predicate(&t_c, |c| elem_less((c.mode(0).clone(), -1), (m, c.mode(1).clone())));
             copy_if(&tiled, &pred, &t_g, &t_s);
             cp_async_commit_group();

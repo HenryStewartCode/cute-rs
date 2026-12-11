@@ -85,7 +85,7 @@ pub fn all_reduce_kernel(p: Problem, local_rank: usize) -> Kernel {
     Kernel::builder("all_reduce_multimem").block_dim([THREADS, 1, 1]).build(move || {
         let g_in = param_tensor_multicast::<f32>("in_mc", Layout::row_major((p.m, p.n)));
         let g_out = param_tensor_multicast::<f32>("out_mc", Layout::row_major((p.m, p.n)));
-        let flag = param_tensor::<i32>("flag", Layout::col_major(chunk));
+        let flag = global_parameter_tensor::<i32>("flag", Layout::col_major(chunk));
         let flag_mc = param_tensor_multicast::<i32>("flag_mc", Layout::col_major(chunk));
         let tidx = thread_idx().x;
         let bidx = block_idx().x;

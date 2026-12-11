@@ -38,8 +38,8 @@ fn count(text: &str, pattern: &str) -> usize {
 fn load_ssa_of_a_row_major_tile_is_four_vector_loads() {
     let Some(tc) = toolchain() else { return };
     let kernel = Kernel::builder("load_ssa_vectors").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::row_major((128, 4)));
-        let y = param_tensor::<f32>("y", Layout::row_major((128, 4)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((128, 4)));
+        let y = global_parameter_tensor::<f32>("y", Layout::row_major((128, 4)));
         let t = thread_idx().x;
         let v = local_tile(&x, (4, 4), (t, 0)).load_ssa();
         local_tile(&y, (4, 4), (t, 0)).store_ssa(&(v + 1.0));
@@ -54,9 +54,9 @@ fn load_ssa_of_a_row_major_tile_is_four_vector_loads() {
 #[test]
 fn one_scalar_op_per_element() {
     let kernel = Kernel::builder("one_op_per_element").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((4, 8)));
-        let c = param_tensor::<f32>("c", Layout::col_major(4));
-        let y = param_tensor::<f32>("y", Layout::col_major((4, 8)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((4, 8)));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(4));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((4, 8)));
         let v = x.load_ssa();
         let col = c.load_ssa();
         let s = Value::constant(2.0f32);
@@ -73,8 +73,8 @@ fn one_scalar_op_per_element() {
 fn broadcasting_emits_nothing() {
     let build = |explicit: bool| {
         Kernel::builder("broadcast").block_dim([32, 1, 1]).build(|| {
-            let x = param_tensor::<i32>("x", Layout::col_major(4));
-            let y = param_tensor::<i32>("y", Layout::col_major((4, 8)));
+            let x = global_parameter_tensor::<i32>("x", Layout::col_major(4));
+            let y = global_parameter_tensor::<i32>("y", Layout::col_major((4, 8)));
             let v = x.load_ssa();
             let wide = if explicit {
                 let vs = v.values();
@@ -108,7 +108,7 @@ fn shapes_that_do_not_broadcast_are_refused() {
 fn store_ssa_needs_equal_sizes() {
     let msg = build_panic(|| {
         Kernel::build("store_size", || {
-            let y = param_tensor::<f32>("y", Layout::col_major(8));
+            let y = global_parameter_tensor::<f32>("y", Layout::col_major(8));
             y.store_ssa(&full::<f32>((2, 3), 1.0));
         });
     });
@@ -119,14 +119,14 @@ fn store_ssa_needs_equal_sizes() {
 fn narrowing_store_needs_to() {
     let msg = build_panic(|| {
         Kernel::build("store_narrow", || {
-            let y = param_tensor::<F16>("y", Layout::col_major(8));
+            let y = global_parameter_tensor::<F16>("y", Layout::col_major(8));
             y.store_ssa(&full::<f32>(8, 1.0));
         });
     });
     assert!(msg.contains("Float32 tensor cannot be stored to Float16") && msg.contains(".to::<Float16>()"), "{msg}");
     // A widening store of the same kind converts.
     Kernel::build("store_wide", || {
-        let y = param_tensor::<f32>("y", Layout::col_major(8));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(8));
         y.store_ssa(&full::<F16>(8, F16::ONE));
     });
 }
@@ -139,7 +139,7 @@ fn tensor_value_metadata() {
         assert_eq!((t.size(), t.rank(), t.dtype()), (24, 2, DType::F16));
         let z: TensorSsa<i32> = zeros_like(&t);
         assert_eq!(z.values()[5].as_constant(), Some(0));
-        let o: TensorSsa<f32> = ones_like(&param_tensor::<i8>("x", Layout::col_major((2, 2))));
+        let o: TensorSsa<f32> = ones_like(&global_parameter_tensor::<i8>("x", Layout::col_major((2, 2))));
         assert_eq!(o.shape(), &IntTuple::from((2, 2)));
         let e = empty_like::<u8>(&o);
         assert_eq!(e.size(), 4);
@@ -154,8 +154,8 @@ fn tensor_value_metadata() {
 #[test]
 fn reductions_are_sequential_and_propagate_nan() {
     let kernel = Kernel::builder("ssa_reduce_ptx").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::row_major((64, 8)));
-        let out = param_tensor::<f32>("out", Layout::col_major((2, 2, 32)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((64, 8)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((2, 2, 32)));
         let t = thread_idx().x;
         let tile = local_tile(&x, (2, 8), (t, 0)).load_ssa();
         let m = tile.reduce(ReductionOp::Max, f32::NEG_INFINITY, (.., 0));
@@ -218,15 +218,15 @@ fn where_needs_a_tensor() {
 #[test]
 fn conversions_use_the_wide_instructions() {
     let fp8 = Kernel::builder("ssa_to_fp8").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((8, 32)));
-        let y = param_tensor::<F8E4M3FN>("y", Layout::col_major((8, 32)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, 32)));
+        let y = global_parameter_tensor::<F8E4M3FN>("y", Layout::col_major((8, 32)));
         let t = thread_idx().x;
         y.slice((.., t)).store_ssa(&x.slice((.., t)).load_ssa().to::<F8E4M3FN>());
     });
     let ints = Kernel::builder("ssa_int_to_bf16").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<i8>("x", Layout::col_major((8, 32)));
-        let q = param_tensor::<u32>("q", Layout::col_major(32));
-        let y = param_tensor::<BF16>("y", Layout::col_major((16, 32)));
+        let x = global_parameter_tensor::<i8>("x", Layout::col_major((8, 32)));
+        let q = global_parameter_tensor::<u32>("q", Layout::col_major(32));
+        let y = global_parameter_tensor::<BF16>("y", Layout::col_major((16, 32)));
         let t = thread_idx().x;
         local_tile(&y.slice((.., t)), 8, 0).store_ssa(&x.slice((.., t)).load_ssa().to::<BF16>());
         let nibbles = TensorSsa::new(1, vec![q.load(t)]).bitcast::<I4>();
@@ -338,9 +338,9 @@ tensor(rmem<Int4> o 2:1, data=
 fn boolean_copies_move_a_byte_per_element() {
     let Some(tc) = toolchain() else { return };
     let kernel = Kernel::builder("bool_copies").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<bool>("x", Layout::col_major((4, 32)));
-        let y = param_tensor::<bool>("y", Layout::col_major((4, 32)));
-        let z = param_tensor::<bool>("z", Layout::col_major((4, 32)));
+        let x = global_parameter_tensor::<bool>("x", Layout::col_major((4, 32)));
+        let y = global_parameter_tensor::<bool>("y", Layout::col_major((4, 32)));
+        let z = global_parameter_tensor::<bool>("z", Layout::col_major((4, 32)));
         let t = thread_idx().x;
         let (xs, ys, zs) = (x.slice((.., t)), y.slice((.., t)), z.slice((.., t)));
         let frag = make_fragment_like::<bool, bool>(&xs);
@@ -367,7 +367,7 @@ fn boolean_copies_move_a_byte_per_element() {
 #[test]
 fn multi_leaf_reductions_fold_lexicographically() {
     let kernel = Kernel::builder("reduce_order").block_dim([1, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(1));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(1));
         // Colexicographic values of (1, (2, 2)): (0,0), (1,0), (0,1), (1,1).
         let vals = [1e8f32, -1e8, 1.0, 0.0].map(Value::constant).to_vec();
         let x = TensorSsa::new((1, (2, 2)), vals);
@@ -385,8 +385,8 @@ fn multi_leaf_reductions_fold_lexicographically() {
 #[test]
 fn a_leaf_meets_its_one_mode_tuple() {
     Kernel::build("leaf_tuple", || {
-        let x = param_tensor::<f32>("x", Layout::col_major((4, 8)));
-        let c = param_tensor::<f32>("c", Layout::col_major(4));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((4, 8)));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(4));
         let rows = x.load_ssa().reduce(ReductionOp::Add, 0.0, (.., 1));
         assert_eq!(rows.shape(), &IntTuple::from((4,)));
         let col = c.load_ssa();

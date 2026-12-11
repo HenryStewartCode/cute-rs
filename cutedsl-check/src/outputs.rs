@@ -1121,7 +1121,7 @@ fn triple(case: &Case, key: &str) -> (usize, usize, usize) {
 /// The mixed-input GEMM's configuration for a case.
 fn mixed_input_config(case: &Case) -> blackwell_mixed_input_gemm::MixedInputGemm {
     use blackwell_mixed_input_gemm::MixedInputGemm;
-    use cute_rs::tcgen05::OperandMajorMode;
+    use cute_rs::tcgen05::MN_Major_Or_K_Major;
     let scaled = case.param::<String>("mode") == "scale";
     MixedInputGemm {
         name: "blackwell_mixed_input_gemm",
@@ -1130,7 +1130,11 @@ fn mixed_input_config(case: &Case) -> blackwell_mixed_input_gemm::MixedInputGemm
         use_2cta_instrs: case.param::<String>("two_cta") == "true",
         mma_tiler_mnk: triple(case, "tile"),
         cluster_shape_mn: pair(case, "cluster"),
-        a_major: if case.param::<String>("a_major") == "k" { OperandMajorMode::K } else { OperandMajorMode::MN },
+        a_major: if case.param::<String>("a_major") == "k" {
+            MN_Major_Or_K_Major::K_Major
+        } else {
+            MN_Major_Or_K_Major::MN_Major
+        },
         shuffle_a: false,
     }
 }

@@ -111,7 +111,7 @@ fn lanes_view(p: &Ptr<u32>, lane: Int32, col: i32) -> Tensor<u32> {
 /// columns (warp 0) and frees them at the end.
 fn sim_report(threads: u32, body: impl FnOnce(&Ptr<u32>, &Tensor<u32>) + 'static) -> String {
     let kernel = Kernel::builder("tmem_ldst_misuse").block_dim([threads, 1, 1]).target(Arch::Sm100a).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(threads as usize));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(threads as usize));
         let slot = alloc_smem::<u32>(1, 4);
         if_(warp_idx().eq(0), || alloc_tmem(32, &slot, None, Arch::Sm100a));
         sync_threads();

@@ -64,7 +64,7 @@ fn mark_multicast(buffer: crate::ir::BufferId) {
 /// holds a multimem address, which only the multimem instructions access.
 #[track_caller]
 pub fn param_tensor_multicast<T: Numeric>(name: &str, layout: impl crate::params::TensorParamSource) -> Tensor<T> {
-    let t = crate::param_tensor::<T>(name, layout);
+    let t = crate::global_parameter_tensor::<T>(name, layout);
     mark_multicast(t.ptr().buffer);
     t
 }

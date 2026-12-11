@@ -53,11 +53,11 @@ pub const fn chunk() -> usize {
 /// The split-KV kernel: grid `(SPLITS, HEADS)`, `D` threads.
 pub fn split_kernel() -> Kernel {
     Kernel::builder("split_kv_decode").block_dim([D as u32, 1, 1]).build(|| {
-        let q = param_tensor::<f32>("q", Layout::col_major((HEADS * D,)));
-        let k = param_tensor::<f32>("k", Layout::col_major((SEQ * HEADS * D,)));
-        let v = param_tensor::<f32>("v", Layout::col_major((SEQ * HEADS * D,)));
-        let acc_o = param_tensor::<f32>("acc_o", Layout::col_major((HEADS * MAX_SPLITS * D,)));
-        let acc_lse = param_tensor::<f32>("acc_lse", Layout::col_major((HEADS * MAX_SPLITS,)));
+        let q = global_parameter_tensor::<f32>("q", Layout::col_major((HEADS * D,)));
+        let k = global_parameter_tensor::<f32>("k", Layout::col_major((SEQ * HEADS * D,)));
+        let v = global_parameter_tensor::<f32>("v", Layout::col_major((SEQ * HEADS * D,)));
+        let acc_o = global_parameter_tensor::<f32>("acc_o", Layout::col_major((HEADS * MAX_SPLITS * D,)));
+        let acc_lse = global_parameter_tensor::<f32>("acc_lse", Layout::col_major((HEADS * MAX_SPLITS,)));
         let (d, split, h) = (thread_idx().x, block_idx().x, block_idx().y);
         let (hd, dd) = (HEADS as i32, D as i32);
         let start = split * chunk() as i32;
@@ -85,13 +85,13 @@ pub fn split_kernel() -> Kernel {
 /// `reduction_kernel` of the example: grid `(HEADS)`, `REDUCE_THREADS` threads.
 pub fn reduction_kernel() -> Kernel {
     Kernel::builder("reduction_kernel").block_dim([REDUCE_THREADS as u32, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("o", Layout::col_major((HEADS * D,)));
-        let lse = param_tensor::<f32>("lse", Layout::col_major((HEADS,)));
-        let acc_o = param_tensor::<f32>("acc_o", Layout::col_major((HEADS * MAX_SPLITS * D,)));
-        let acc_lse = param_tensor::<f32>("acc_lse", Layout::col_major((HEADS * MAX_SPLITS,)));
+        let out = global_parameter_tensor::<f32>("o", Layout::col_major((HEADS * D,)));
+        let lse = global_parameter_tensor::<f32>("lse", Layout::col_major((HEADS,)));
+        let acc_o = global_parameter_tensor::<f32>("acc_o", Layout::col_major((HEADS * MAX_SPLITS * D,)));
+        let acc_lse = global_parameter_tensor::<f32>("acc_lse", Layout::col_major((HEADS * MAX_SPLITS,)));
         let split_kv = param_scalar::<i32>("split_kv");
         let (h, tidx) = (block_idx().x, thread_idx().x);
-        let smem_lse_scale = make_smem_tensor::<f32>(Layout::col_major((MAX_SPLITS,)));
+        let smem_lse_scale = make_shared_memory_tensor::<f32>(Layout::col_major((MAX_SPLITS,)));
         let warp = make_warp_uniform(warp_idx());
         if_(warp.eq(0), || {
             // The global log-sum-exp, and exp2(local_lse - global_lse) per split.

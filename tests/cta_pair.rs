@@ -22,7 +22,7 @@
 use cute_rs::cpasync;
 use cute_rs::nvgpu::{make_tiled_tma_atom_a, make_tiled_tma_atom_b};
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{self, CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition};
+use cute_rs::tcgen05::{self, Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, Repetition, TMEM_or_SMEM};
 use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 
 /// K of the tile: four k-blocks of 16.
@@ -49,12 +49,12 @@ fn tiled_mma<T: Numeric>(m: usize, n: usize) -> TiledMma {
     make_trivial_tiled_mma(
         T::DTYPE,
         T::DTYPE,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         DType::F32,
-        CtaGroup::TWO,
+        MmaNumberOfBlocksInvolved::TWO,
         (m, n),
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
     )
 }
 
@@ -65,11 +65,11 @@ fn pair_kernel<T: Numeric>(name: &'static str, m: usize, n: usize, fault: Fault)
         let tiler = (m, n, K);
         let a = param_tensor_aligned::<T>("a", Layout::new((m, K), (K, 1)), 16);
         let b = param_tensor_aligned::<T>("b", Layout::new((n, K), (K, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mut mma = tiled_mma::<T>(m, n);
         let sa_layout = make_smem_layout_a(&mma, tiler, T::DTYPE, 1, None);
         let sb_layout = make_smem_layout_b(&mma, tiler, T::DTYPE, 1, None);
-        let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: CtaGroup::TWO };
+        let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: MmaNumberOfBlocksInvolved::TWO };
         let (atom_a, tma_a) = make_tiled_tma_atom_a(op, &a, sa_layout.select(&[0, 1, 2]), tiler, &mma, None).into();
         let (atom_b, tma_b) = make_tiled_tma_atom_b(op, &b, sb_layout.select(&[0, 1, 2]), tiler, &mma, None).into();
         let sa = make_smem_tensor_aligned::<T>(sa_layout.clone(), 1024);
@@ -102,11 +102,11 @@ fn pair_kernel<T: Numeric>(name: &'static str, m: usize, n: usize, fault: Fault)
         cluster_wait();
 
         // Each CTA's half of A and B: the pair's MMA partitioned by the CTA's rank in it.
-        let thr = mma.get_slice(rank % 2);
+        let thr = mma.create_mma_thread_view(rank % 2);
         let coord = (Int32::from(0), Int32::from(0), ..);
         let ga = local_tile_proj(&tma_a, tiler, coord, &[true, false, true]);
         let gb = local_tile_proj(&tma_b, tiler, coord, &[false, true, true]);
-        let (tcga, tcgb) = (thr.partition_a(&ga), thr.partition_b(&gb));
+        let (tcga, tcgb) = (thr.create_thread_view_a(&ga), thr.create_thread_view_b(&gb));
         let (tas, tag) =
             cpasync::tma_partition(&atom_a, 0, &make_layout(1, 0), &sa.group_modes(0, 3), &tcga.group_modes(0, 3));
         let (tbs, tbg) =
@@ -135,7 +135,7 @@ fn pair_kernel<T: Numeric>(name: &'static str, m: usize, n: usize, fault: Fault)
                 mma.set(Field::ACCUMULATE, true);
             }
             let mask: i16 = if fault == Fault::NoPeerBit { 0b01 } else { 0b11 };
-            let group = if two { CtaGroup::TWO } else { CtaGroup::ONE };
+            let group = if two { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
             if fault == Fault::PeerWritesA {
                 // Tell the peer the MMAs are issued (and, through the leader's wait, that
                 // its loads have landed), and commit them only once it has written.
@@ -323,10 +323,10 @@ fn pair_atoms_split_the_tile_between_the_ctas() {
         let sa = make_smem_layout_a(&mma, tiler, DType::F16, 2, None);
         let sb = make_smem_layout_b(&mma, tiler, DType::F16, 2, None);
         assert_eq!(mma.partition_shape_a((256, 64)).to_string(), "((128,16),1,4)");
-        let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: CtaGroup::TWO };
+        let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: MmaNumberOfBlocksInvolved::TWO };
         let ia = make_tiled_tma_atom_a(op, &a, sa.select(&[0, 1, 2]), tiler, &mma, None);
         let ib = make_tiled_tma_atom_b(op, &b, sb.select(&[0, 1, 2]), tiler, &mma, None);
-        let mc = cpasync::CopyBulkTensorTileG2SMulticastOp { cta_group: CtaGroup::TWO };
+        let mc = cpasync::CopyBulkTensorTileG2SMulticastOp { cta_group: MmaNumberOfBlocksInvolved::TWO };
         let vmnk: Shape = (2usize, 1usize, 2usize, 1usize).into();
         let ma = make_tiled_tma_atom_a(mc, &a, sa.select(&[0, 1, 2]), tiler, &mma, Some(vmnk));
         let box_of = |i: &cpasync::TmaInfo<F16>| i.atom.tma_info().unwrap().spec().box_dims.clone();
@@ -340,7 +340,7 @@ fn pair_atoms_split_the_tile_between_the_ctas() {
     let e = std::panic::catch_unwind(|| {
         Kernel::builder("pair_sm90").target(Arch::Sm90a).build(|| {
             let a = param_tensor_aligned::<F16>("a", Layout::new((512, 64), (64, 1)), 16);
-            let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: CtaGroup::TWO };
+            let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: MmaNumberOfBlocksInvolved::TWO };
             cpasync::make_tiled_tma_atom(op, &a, Layout::new((64, 64), (64, 1)), (64, 64), 1);
         });
     })

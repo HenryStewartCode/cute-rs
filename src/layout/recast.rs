@@ -15,7 +15,7 @@
 use super::basis::StrideLeaf;
 use super::index::IndexExpr;
 use super::layout::Layout;
-use super::swizzle::{ComposedLayout, Inner, Swizzle};
+use super::swizzle::{ComposedLayout, LayoutOrSwizzle, Swizzle};
 use super::tree::Tree;
 
 /// Layouts that [`recast_layout`] takes: [`Layout`] and [`ComposedLayout`].
@@ -149,25 +149,33 @@ impl Recast for ComposedLayout {
     /// (2,4):(1,2)` by 2 is `4:1 o 3 o (1,4):(1,1)`.
     #[track_caller]
     fn recast_up(&self, n: usize) -> ComposedLayout {
-        let inner = match &self.inner {
-            Inner::Swizzle(sw) => Inner::Swizzle(sw.upcast(n)),
-            Inner::Layout(l) => Inner::Layout(l.upcast_by(n)),
+        let inner = match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) => LayoutOrSwizzle::Swizzle(sw.upcast(n)),
+            LayoutOrSwizzle::Layout(l) => LayoutOrSwizzle::Layout(l.upcast_by(n)),
         };
-        let offset = self.offset.map(&mut |o: &IndexExpr| {
+        let offset = self.intermediate_offset.map(&mut |o: &IndexExpr| {
             assert!(o.is_multiple_of(n), "recast_layout: the offset {o:?} of {self} is not a multiple of {n}");
             o.clone() / n
         });
-        ComposedLayout { inner, offset, outer: self.outer.upcast_by(n) }
+        ComposedLayout {
+            second_transformation_layout_or_swizzle: inner,
+            intermediate_offset: offset,
+            first_layout: self.first_layout.upcast_by(n),
+        }
     }
 
     #[track_caller]
     fn recast_down(&self, n: usize) -> ComposedLayout {
-        let inner = match &self.inner {
-            Inner::Swizzle(sw) => Inner::Swizzle(sw.downcast(n)),
-            Inner::Layout(l) => Inner::Layout(l.downcast(n)),
+        let inner = match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) => LayoutOrSwizzle::Swizzle(sw.downcast(n)),
+            LayoutOrSwizzle::Layout(l) => LayoutOrSwizzle::Layout(l.downcast(n)),
         };
-        let offset = self.offset.map(&mut |o: &IndexExpr| o.clone() * n);
-        ComposedLayout { inner, offset, outer: self.outer.downcast(n) }
+        let offset = self.intermediate_offset.map(&mut |o: &IndexExpr| o.clone() * n);
+        ComposedLayout {
+            second_transformation_layout_or_swizzle: inner,
+            intermediate_offset: offset,
+            first_layout: self.first_layout.downcast(n),
+        }
     }
 }
 

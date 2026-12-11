@@ -119,7 +119,9 @@ use cute_rs::pipeline::{
     PipelineUmmaAsync, PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, make_tmem_copy};
+use cute_rs::tcgen05::{
+    BlackwellMmaF16BF16Op, Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, Repetition, TMEM_or_SMEM, make_tmem_copy,
+};
 use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
 use cute_rs::utils::sm100::{
     Sm100TmaLoadOp, cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
@@ -141,7 +143,7 @@ pub struct Fp16GemmConfig {
     /// The cluster; with [`CtaGroup::TWO`] its M extent is a multiple of 2.
     pub cluster_shape_mnk: (usize, usize, usize),
     /// [`CtaGroup::TWO`] for a CTA pair's MMA (`fp16_gemm_1`).
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
     pub mma_inst_shape_mnk: (usize, usize, usize),
     pub mma_tiler_mnk: (usize, usize, usize),
     pub threads_per_cta: usize,
@@ -154,7 +156,7 @@ pub struct Fp16GemmConfig {
 pub const FP16_GEMM_0: Fp16GemmConfig = Fp16GemmConfig {
     name: "blackwell_fp16_gemm_0",
     cluster_shape_mnk: (1, 1, 1),
-    cta_group: CtaGroup::ONE,
+    cta_group: MmaNumberOfBlocksInvolved::ONE,
     mma_inst_shape_mnk: (128, 256, 16),
     mma_tiler_mnk: (128, 256, 64),
     threads_per_cta: 128,
@@ -166,7 +168,7 @@ pub const FP16_GEMM_0: Fp16GemmConfig = Fp16GemmConfig {
 pub const FP16_GEMM_1: Fp16GemmConfig = Fp16GemmConfig {
     name: "blackwell_fp16_gemm_1",
     cluster_shape_mnk: (2, 1, 1),
-    cta_group: CtaGroup::TWO,
+    cta_group: MmaNumberOfBlocksInvolved::TWO,
     mma_inst_shape_mnk: (256, 256, 16),
     mma_tiler_mnk: (256, 256, 64),
     threads_per_cta: 128,
@@ -190,7 +192,7 @@ cute_struct! {
 impl Fp16GemmConfig {
     /// The CTAs of an MMA: 2 for [`CtaGroup::TWO`].
     pub fn atom_ctas(&self) -> usize {
-        if self.cta_group == CtaGroup::TWO { 2 } else { 1 }
+        if self.cta_group == MmaNumberOfBlocksInvolved::TWO { 2 } else { 1 }
     }
 
     /// The CTAs of a cluster.
@@ -229,14 +231,14 @@ impl Fp16GemmConfig {
             let b = param_tensor_aligned::<IoDtype>("b", Layout::new((n, k), (k, 1)), 32);
 
             // Construct tiled MMA
-            let op = MmaF16BF16Op::new(
+            let op = BlackwellMmaF16BF16Op::new(
                 IoDtype::DTYPE,
                 ACC_DTYPE,
                 cfg.mma_inst_shape_mnk,
                 cfg.cta_group,
-                OperandSource::SMEM,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                TMEM_or_SMEM::SMEM,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
             );
             let tiled_mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
             let c = make_c(&cfg, &tiled_mma, m, n);
@@ -393,11 +395,11 @@ pub fn kernel<C>(
     let g_a = local_tile_proj(m_a_mkl, mma_tiler_mnk, mma_coord_mnk, &[true, false, true]);
     // (bN, bK, RestK)
     let g_b = local_tile_proj(m_b_nkl, mma_tiler_mnk, mma_coord_mnk, &[false, true, true]);
-    let thr_mma = tiled_mma.get_slice(mma_coord_v);
+    let thr_mma = tiled_mma.create_mma_thread_view(mma_coord_v);
     // (MMA, MMA_M, MMA_K, RestK)
-    let t_cg_a = thr_mma.partition_a(&g_a);
+    let t_cg_a = thr_mma.create_thread_view_a(&g_a);
     // (MMA, MMA_N, MMA_K, RestK)
-    let t_cg_b = thr_mma.partition_b(&g_b);
+    let t_cg_b = thr_mma.create_thread_view_b(&g_b);
     // (MMA, MMA_M, MMA_K, STAGE)
     let t_cr_a = tiled_mma.make_fragment_a(&s_a);
     // (MMA, MMA_N, MMA_K, STAGE)
@@ -558,7 +560,7 @@ pub fn kernel<C>(
 pub struct EpilogueCtx<'a> {
     pub cfg: &'a Fp16GemmConfig,
     pub tiled_mma: &'a TiledMma,
-    pub thr_mma: &'a ThrMma,
+    pub thr_mma: &'a MmaThreadView,
     /// The accumulator `(MMA, MMA_M, MMA_N)` in TMEM (one stage).
     pub t_ct_acc: &'a Tensor<f32>,
     /// Its shape, `partition_shape_c` of the MMA tile.
@@ -588,7 +590,7 @@ pub fn tutorial_epilogue(ctx: &EpilogueCtx, m_c_mnl: &Tensor<IoDtype>) {
     // (bM, bN)
     let g_c = local_tile_proj(m_c_mnl, ctx.cfg.mma_tiler_mnk, mma_coord_mnk, &[true, true, false]);
     // (MMA, MMA_M, MMA_N)
-    let t_cg_c = ctx.thr_mma.partition_c(&g_c);
+    let t_cg_c = ctx.thr_mma.create_thread_view_c(&g_c);
     let t_ct_acc = ctx.t_ct_acc;
     let tidx = ctx.tidx;
 
@@ -604,12 +606,12 @@ pub fn tutorial_epilogue(ctx: &EpilogueCtx, m_c_mnl: &Tensor<IoDtype>) {
     // Every thread loads 64 x fp32
     let tmem_atom = make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X64));
     let tmem_tiled_copy = make_tmem_copy(&tmem_atom, &t_ct_acc_epi.slice((.., 0)));
-    let tmem_thr_copy = tmem_tiled_copy.get_slice(tidx);
+    let tmem_thr_copy = tmem_tiled_copy.copy_thread_view(tidx);
 
     // (TmemCpy,NumTmemCpy,NumTiles)
-    let t_dt_c = tmem_thr_copy.partition_s(&t_ct_acc_epi);
+    let t_dt_c = tmem_thr_copy.create_source_view_for_thread(&t_ct_acc_epi);
     // (TmemCpy,NumTmemCpy,NumTiles)
-    let t_dg_c = tmem_thr_copy.partition_d(&g_c_epi);
+    let t_dg_c = tmem_thr_copy.create_destination_view_for_thread(&g_c_epi);
 
     // (TmemCpy,NumTmemCpy)
     let t_dg_c0 = t_dg_c.slice((.., .., 0));
@@ -755,8 +757,8 @@ impl Fp16GemmWsConfig {
         if self.use_2cta_instrs { 2 } else { 1 }
     }
 
-    pub fn cta_group(&self) -> CtaGroup {
-        if self.use_2cta_instrs { CtaGroup::TWO } else { CtaGroup::ONE }
+    pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+        if self.use_2cta_instrs { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
     }
 
     /// 192 threads (four epilogue warps, an MMA and a TMA warp), 224 with the scheduler warp.
@@ -856,14 +858,14 @@ impl Fp16GemmWsConfig {
             //
             // Construct tiled MMA
             //
-            let op = MmaF16BF16Op::new(
+            let op = BlackwellMmaF16BF16Op::new(
                 IoDtype::DTYPE,
                 ACC_DTYPE,
                 cfg.mma_inst_shape_mnk,
                 cfg.cta_group(),
-                OperandSource::SMEM,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                TMEM_or_SMEM::SMEM,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
             );
             let tiled_mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
 
@@ -1189,13 +1191,13 @@ fn cluster_specific_kernel(
     // (bM, bN, RestM, RestN)
     let g_c = local_tile(args.m_c_mnl, (mma_tiler_mnk.0, mma_tiler_mnk.1), (.., ..));
 
-    let thr_mma = tiled_mma.get_slice(mma_tile_coord_v);
+    let thr_mma = tiled_mma.create_mma_thread_view(mma_tile_coord_v);
     // (MMA, MMA_M, MMA_K, RestM, RestK)
-    let t_cg_a = thr_mma.partition_a(&g_a);
+    let t_cg_a = thr_mma.create_thread_view_a(&g_a);
     // (MMA, MMA_N, MMA_K, RestN, RestK)
-    let t_cg_b = thr_mma.partition_b(&g_b);
+    let t_cg_b = thr_mma.create_thread_view_b(&g_b);
     // (MMA, MMA_M, MMA_N, RestM, RestN)
-    let t_cg_c = thr_mma.partition_c(&g_c);
+    let t_cg_c = thr_mma.create_thread_view_c(&g_c);
 
     // (MMA, MMA_M, MMA_K, STAGE)
     let t_cr_a = tiled_mma.make_fragment_a(s_a);

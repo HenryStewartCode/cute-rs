@@ -704,7 +704,8 @@ pub fn body_with<KV: KvElem>(
         let ldsm = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false });
         let ldsm_t = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: true });
         let half = if bf16 { DType::BF16 } else { DType::F16 };
-        let mma = make_tiled_mma(MmaF16BF16Op::new(half, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
+        let mma =
+            make_tiled_mma(PreHopperMmaF16BF16Op::new(half, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
 
         // A predicated 16-byte cp.async (zero-filled when off) from global vector `gvec`
         // of `src` to shared vector `svec`.

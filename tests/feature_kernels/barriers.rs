@@ -13,11 +13,11 @@ use super::*;
 pub fn named_barriers() -> Case {
     const N: usize = 256;
     let kernel = Kernel::builder("named_barriers").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(N));
-        let out = param_tensor::<u32>("out", Layout::row_major((N, 5)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(N));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((N, 5)));
         let t = thread_idx().x;
         let warp = warp_idx();
-        let smem = make_smem_tensor::<u32>(Layout::col_major(3 * N));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(3 * N));
         let x = xs.load(t);
         if_else(
             warp.lt(4),
@@ -99,12 +99,12 @@ pub fn named_barriers() -> Case {
 pub fn mbarriers_sm80() -> Case {
     const N: usize = 128;
     let kernel = Kernel::builder("mbarriers_sm80").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(N));
-        let out = param_tensor::<u32>("out", Layout::row_major((N, 3)));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(N));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(N));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((N, 3)));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(N));
         let t = thread_idx().x;
         let bar = alloc_smem::<u64>(1, 8);
-        let data = make_smem_tensor::<u32>(Layout::col_major(N));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(N));
         let misses = Var::new(Uint32::from(0u32));
         let spin = |parity: i32| {
             let missed = bounded_spin(&bar, Int32::from(parity));
@@ -165,8 +165,8 @@ pub fn cluster_barriers_sm90(grid: [u32; 3], cluster: [u32; 3]) -> Case {
         _ => "cluster_barriers_1x2x2",
     };
     let kernel = Kernel::builder(name).block_dim([N as u32, 1, 1]).build(move || {
-        let staged = param_tensor::<u32>("staged", Layout::col_major(3 * blocks * N));
-        let out = param_tensor::<u32>("out", Layout::row_major((blocks * N, 6)));
+        let staged = global_parameter_tensor::<u32>("staged", Layout::col_major(3 * blocks * N));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((blocks * N, 6)));
         let t = thread_idx().x;
         let (b, g) = (block_idx(), grid_dim());
         let linear = b.x + g.x * (b.y + g.y * b.z);
@@ -219,8 +219,8 @@ pub(super) fn launch_n(blocks: u32, threads: usize) -> LaunchConfig {
 /// value every lane of a warp loads from the same address.
 pub fn warp_helpers() -> Case {
     let kernel = Kernel::builder("warp_helpers").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, 4)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, 4)));
         let t = thread_idx().x;
         let w = warp_idx();
         out.store((t, 0), warpsize());
@@ -290,13 +290,13 @@ pub(super) fn check_no_spin_gave_up(gave_up: &[u32]) {
 pub fn cp_async_mbarrier() -> Case {
     const W: usize = HANDOFF_WORDS;
     let kernel = Kernel::builder("cp_async_mbarrier").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(3 * W));
-        let out = param_tensor::<u32>("out", Layout::col_major(4 * W));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(3 * W));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(4 * W));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let bars = alloc_smem::<u64>(3, 8);
-        let stages: Vec<Tensor<u32>> = (0..3).map(|_| make_smem_tensor::<u32>(Layout::col_major(W))).collect();
+        let stages: Vec<Tensor<u32>> = (0..3).map(|_| make_shared_memory_tensor::<u32>(Layout::col_major(W))).collect();
         if_(t.eq(0), || {
             for k in 0..3usize {
                 mbarrier_init(&bars.offset(k), 32);
@@ -318,8 +318,12 @@ pub fn cp_async_mbarrier() -> Case {
             if_else(
                 warp_idx().eq(0),
                 || {
-                    let thr = tiled.get_slice(lane);
-                    copy(&tiled, &thr.partition_s(&source), &thr.partition_d(stage));
+                    let thr = tiled.copy_thread_view(lane);
+                    copy(
+                        &tiled,
+                        &thr.create_source_view_for_thread(&source),
+                        &thr.create_destination_view_for_thread(stage),
+                    );
                     match handoff {
                         0 => cp_async_mbarrier_arrive_noinc(&bar),
                         1 => {
@@ -365,13 +369,13 @@ pub fn cp_async_mbarrier() -> Case {
 pub fn cp_async_consumer_first() -> Case {
     const W: usize = HANDOFF_WORDS;
     let kernel = Kernel::builder("cp_async_consumer_first").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(W));
-        let out = param_tensor::<u32>("out", Layout::col_major(W));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(W));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(W));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let bar = alloc_smem::<u64>(1, 8);
-        let stage = make_smem_tensor::<u32>(Layout::col_major(W));
+        let stage = make_shared_memory_tensor::<u32>(Layout::col_major(W));
         if_(t.eq(0), || mbarrier_init(&bar, 32));
         sync_threads();
         let missed = if_else_yield(
@@ -386,9 +390,13 @@ pub fn cp_async_consumer_first() -> Case {
             || {
                 let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
                 let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-                let thr = tiled.get_slice(lane);
+                let thr = tiled.copy_thread_view(lane);
                 let source = make_tensor(&src.ptr(), Layout::col_major(W));
-                copy(&tiled, &thr.partition_s(&source), &thr.partition_d(&stage));
+                copy(
+                    &tiled,
+                    &thr.create_source_view_for_thread(&source),
+                    &thr.create_destination_view_for_thread(&stage),
+                );
                 cp_async_mbarrier_arrive_noinc(&bar);
                 // Done with the copies before exiting, as CUDA requires.
                 cp_async_wait_all();
@@ -414,8 +422,8 @@ pub fn bulk_copy_producer_warp() -> Case {
     const WORDS: usize = 96;
     const ROUNDS: usize = 6;
     let kernel = Kernel::builder("bulk_copy_producer_warp").block_dim([128, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(ROUNDS * WORDS));
-        let out = param_tensor::<u32>("out", Layout::col_major(96));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(ROUNDS * WORDS));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(96));
         let t = thread_idx().x;
         let (full, empty) = (alloc_smem::<u64>(2, 8), alloc_smem::<u64>(2, 8));
         let stages = alloc_smem::<u32>(2 * WORDS, 128);
@@ -483,9 +491,9 @@ const PIPELINE_ITERS: usize = 6;
 pub fn cp_async_pipeline() -> Case {
     const W: usize = HANDOFF_WORDS;
     let kernel = Kernel::builder("cp_async_pipeline").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(PIPELINE_ITERS * W));
-        let out = param_tensor::<u32>("out", Layout::col_major(W));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(PIPELINE_ITERS * W));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(W));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let (full, empty) = (alloc_smem::<u64>(2, 8), alloc_smem::<u64>(2, 8));
@@ -516,8 +524,12 @@ pub fn cp_async_pipeline() -> Case {
                     // A fresh mbarrier counts the phase before its first as complete.
                     spin(empty.offset(stage), 1 - parity);
                     let source = make_tensor(&src.ptr().offset(IndexExpr::from(i) * W), Layout::col_major(W));
-                    let thr = tiled.get_slice(lane);
-                    copy(&tiled, &thr.partition_s(&source), &thr.partition_d(&buffer));
+                    let thr = tiled.copy_thread_view(lane);
+                    copy(
+                        &tiled,
+                        &thr.create_source_view_for_thread(&source),
+                        &thr.create_destination_view_for_thread(&buffer),
+                    );
                     cp_async_mbarrier_arrive_noinc(&full.offset(stage));
                 },
                 || {
@@ -557,9 +569,9 @@ const HANDOFF_BLOCK: usize = 256;
 pub fn consumer_first_named_barrier() -> Case {
     const N: usize = HANDOFF_BLOCK;
     let kernel = Kernel::builder("consumer_first_named_barrier").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(N / 2));
-        let out = param_tensor::<u32>("out", Layout::col_major(N / 2));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(N / 2));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(N / 2));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(N / 2));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(N / 2));
         let t = thread_idx().x;
         if_else(
             warp_idx().ge(4),
@@ -588,13 +600,13 @@ pub fn consumer_first_named_barrier() -> Case {
 /// The spin gives up after [`SPIN_LIMIT`] polls, and each thread stores whether it did.
 pub fn consumer_first_mbarrier() -> Case {
     let kernel = Kernel::builder("consumer_first_mbarrier").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let bar = alloc_smem::<u64>(1, 8);
-        let data = make_smem_tensor::<u32>(Layout::col_major(32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         if_(t.eq(0), || mbarrier_init(&bar, 32));
         sync_threads();
         let missed = if_else_yield(
@@ -634,13 +646,13 @@ const RING_ITERS: usize = 8;
 /// how many did in `gave_up`.
 pub fn mbarrier_ring() -> Case {
     let kernel = Kernel::builder("mbarrier_ring").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(RING_ITERS * 32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(RING_ITERS * 32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let (full, empty) = (alloc_smem::<u64>(2, 8), alloc_smem::<u64>(2, 8));
-        let stages = make_smem_tensor::<u32>(Layout::col_major(64));
+        let stages = make_shared_memory_tensor::<u32>(Layout::col_major(64));
         if_(t.eq(0), || {
             for s in 0..2usize {
                 mbarrier_init(&full.offset(s), 32);
@@ -702,13 +714,13 @@ fn bounded_try_spin(bar: &Ptr<u64>, parity: Int32) -> Boolean {
 /// warp 1 has stored its words and arrived, and then reads them.
 pub fn consumer_first_try_wait() -> Case {
     let kernel = Kernel::builder("consumer_first_try_wait").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(T));
         let t = thread_idx().x;
         let lane = t % 32;
         let bar = alloc_smem::<u64>(1, 8);
-        let data = make_smem_tensor::<u32>(Layout::col_major(32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         if_(t.eq(0), || mbarrier_init(&bar, 32));
         sync_threads();
         let missed = if_else_yield(

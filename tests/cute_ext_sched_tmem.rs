@@ -20,7 +20,7 @@ use cute_rs::experimental::{
 };
 use cute_rs::memory::compute_tmem_cols_from_layout;
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Ld32x32bOp, OperandSource, Repetition, St32x32bOp, make_tmem_copy};
+use cute_rs::tcgen05::{Ld32x32bOp, MmaNumberOfBlocksInvolved, Repetition, St32x32bOp, TMEM_or_SMEM, make_tmem_copy};
 use cute_rs::utils::{
     LayoutEnum, PersistentTileSchedulerParams, StaticPersistentGroupTileScheduler, create_initial_search_state,
 };
@@ -312,13 +312,13 @@ fn block_scaled_plan_check() {
     let mma = cute_rs::utils::sm100::make_blockscaled_trivial_tiled_mma(
         DType::F8E4M3FN,
         DType::F8E4M3FN,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         DType::F8E8M0FNU,
         32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 128),
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
     );
     let tiler = (128, 128, 128);
     let acc = mma.make_fragment_c::<f32>(&mma.partition_shape_c((128, 128))).layout().clone();
@@ -375,7 +375,7 @@ const CLC_THREADS: u32 = 96;
 /// Every warp records each tile it is handed (the CTA that ran it, plus 1) at `out[tile][warp]`.
 fn clc_kernel(stages: usize) -> Kernel {
     Kernel::builder("cute_ext_sched_clc").block_dim([CLC_THREADS, 1, 1]).target(Arch::Sm100a).build(move || {
-        let out = param_tensor::<i32>("out", Layout::row_major((CLC_TILES, 3)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((CLC_TILES, 3)));
         let resp = make_smem_tensor_aligned::<i32>(Layout::col_major(4 * stages), 16);
         let pipe = CLCPipeline::create(stages, CLC_THREADS as i32, &resp);
         assert_eq!(pipe.raw_pipeline().class(), PipelineClass::ClcFetchAsync);
@@ -471,9 +471,9 @@ fn group_tiles() -> Vec<(i32, i32, i32)> {
 fn grouped_kernel() -> Kernel {
     let total = group_tiles().len();
     Kernel::builder("cute_ext_sched_grouped").block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
-        let shapes = param_tensor::<i32>("shapes", Layout::row_major((GROUPS.len(), 4)));
-        let out = param_tensor::<i32>("out", Layout::row_major((SCHED_CTAS as usize, MAX_TILES, 3, FIELDS)));
-        let slots = make_smem_tensor::<i32>(Layout::row_major((2, FIELDS)));
+        let shapes = global_parameter_tensor::<i32>("shapes", Layout::row_major((GROUPS.len(), 4)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((SCHED_CTAS as usize, MAX_TILES, 3, FIELDS)));
+        let slots = make_shared_memory_tensor::<i32>(Layout::row_major((2, FIELDS)));
         // The scheduler warp's 32 threads commit; each consumer warp releases once.
         let pipe = GroupedGemmSchedulerPipeline::create(2, 32, 3);
         assert_eq!(pipe.raw_pipeline().class(), PipelineClass::Async);
@@ -650,7 +650,7 @@ fn codecs() -> [B32PayloadCodec; 3] {
 /// CTA_PAIR_PEER_LOCALE pipeline: warp 0 sends, warp 1 receives and writes the decoded fields.
 fn mailbox_kernel() -> Kernel {
     Kernel::builder("cute_ext_sched_mailbox").block_dim([64, 1, 1]).target(Arch::Sm100a).build(|| {
-        let out = param_tensor::<i32>("out", Layout::row_major((2, ROUNDS as usize, MAIL_WORDS)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((2, ROUNDS as usize, MAIL_WORDS)));
         let mail = Mail::allocate();
         let [c16, c8, c4] = codecs();
         let boxes = [
@@ -798,8 +798,8 @@ fn acc_plan(capacity: usize) -> AccumulatorBufferingPlan {
 /// tile to `output`.
 fn acc_kernel(plan: AccumulatorBufferingPlan, drain: Drain) -> Kernel {
     Kernel::builder("cute_ext_sched_acc").block_dim([256, 1, 1]).target(Arch::Sm100a).build(move || {
-        let input = param_tensor::<f32>("input", Layout::row_major((ACC_ROUNDS, 128, ACC_N)));
-        let output = param_tensor::<f32>("output", Layout::row_major((ACC_ROUNDS, 128, ACC_N)));
+        let input = global_parameter_tensor::<f32>("input", Layout::row_major((ACC_ROUNDS, 128, ACC_N)));
+        let output = global_parameter_tensor::<f32>("output", Layout::row_major((ACC_ROUNDS, 128, ACC_N)));
         let buf = experimental::allocate::<f32>(AddressSpace::Tmem, plan.storage_layout().clone(), 32);
         let pipe = GenericPipeline::create(Sm100CopyR2t, Sm100CopyT2r, 128, 128, plan.synchronization_depth(), None);
         let tile_of = |view: &Tensor<f32>| {
@@ -815,10 +815,10 @@ fn acc_kernel(plan: AccumulatorBufferingPlan, drain: Drain) -> Kernel {
                     let tile = tile_of(&view);
                     let src = input.slice((r, .., ..));
                     let st = make_tmem_copy(&make_copy_atom::<f32>(St32x32bOp::new(Repetition::X32)), &tile);
-                    let thr = st.get_slice(t);
-                    let frag = make_fragment_like::<f32, _>(&thr.partition_s(&src));
-                    basic_copy(&thr.partition_s(&src), &frag);
-                    copy(&st, &frag, &thr.partition_d(&tile));
+                    let thr = st.copy_thread_view(t);
+                    let frag = make_fragment_like::<f32, _>(&thr.create_source_view_for_thread(&src));
+                    basic_copy(&thr.create_source_view_for_thread(&src), &frag);
+                    copy(&st, &frag, &thr.create_destination_view_for_thread(&tile));
                     p.producer_commit_and_advance(false, false);
                     p
                 });
@@ -840,9 +840,9 @@ fn acc_kernel(plan: AccumulatorBufferingPlan, drain: Drain) -> Kernel {
                         let sub = make_tensor(tile.ptr().offset(j * SUB as i32), sub_l);
                         let dsub = make_tensor(dst.ptr().offset(j * SUB as i32), Layout::new((128, SUB), (ACC_N, 1)));
                         let ld = make_tmem_copy(&make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X8)), &sub);
-                        let thr = ld.get_slice(ct);
-                        let frag = make_fragment_like::<f32, _>(&thr.partition_d(&dsub));
-                        copy(&ld, &thr.partition_s(&sub), &frag);
+                        let thr = ld.copy_thread_view(ct);
+                        let frag = make_fragment_like::<f32, _>(&thr.create_destination_view_for_thread(&dsub));
+                        copy(&ld, &thr.create_source_view_for_thread(&sub), &frag);
                         match drain {
                             Drain::Planned => {
                                 d.after_t2r(o);
@@ -853,7 +853,7 @@ fn acc_kernel(plan: AccumulatorBufferingPlan, drain: Drain) -> Kernel {
                             Drain::EarlyForward => {}
                         }
                         fence_view_async_tmem_load();
-                        basic_copy(&frag, &thr.partition_d(&dsub));
+                        basic_copy(&frag, &thr.create_destination_view_for_thread(&dsub));
                     }
                     d.into_pipeline()
                 });

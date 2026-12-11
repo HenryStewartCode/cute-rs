@@ -102,7 +102,7 @@ fn copy_args_are_checked_when_the_kernel_is_built() {
     );
     expect_build_panic(
         || {
-            let x = param_tensor::<f32>("x", Layout::col_major(4));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(4));
             let y = make_fragment::<f32>(4);
             let mbar = alloc_smem::<u64>(1, 8);
             let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
@@ -153,7 +153,7 @@ fn copy_args_are_checked_when_the_kernel_is_built() {
         move || {
             let s = smem();
             let (atom, ts, _) = tma_setup(&s);
-            let a = param_tensor::<F16>("b", Layout::new((64, 64), (64, 1)));
+            let a = global_parameter_tensor::<F16>("b", Layout::new((64, 64), (64, 1)));
             let mbar = alloc_smem::<u64>(1, 8);
             copy_with(&atom, &a.group_modes(0, 2), &ts, CopyArgs::new().tma_bar_ptr(&mbar));
         },
@@ -183,7 +183,7 @@ fn copy_args_are_checked_when_the_kernel_is_built() {
     expect_build_panic(
         move || {
             let (atom, ts, tg) = tma_setup(&smem());
-            let idx = param_tensor::<i32>("idx", Layout::col_major(64));
+            let idx = global_parameter_tensor::<i32>("idx", Layout::col_major(64));
             let mbar = alloc_smem::<u64>(1, 8);
             copy_aux(&atom, (&tg, &[AuxOperand::from(&idx)]), (&ts, &[]), CopyArgs::new().tma_bar_ptr(&mbar));
         },
@@ -199,8 +199,8 @@ fn copy_args_are_checked_when_the_kernel_is_built() {
     );
     expect_build_panic(
         || {
-            let x = param_tensor::<f32>("x", Layout::col_major((4, 4)));
-            let y = param_tensor::<f32>("y", Layout::col_major((4, 4)));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major((4, 4)));
+            let y = global_parameter_tensor::<f32>("y", Layout::col_major((4, 4)));
             copy_with(
                 &make_copy_atom::<f32>(CopyOp::Universal { bits: 128 }),
                 &x,
@@ -243,13 +243,13 @@ enum Misuse {
 fn misuse_kernel(misuse: Misuse) -> Kernel {
     Kernel::builder("tma_misuse").block_dim([128, 1, 1]).build(move || {
         let off = param_scalar::<i32>("off");
-        let out = param_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
         let s = match misuse {
             Misuse::SwizzleMisaligned => {
                 // The mbarrier first: the tile then starts at byte 128, 128-byte but not
                 // 1024-byte aligned.
                 let _first = alloc_smem::<u64>(2, 8);
-                make_smem_tensor::<F16>(sw128_tile())
+                make_shared_memory_tensor::<F16>(sw128_tile())
             }
             Misuse::Misaligned | Misuse::PastAllocation => {
                 let buf = make_smem_tensor_aligned::<F16>(Layout::col_major(4096 + 256), 1024);
@@ -351,7 +351,7 @@ fn tma_desc_ptr_overrides_the_descriptor() {
         let s = make_smem_tensor_aligned::<F16>(sw128_tile(), 1024);
         let (atom, ts, tg) = tma_setup(&s);
         let b = param_tensor_aligned::<F16>("b", Layout::new((64, 64), (64, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
         let (atom_b, _) = cpasync::make_tiled_tma_atom(g2s, &b, sw128_tile(), (64, 64), 1).into();
         let desc_b = atom_b.tma_info().unwrap().descriptor().get_ptr();
@@ -420,8 +420,8 @@ fn double_issue_is_reported_under_every_schedule() {
 #[test]
 fn copy_if_takes_one_flag_per_application() {
     let kernel = Kernel::builder("pred_per_application").block_dim([1, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(16));
-        let y = param_tensor::<f32>("y", Layout::col_major(16));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(16));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(16));
         let p = make_fragment::<bool>(4);
         for a in 0..4 {
             p.store(a, Boolean::from(a % 2 == 0));
@@ -446,8 +446,8 @@ fn copy_if_takes_one_flag_per_application() {
 fn unroll_factor_loops_over_memory_rest_modes() {
     let kernel = Kernel::builder("unrolled_copy").block_dim([1, 1, 1]).build(|| {
         let n = param_extent("n", 1);
-        let x = param_tensor::<f32>("x", Layout::col_major((4, n)));
-        let y = param_tensor::<f32>("y", Layout::col_major((4, n)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((4, n)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((4, n)));
         let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
         copy_with(&atom, &x, &y, CopyArgs::new().unroll_factor(2));
     });
@@ -461,8 +461,8 @@ fn unroll_factor_loops_over_memory_rest_modes() {
     kernel.simulate(LaunchConfig::new([1, 1, 1], [1, 1, 1]), &mut args).unwrap();
     assert_eq!(args[2].to_vec::<f32>(), (0..4 * n).map(|i| i as f32).collect::<Vec<_>>());
     let fragment = Kernel::builder("unrolled_fragment").block_dim([1, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((4, 3)));
-        let y = param_tensor::<f32>("y", Layout::col_major((4, 3)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((4, 3)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((4, 3)));
         let f = make_fragment::<f32>((4, 3));
         let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
         copy_with(&atom, &x, &f, CopyArgs::new().unroll_factor(2));
@@ -482,14 +482,14 @@ fn unroll_factor_loops_over_memory_rest_modes() {
 #[test]
 fn mma_fields_are_loop_carried() {
     let kernel = Kernel::builder("mma_fields").block_dim([1, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(6));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(6));
         let atom = make_mma_atom(warpgroup::MmaF16BF16Op::new(
             DType::F16,
             DType::F32,
             (64, 8),
             warpgroup::OperandSource::SMEM,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
         ));
         let mut mma = make_tiled_mma(atom, Layout::col_major((1, 1, 1)));
         assert_eq!(mma.fields(), &[MmaField::ACCUMULATE]);
@@ -511,14 +511,14 @@ fn mma_fields_are_loop_carried() {
     assert_eq!(args[0].to_vec::<i32>(), vec![0, 0, 1, 1, 1, 10]);
     expect_build_panic(
         || {
-            let mut mma = make_tiled_mma(make_mma_atom(MmaKind::M16N8K16F32F16), Layout::col_major((1, 1, 1)));
+            let mut mma = make_tiled_mma(make_mma_atom(PreHopperMmaKind::M16N8K16F32F16), Layout::col_major((1, 1, 1)));
             mma.set(MmaField::ACCUMULATE, true);
         },
         &["Field.ACCUMULATE is not one of its fields", "it has no runtime fields"],
     );
     expect_build_panic(
         || {
-            let atom = make_mma_atom(MmaKind::M16N8K16F32F16).__admit_fields_for_tests(&[MmaField::SFA]);
+            let atom = make_mma_atom(PreHopperMmaKind::M16N8K16F32F16).__admit_fields_for_tests(&[MmaField::SFA]);
             let _ = atom.get(MmaField::SFA);
         },
         &["are not supported"],

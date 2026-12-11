@@ -25,8 +25,8 @@ fn one_warp() -> LaunchConfig {
 /// with `kind` over `map`, and stores its `n_out` results.
 fn reduce_kernel(map: Layout, kind: OperationType, n_in: usize, n_out: usize, max: bool) -> Kernel {
     Kernel::builder("warp_reduce").block_dim([32, 1, 1]).build(move || {
-        let input = param_tensor::<i32>("input", Layout::row_major((32, n_in)));
-        let output = param_tensor::<i32>("output", Layout::row_major((32, n_out)));
+        let input = global_parameter_tensor::<i32>("input", Layout::row_major((32, n_in)));
+        let output = global_parameter_tensor::<i32>("output", Layout::row_major((32, n_out)));
         let lane = thread_idx().x;
         let x = make_fragment::<i32>(n_in);
         let y = make_fragment::<i32>(n_out);
@@ -117,10 +117,10 @@ fn warp_reduce_swap_shuffle_matches_rust() {
 #[test]
 fn elementwise_matches_rust() {
     let kernel = Kernel::builder("elementwise").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::row_major((32, 4)));
-        let b = param_tensor::<i32>("b", Layout::row_major((32, 4)));
-        let c = param_tensor::<f32>("c", Layout::row_major((32, 4)));
-        let d = param_tensor::<i32>("d", Layout::row_major((32, 4)));
+        let a = global_parameter_tensor::<f32>("a", Layout::row_major((32, 4)));
+        let b = global_parameter_tensor::<i32>("b", Layout::row_major((32, 4)));
+        let c = global_parameter_tensor::<f32>("c", Layout::row_major((32, 4)));
+        let d = global_parameter_tensor::<i32>("d", Layout::row_major((32, 4)));
         let t = thread_idx().x;
         let (a, b, c, d) = (a.slice((t, ..)), b.slice((t, ..)), c.slice((t, ..)), d.slice((t, ..)));
         // Register outputs not yet written read as zero; then a memory output's current value.
@@ -151,13 +151,13 @@ fn elementwise_matches_rust() {
 #[test]
 fn dot_with_a_bare_atom_matches_rust() {
     let kernel = Kernel::builder("dot").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<F16>("a", Layout::row_major((16, 8)));
-        let b = param_tensor::<F16>("b", Layout::row_major((8, 8)));
-        let d = param_tensor::<f32>("d", Layout::row_major((16, 8)));
-        let atom = make_mma_atom(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 8)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((16, 8)));
+        let b = global_parameter_tensor::<F16>("b", Layout::row_major((8, 8)));
+        let d = global_parameter_tensor::<f32>("d", Layout::row_major((16, 8)));
+        let atom = make_mma_atom(PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 8)));
         let tiled = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
-        let thr = tiled.get_slice(thread_idx().x);
-        let (ga, gb, gd) = (thr.partition_a(&a), thr.partition_b(&b), thr.partition_c(&d));
+        let thr = tiled.create_mma_thread_view(thread_idx().x);
+        let (ga, gb, gd) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b), thr.create_thread_view_c(&d));
         let (ra, rb, rc) =
             (make_fragment_like::<F16, _>(&ga), make_fragment_like::<F16, _>(&gb), make_fragment_like::<f32, _>(&gd));
         basic_copy(&ga, &ra);
@@ -186,8 +186,8 @@ fn dot_with_a_bare_atom_matches_rust() {
 /// from and to global memory are predicated by its shape.
 fn smem_round_trip(rows: usize) -> Kernel {
     Kernel::builder("smem_round_trip").block_dim([32, 1, 1]).build(move || {
-        let src = param_tensor::<f32>("src", Layout::row_major((rows, 32)));
-        let dst = param_tensor::<f32>("dst", Layout::row_major((rows, 32)));
+        let src = global_parameter_tensor::<f32>("src", Layout::row_major((rows, 32)));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::row_major((rows, 32)));
         let tile = Tiler::from(&IntTuple::from((8, 32)));
         let blk = block_idx().x;
         let g_src = local_tile(&src, tile.clone(), (blk, 0));
@@ -229,8 +229,8 @@ fn smem_allocate_partition_and_predicated_copies() {
 /// `tcgen05.st`/`tcgen05.ld`.
 fn tmem_pool_kernel() -> Kernel {
     Kernel::builder("cute_ext_tmem_pool").block_dim([128, 1, 1]).target(Arch::Sm100a).build(|| {
-        let input = param_tensor::<f32>("input", Layout::new((128, 48), (48, 1)));
-        let output = param_tensor::<f32>("output", Layout::new((128, 48), (48, 1)));
+        let input = global_parameter_tensor::<f32>("input", Layout::new((128, 48), (48, 1)));
+        let output = global_parameter_tensor::<f32>("output", Layout::new((128, 48), (48, 1)));
         let t = thread_idx().x;
         let ta = experimental::allocate::<f32>(AddressSpace::Tmem, Layout::new((128, 32), (1 << 16, 1)), 32);
         let tb = experimental::allocate::<f32>(AddressSpace::Tmem, Layout::new((128, 16), (1 << 16, 1)), 32);
@@ -240,17 +240,17 @@ fn tmem_pool_kernel() -> Kernel {
         };
         for (tm, (src, dst), reps) in [(&ta, cols(0, 32), Repetition::X32), (&tb, cols(32, 16), Repetition::X16)] {
             let st = make_tmem_copy(&make_copy_atom::<f32>(St32x32bOp::new(reps)), tm);
-            let st_thr = st.get_slice(t);
-            let frag = make_fragment_like::<f32, _>(&st_thr.partition_s(&src));
-            basic_copy(&st_thr.partition_s(&src), &frag);
-            copy(&st, &frag, &st_thr.partition_d(tm));
+            let st_thr = st.copy_thread_view(t);
+            let frag = make_fragment_like::<f32, _>(&st_thr.create_source_view_for_thread(&src));
+            basic_copy(&st_thr.create_source_view_for_thread(&src), &frag);
+            copy(&st, &frag, &st_thr.create_destination_view_for_thread(tm));
             fence_view_async_tmem_store();
             let ld = make_tmem_copy(&make_copy_atom::<f32>(Ld32x32bOp::new(reps)), tm);
-            let ld_thr = ld.get_slice(t);
-            let back = make_fragment_like::<f32, _>(&ld_thr.partition_d(&dst));
-            copy(&ld, &ld_thr.partition_s(tm), &back);
+            let ld_thr = ld.copy_thread_view(t);
+            let back = make_fragment_like::<f32, _>(&ld_thr.create_destination_view_for_thread(&dst));
+            copy(&ld, &ld_thr.create_source_view_for_thread(tm), &back);
             fence_view_async_tmem_load();
-            basic_copy(&back, &ld_thr.partition_d(&dst));
+            basic_copy(&back, &ld_thr.create_destination_view_for_thread(&dst));
         }
     })
 }
@@ -337,8 +337,10 @@ fn diagnostics() {
 
     let msg = build_panic(|| {
         Kernel::build("k", || {
-            let mma =
-                make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 8)), Layout::col_major((1, 1, 1)));
+            let mma = make_tiled_mma(
+                PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 8)),
+                Layout::col_major((1, 1, 1)),
+            );
             let a = make_fragment::<F16>(((2, 2), 2, 1));
             let b = make_fragment::<F16>((2, 1, 1));
             let c = make_fragment::<f32>(((2, 2), 1, 1));
@@ -349,7 +351,7 @@ fn diagnostics() {
 
     let msg = build_panic(|| {
         Kernel::build("k", || {
-            let x = param_tensor::<f32>("x", Layout::col_major((40, 4)));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major((40, 4)));
             let lost = coalesce(&local_tile(&x, Tiler::from(&IntTuple::from((32, 4))), (1, 0)));
             let r = make_fragment::<f32>(128);
             experimental::copy(&lost, &r, &make_copy_atom::<f32>(CopyOp::Universal { bits: 32 }));
@@ -413,7 +415,7 @@ fn view_ops_on_global_tensors_report_the_callers_line() {
     for (what, f) in cases {
         let (msg, at) = panic_location(|| {
             Kernel::build("k", || {
-                let t = param_tensor::<f32>("t", Layout::new((6, 8), (8, 1)));
+                let t = global_parameter_tensor::<f32>("t", Layout::new((6, 8), (8, 1)));
                 f(&t);
             });
         });

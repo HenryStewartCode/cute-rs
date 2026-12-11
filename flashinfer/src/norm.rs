@@ -239,7 +239,7 @@ fn kernel_of<T: Numeric>(dtype: Dtype, variant: Variant, num_warps: usize) -> Ke
             let stash = smem.offset(smem_head(num_warps) as i32);
             (smem, Some(stash))
         } else {
-            (make_smem_tensor::<f32>(Layout::col_major(32)).ptr(), None)
+            (make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr(), None)
         };
 
         // Pass 1: the sum of squares.
@@ -501,7 +501,7 @@ fn kernel_rows_of<T: Numeric>(dtype: Dtype, variant: Variant, tpr: usize, thread
         let total = if wpr == 1 {
             sum
         } else {
-            let red = make_smem_tensor::<f32>(Layout::col_major(rows * wpr)).ptr();
+            let red = make_shared_memory_tensor::<f32>(Layout::col_major(rows * wpr)).ptr();
             let (warp, l) = (lane >> 5, lane & 31);
             if_(l.eq(0), || red.store_at(row_in_block * wpr as i32 + warp, sum));
             sync_threads();
@@ -751,7 +751,7 @@ fn layernorm_rows_of<T: Numeric>(dtype: Dtype, tpr: usize, threads: usize, nvb: 
             if wpr == 1 {
                 return sum;
             }
-            let red = make_smem_tensor::<f32>(Layout::col_major(rows * wpr)).ptr();
+            let red = make_shared_memory_tensor::<f32>(Layout::col_major(rows * wpr)).ptr();
             let (warp, l) = (lane >> 5, lane & 31);
             if_(l.eq(0), || red.store_at(row_in_block * wpr as i32 + warp, sum));
             sync_threads();

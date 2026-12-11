@@ -17,8 +17,8 @@
 
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF16BF16Op, OperandSource, Pack, Repetition, SmemLayoutAtomKind,
-    make_tmem_copy,
+    self, BlackwellMmaF16BF16Op, Field, Ld16x32bx2Op, Ld32x32bOp, MmaNumberOfBlocksInvolved,
+    MmaSharedMemoryLayoutPattern, Pack, Repetition, TMEM_or_SMEM, make_tmem_copy,
 };
 
 /// K of the single-tile kernels: four k-blocks of 16.
@@ -33,9 +33,9 @@ struct Faults {
     divergent_gemm: bool,
 }
 
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<T>(kind);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -43,17 +43,26 @@ fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> 
 }
 
 /// An `(mn, k)` operand in global memory, row-major (K-major) or column-major (MN-major).
-fn global_layout(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> Layout {
-    if kind.major_mode() == OperandMajorMode::K { Layout::new((mn, k), (k, 1)) } else { Layout::new((mn, k), (1, mn)) }
+fn global_layout(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> Layout {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
+        Layout::new((mn, k), (k, 1))
+    } else {
+        Layout::new((mn, k), (1, mn))
+    }
 }
 
-fn umma_op<T: Numeric, C: Numeric>(m: usize, n: usize, a: SmemLayoutAtomKind, b: SmemLayoutAtomKind) -> TiledMma {
-    let op = MmaF16BF16Op::new(
+fn umma_op<T: Numeric, C: Numeric>(
+    m: usize,
+    n: usize,
+    a: MmaSharedMemoryLayoutPattern,
+    b: MmaSharedMemoryLayoutPattern,
+) -> TiledMma {
+    let op = BlackwellMmaF16BF16Op::new(
         T::DTYPE,
         C::DTYPE,
         (m, n),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
         a.major_mode(),
         b.major_mode(),
     );
@@ -98,9 +107,9 @@ fn epilogue<C: Numeric>(acc: &Tensor<C>, c: &Tensor<C>, m: usize, n: usize) {
     let tile = make_tensor(acc.ptr(), Layout::from_modes([block.mode(0), block.mode(1)]));
     if m == 128 {
         let tiled = make_tmem_copy(&op(n), &tile);
-        let thr = tiled.get_slice(t);
-        let src = thr.partition_s(&tile);
-        let dst = thr.partition_d(c);
+        let thr = tiled.copy_thread_view(t);
+        let src = thr.create_source_view_for_thread(&tile);
+        let dst = thr.create_destination_view_for_thread(c);
         let frag = make_fragment_like::<C, _>(&dst);
         copy(&tiled, &src, &frag);
         fence_view_async_tmem_load();
@@ -135,14 +144,14 @@ fn tile_kernel<T: Numeric, C: Numeric>(
     name: &'static str,
     m: usize,
     n: usize,
-    a_kind: SmemLayoutAtomKind,
-    b_kind: SmemLayoutAtomKind,
+    a_kind: MmaSharedMemoryLayoutPattern,
+    b_kind: MmaSharedMemoryLayoutPattern,
     faults: Faults,
 ) -> Kernel {
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         let a = param_tensor_aligned::<T>("a", global_layout(a_kind, m, K), 16);
         let b = param_tensor_aligned::<T>("b", global_layout(b_kind, n, K), 16);
-        let c = param_tensor::<C>("c", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<C>("c", Layout::new((m, n), (n, 1)));
         let mma = umma_op::<T, C>(m, n, a_kind, b_kind);
         let sa = make_smem_tensor_aligned::<T>(operand_layout::<T>(a_kind, m, K), 1024);
         let sb = make_smem_tensor_aligned::<T>(operand_layout::<T>(b_kind, n, K), 1024);
@@ -160,8 +169,9 @@ fn tile_kernel<T: Numeric, C: Numeric>(
         mbarrier_init_fence();
         sync_threads();
         let tmem_ptr = retrieve_tmem_ptr::<C>(16, &slot);
-        let thr = mma.get_slice(0);
-        let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
+        let thr = mma.create_mma_thread_view(0);
+        let (fa, fb) =
+            (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
         let acc_shape = mma.partition_shape_c((m, n));
         let acc = make_tensor(tmem_ptr.clone(), mma.make_fragment_c::<C>(&acc_shape).layout().clone());
         let issue = {
@@ -173,7 +183,7 @@ fn tile_kernel<T: Numeric, C: Numeric>(
                     gemm(&mma, &acc, &fa.slice((.., .., kb)), &fb.slice((.., .., kb)), &acc);
                     mma.set(Field::ACCUMULATE, true);
                 }
-                if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+                if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
             }
         };
         if faults.divergent_gemm {
@@ -270,8 +280,8 @@ fn run_tile<T: HostFloat, C: HostFloat>(
     name: &'static str,
     m: usize,
     n: usize,
-    a_kind: SmemLayoutAtomKind,
-    b_kind: SmemLayoutAtomKind,
+    a_kind: MmaSharedMemoryLayoutPattern,
+    b_kind: MmaSharedMemoryLayoutPattern,
 ) {
     let kernel = tile_kernel::<T, C>(name, m, n, a_kind, b_kind, Faults::default());
     let (av, bv) = (small_ints(m * K, 1 + m as u64), small_ints(n * K, 7 + n as u64));
@@ -282,8 +292,8 @@ fn run_tile<T: HostFloat, C: HostFloat>(
         .simulate_all_orders(LaunchConfig::new([1, 1, 1], [128, 1, 1]), &mut args, &SimOptions::default())
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(report.tcgen05_mma_instructions, (K / 16) as u64, "{name}");
-    let a_mn = a_kind.major_mode() == OperandMajorMode::MN;
-    let b_mn = b_kind.major_mode() == OperandMajorMode::MN;
+    let a_mn = a_kind.major_mode() == MN_Major_Or_K_Major::MN_Major;
+    let b_mn = b_kind.major_mode() == MN_Major_Or_K_Major::MN_Major;
     let at_a = |r: usize, k: usize| if a_mn { av[k * m + r] } else { av[r * K + k] };
     let at_b = |r: usize, k: usize| if b_mn { bv[k * n + r] } else { bv[r * K + k] };
     let want = reference::<C>(at_a, at_b, m, n, K);
@@ -295,11 +305,11 @@ fn run_tile<T: HostFloat, C: HostFloat>(
 
 #[test]
 fn umma_tiles_match_the_rust_reference() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     run_tile::<F16, f32>("umma_128_f16_f32_ksw128_ksw128", 128, 128, K_SW128, K_SW128);
     run_tile::<BF16, f32>("umma_128_bf16_f32_mnsw128_mnsw64", 128, 128, MN_SW128, MN_SW64);
-    run_tile::<F16, F16>("umma_128_f16_f16_kinter_mninter", 128, 128, K_INTER, MN_INTER);
-    run_tile::<BF16, f32>("umma_128_bf16_f32_mninter_kinter", 128, 128, MN_INTER, K_INTER);
+    run_tile::<F16, F16>("umma_128_f16_f16_kinter_mninter", 128, 128, K_NO_SW_INTERLEAVED, MN_NO_SW_INTERLEAVED);
+    run_tile::<BF16, f32>("umma_128_bf16_f32_mninter_kinter", 128, 128, MN_NO_SW_INTERLEAVED, K_NO_SW_INTERLEAVED);
     run_tile::<F16, f32>("umma_64_f16_f32_ksw32_mnsw32", 64, 64, K_SW32, MN_SW32);
     run_tile::<BF16, f32>("umma_64_bf16_f32_mnsw64_ksw64", 64, 64, MN_SW64, K_SW64);
     run_tile::<F16, F16>("umma_64_f16_f16_ksw64_mnsw128", 64, 64, K_SW64, MN_SW128);
@@ -312,7 +322,7 @@ fn umma_tiles_match_the_rust_reference() {
 #[test]
 #[should_panic(expected = "is for MN-major operands of 32-bit elements")]
 fn the_32_byte_atomicity_swizzle_refuses_16_bit_operands() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     tile_kernel::<BF16, f32>("umma_refused", 64, 64, MN_SW128_32B, K_SW64, Faults::default());
 }
 
@@ -324,10 +334,10 @@ fn double_buffer_kernel() -> Kernel {
     const KT: usize = 128;
     const KS: usize = 32;
     Kernel::builder("umma_double_buffer").block_dim([128, 1, 1]).target(Arch::Sm100a).build(|| {
-        use SmemLayoutAtomKind::K_SW64;
+        use MmaSharedMemoryLayoutPattern::K_SW64;
         let a = param_tensor_aligned::<F16>("a", Layout::new((128, KT), (KT, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((128, KT), (KT, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((128, 128), (128, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((128, 128), (128, 1)));
         let mma = umma_op::<F16, f32>(128, 128, K_SW64, K_SW64);
         let stages: Vec<(Tensor<F16>, Tensor<F16>)> = (0..2)
             .map(|_| {
@@ -350,7 +360,7 @@ fn double_buffer_kernel() -> Kernel {
         mbarrier_init_fence();
         sync_threads();
         let tmem_ptr = retrieve_tmem_ptr::<f32>(16, &slot);
-        let thr = mma.get_slice(0);
+        let thr = mma.create_mma_thread_view(0);
         let acc = make_tensor(
             tmem_ptr.clone(),
             mma.make_fragment_c::<f32>(&mma.partition_shape_c((128, 128))).layout().clone(),
@@ -371,7 +381,10 @@ fn double_buffer_kernel() -> Kernel {
             fill(&gb, sb, 128, KS);
             fence_view_async_shared();
             sync_threads();
-            let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(sa)), mma.make_fragment_b(&thr.partition_b(sb)));
+            let (fa, fb) = (
+                mma.make_fragment_a(&thr.create_thread_view_a(sa)),
+                mma.make_fragment_b(&thr.create_thread_view_b(sb)),
+            );
             let issue = {
                 let (m2, acc, full) = (mma.clone(), acc.clone(), full.clone());
                 move || {
@@ -380,9 +393,9 @@ fn double_buffer_kernel() -> Kernel {
                         gemm(&m2, &acc, &fa.slice((.., .., kb)), &fb.slice((.., .., kb)), &acc);
                         m2.set(Field::ACCUMULATE, true);
                     }
-                    if_(elect_one(), || tcgen05::commit(&bar, None, CtaGroup::ONE));
+                    if_(elect_one(), || tcgen05::commit(&bar, None, MmaNumberOfBlocksInvolved::ONE));
                     if chunk == KT / KS - 1 {
-                        if_(elect_one(), || tcgen05::commit(&full, None, CtaGroup::ONE));
+                        if_(elect_one(), || tcgen05::commit(&full, None, MmaNumberOfBlocksInvolved::ONE));
                     }
                 }
             };
@@ -416,7 +429,7 @@ fn umma_double_buffer_matches_the_rust_reference() {
 
 /// The simulator's report for a 128x64 f16->f32 tile kernel with `faults`.
 fn report_for(faults: Faults) -> String {
-    use SmemLayoutAtomKind::K_SW128;
+    use MmaSharedMemoryLayoutPattern::K_SW128;
     let kernel = tile_kernel::<F16, f32>("umma_misuse", 128, 64, K_SW128, K_SW128, faults);
     let (a, b) = (vec![F16::from_f32(1.0); 128 * K], vec![F16::from_f32(1.0); 64 * K]);
     let mut args = vec![KernelArg::buffer(&a), KernelArg::buffer(&b), KernelArg::buffer(&vec![0f32; 128 * 64])];
@@ -464,34 +477,41 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
 
 #[test]
 fn illegal_operations_panic_when_built() {
-    use OperandMajorMode::{K as KM, MN};
+    use MN_Major_Or_K_Major::{K_Major as KM, MN_Major};
     let new = |ab, acc, shape: (usize, usize), cg, src, a| {
         move || {
-            MmaF16BF16Op::new(ab, acc, shape, cg, src, a, KM);
+            BlackwellMmaF16BF16Op::new(ab, acc, shape, cg, src, a, KM);
         }
     };
-    let src = OperandSource::SMEM;
-    let e = panic_text(new(DType::F16, DType::F32, (96, 64), CtaGroup::ONE, src, KM));
+    let src = TMEM_or_SMEM::SMEM;
+    let e = panic_text(new(DType::F16, DType::F32, (96, 64), MmaNumberOfBlocksInvolved::ONE, src, KM));
     assert!(e.contains("M is 96"), "{e}");
-    let e = panic_text(new(DType::F16, DType::F32, (128, 12), CtaGroup::ONE, src, KM));
+    let e = panic_text(new(DType::F16, DType::F32, (128, 12), MmaNumberOfBlocksInvolved::ONE, src, KM));
     assert!(e.contains("N is 12"), "{e}");
-    let e = panic_text(new(DType::BF16, DType::F16, (128, 64), CtaGroup::ONE, src, KM));
+    let e = panic_text(new(DType::BF16, DType::F16, (128, 64), MmaNumberOfBlocksInvolved::ONE, src, KM));
     assert!(e.contains("Float32 only"), "{e}");
-    let e = panic_text(new(DType::F32, DType::F32, (128, 64), CtaGroup::ONE, src, KM));
+    let e = panic_text(new(DType::F32, DType::F32, (128, 64), MmaNumberOfBlocksInvolved::ONE, src, KM));
     assert!(e.contains("ab_dtype"), "{e}");
     // A CTA pair's N goes in steps of 16, and its A is in shared memory.
-    let e = panic_text(new(DType::F16, DType::F32, (256, 24), CtaGroup::TWO, src, KM));
+    let e = panic_text(new(DType::F16, DType::F32, (256, 24), MmaNumberOfBlocksInvolved::TWO, src, KM));
     assert!(e.contains("N is 24") && e.contains("multiple of 16"), "{e}");
-    let e = panic_text(new(DType::F16, DType::F32, (128, 64), CtaGroup::TWO, OperandSource::TMEM, KM));
-    assert!(e.contains("OperandSource.SMEM"), "{e}");
-    let e = panic_text(new(DType::F16, DType::F32, (128, 64), CtaGroup::ONE, OperandSource::TMEM, MN));
+    let e = panic_text(new(DType::F16, DType::F32, (128, 64), MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::TMEM, KM));
+    assert!(e.contains("TMEM_or_SMEM.SMEM"), "{e}");
+    let e = panic_text(new(
+        DType::F16,
+        DType::F32,
+        (128, 64),
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::TMEM,
+        MN_Major,
+    ));
     // An MN-major A from TMEM is refused.
     assert!(e.contains("always K-major"), "{e}");
 }
 
 #[test]
 fn tcgen05_mma_and_commit_need_sm100a() {
-    use SmemLayoutAtomKind::K_SW128;
+    use MmaSharedMemoryLayoutPattern::K_SW128;
     let kernel = tile_kernel::<F16, f32>("umma_target", 128, 64, K_SW128, K_SW128, Faults::default());
     cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap();
     let e = cute_rs::validate::check_target(kernel.ir(), Arch::Sm90a).unwrap_err().message;
@@ -500,7 +520,7 @@ fn tcgen05_mma_and_commit_need_sm100a() {
 
 #[test]
 fn umma_ptx_for_sm100a() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     let Some(tc) = Toolchain::discover() else {
         eprintln!("skipping: no mlir-opt found (set CUTE_MLIR_OPT)");
         return;
@@ -508,42 +528,42 @@ fn umma_ptx_for_sm100a() {
     let cases: Vec<(Kernel, u32)> = vec![
         (
             tile_kernel::<F16, f32>("umma_ptx_f16", 128, 128, K_SW128, MN_SW64, Faults::default()),
-            MmaF16BF16Op::new(
+            BlackwellMmaF16BF16Op::new(
                 DType::F16,
                 DType::F32,
                 (128, 128),
-                CtaGroup::ONE,
-                OperandSource::SMEM,
-                OperandMajorMode::K,
-                OperandMajorMode::MN,
+                MmaNumberOfBlocksInvolved::ONE,
+                TMEM_or_SMEM::SMEM,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::MN_Major,
             )
             .kind()
             .idesc(),
         ),
         (
-            tile_kernel::<BF16, f32>("umma_ptx_bf16", 64, 64, MN_SW32, K_INTER, Faults::default()),
-            MmaF16BF16Op::new(
+            tile_kernel::<BF16, f32>("umma_ptx_bf16", 64, 64, MN_SW32, K_NO_SW_INTERLEAVED, Faults::default()),
+            BlackwellMmaF16BF16Op::new(
                 DType::BF16,
                 DType::F32,
                 (64, 64),
-                CtaGroup::ONE,
-                OperandSource::SMEM,
-                OperandMajorMode::MN,
-                OperandMajorMode::K,
+                MmaNumberOfBlocksInvolved::ONE,
+                TMEM_or_SMEM::SMEM,
+                MN_Major_Or_K_Major::MN_Major,
+                MN_Major_Or_K_Major::K_Major,
             )
             .kind()
             .idesc(),
         ),
         (
             double_buffer_kernel(),
-            MmaF16BF16Op::new(
+            BlackwellMmaF16BF16Op::new(
                 DType::F16,
                 DType::F32,
                 (128, 128),
-                CtaGroup::ONE,
-                OperandSource::SMEM,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                MmaNumberOfBlocksInvolved::ONE,
+                TMEM_or_SMEM::SMEM,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
             )
             .kind()
             .idesc(),
@@ -581,7 +601,7 @@ fn umma_ptx_for_sm100a() {
 
 #[test]
 fn umma_mlir_text() {
-    use SmemLayoutAtomKind::K_SW128;
+    use MmaSharedMemoryLayoutPattern::K_SW128;
     let text = tile_kernel::<F16, f32>("umma_mlir", 128, 64, K_SW128, K_SW128, Faults::default()).to_mlir();
     for w in
         ["tcgen05.mma.cta_group::1.kind::f16 [$0], $1, $2, $3, q;", "nvvm.tcgen05.commit", "nvvm.tcgen05.fence <after>"]

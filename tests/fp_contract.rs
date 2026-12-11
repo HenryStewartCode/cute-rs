@@ -32,8 +32,8 @@ fn ptx(kernel: &Kernel) -> Option<String> {
 #[test]
 fn fused_where_llvm_fuses() {
     let kernel = Kernel::builder("contract").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(4));
-        let c = param_tensor::<f32>("c", Layout::col_major(32 * 6));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(4));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32 * 6));
         let t = thread_idx().x;
         let (x, k, one) = (a.load(0), a.load(1), a.load(2));
         let sq = x * x;
@@ -66,8 +66,8 @@ fn fused_where_llvm_fuses() {
 #[test]
 fn not_fused_across_regions() {
     let kernel = Kernel::builder("across").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(4));
-        let c = param_tensor::<f32>("c", Layout::col_major(32 * 2));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(4));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32 * 2));
         let t = thread_idx().x;
         let (x, k, n) = (a.load(0), a.load(1), a.load(3));
         let sq = x * x;
@@ -91,8 +91,8 @@ fn not_fused_across_regions() {
 #[test]
 fn sum_of_squares_from_zero() {
     let kernel = Kernel::builder("squares").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(4));
-        let c = param_tensor::<f32>("c", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(4));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32));
         let t = thread_idx().x;
         let (x0, x1) = (a.load(0), a.load(1));
         c.store(t, Float32::from(0.0f32) + x0 * x0 + x1 * x1);
@@ -111,9 +111,9 @@ fn sum_of_squares_from_zero() {
 fn symbolic_run_follows_the_mode() {
     use cute_rs::sim::symbolic::Expr;
     let kernel = Kernel::builder("axpy").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(32));
-        let b = param_tensor::<f32>("b", Layout::col_major(32));
-        let c = param_tensor::<f32>("c", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(32));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(32));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32));
         let t = thread_idx().x;
         c.store(t, a.load(t) * b.load(t) + c.load(t));
     });

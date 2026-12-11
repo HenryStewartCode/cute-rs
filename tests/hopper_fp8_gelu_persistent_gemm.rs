@@ -104,9 +104,9 @@ fn gelu_functions() {
     let kernel = Kernel::builder("gelu_functions").block_dim([1, 1, 1]).build({
         let n = xs.len();
         move || {
-            let x = param_tensor::<f32>("x", Layout::col_major(n));
-            let e = param_tensor::<f32>("e", Layout::col_major(n));
-            let p = param_tensor::<f32>("p", Layout::col_major(n));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(n));
+            let e = global_parameter_tensor::<f32>("e", Layout::col_major(n));
+            let p = global_parameter_tensor::<f32>("p", Layout::col_major(n));
             let v = x.load_ssa();
             e.store_ssa(&erf_gelu(&v));
             p.store_ssa(&poly11_gelu(&v));

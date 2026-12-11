@@ -77,8 +77,9 @@ use crate::builder::{self, ValueFacts};
 use crate::control::Carry;
 use crate::ir::{BufferDecl, BufferId, DType, MemAttrs, MemSpace, Op, ValueId};
 use crate::layout::{
-    ComposedLayout, Coord, HasCosize, HasShape, IndexExpr, Inner, IntTuple, Layout, LayoutSource, Shape, SliceCoord,
-    Stride, Swizzle, Tileable, Tiler, Tree, make_identity_layout, make_layout_like, tuple_sum, zipped_divide,
+    ComposedLayout, Coord, HasCosize, HasShape, IndexExpr, IntTuple, Layout, LayoutOrSwizzle, LayoutSource, Shape,
+    SliceCoord, Stride, Swizzle, Tileable, Tiler, Tree, make_identity_layout, make_layout_like, tuple_sum,
+    zipped_divide,
 };
 use crate::value::{Boolean, Int32, Int64, IntoValue, Numeric, Value, select};
 
@@ -181,7 +182,7 @@ pub enum TensorIterator<T> {
 }
 
 #[derive(Clone)]
-pub(crate) enum Engine {
+pub(crate) enum TensorStorageKind {
     Memory {
         buffer: BufferId,
         space: MemSpace,
@@ -192,7 +193,7 @@ pub(crate) enum Engine {
     Register(Rc<RegisterStorage>),
     /// A coordinate tensor: CuTe's arithmetic-tuple iterator, the origin
     /// that the tuple the layout gives is added to.
-    ArithTuple(Coord),
+    CoordinateOriginOffset(Coord),
     /// A WGMMA shared-memory operand: CuTe's
     /// GMMA descriptor iterator. `desc` (a Uint64) describes the operand's
     /// first MMA tile; element `i` is `desc` plus the layout's offset of
@@ -264,9 +265,10 @@ impl RegisterStorage {
 /// the buffer), or a layout (a tensor over the composed layout `inner o
 /// offset o outer`), whose results are added to `base`, the pointer's
 /// offset.
+#[allow(non_camel_case_types)]
 #[derive(Clone, PartialEq, Debug)]
-pub(crate) enum TensorInner {
-    Identity,
+pub(crate) enum SwizzlingOptions {
+    Identity_NoSwizzle,
     /// The swizzle on element offsets, and the same swizzle on bytes (what
     /// the tensor's pointer carries), which elements of a width other than a
     /// power of two (FP6) do not have.
@@ -283,17 +285,17 @@ pub(crate) enum TensorInner {
     },
 }
 
-impl TensorInner {
+impl SwizzlingOptions {
     /// The swizzle `elem` on the element offsets of a tensor of `T`.
     #[track_caller]
-    fn swizzle<T: Numeric>(elem: Swizzle) -> TensorInner {
+    fn swizzle<T: Numeric>(elem: Swizzle) -> SwizzlingOptions {
         if elem.is_identity() {
-            return TensorInner::Identity;
+            return SwizzlingOptions::Identity_NoSwizzle;
         }
         let bits = T::DTYPE.storage_bits();
         let bytes = (bits.is_power_of_two() && (bits >= 8 || elem.base >= (8 / bits).trailing_zeros()))
             .then(|| elem.to_bytes(bits));
-        TensorInner::Swizzle { elem, bytes, in_layout: true }
+        SwizzlingOptions::Swizzle { elem, bytes, in_layout: true }
     }
 }
 
@@ -305,10 +307,10 @@ impl TensorInner {
 /// ([`inner_layout`](Tensor::inner_layout)); [`composed_layout`](Tensor::composed_layout)
 /// gives the three together.
 pub struct Tensor<T> {
-    pub(crate) engine: Engine,
+    pub(crate) tensor_storage_kind: TensorStorageKind,
     pub(crate) layout: Layout,
     pub(crate) offset: IndexExpr,
-    pub(crate) inner: TensorInner,
+    pub(crate) swizzling_options: SwizzlingOptions,
     /// The predication origin: for a
     /// tensor viewed from a global-memory tensor, the origin's shape and the
     /// view operations since, which [`crate::experimental`]'s copies replay
@@ -354,7 +356,7 @@ pub(crate) enum PredOrigin {
 pub(crate) struct OriginRoot {
     pub(crate) layout: Layout,
     pub(crate) offset: IndexExpr,
-    pub(crate) inner: TensorInner,
+    pub(crate) inner: SwizzlingOptions,
 }
 
 impl PredOrigin {
@@ -372,7 +374,7 @@ impl PredOrigin {
                     (None, None) => Some(Rc::new(OriginRoot {
                         layout: viewed.layout.clone(),
                         offset: viewed.offset.clone(),
-                        inner: viewed.inner.clone(),
+                        inner: viewed.swizzling_options.clone(),
                     })),
                     (None, Some(_)) => None,
                 };
@@ -440,10 +442,10 @@ impl PredOrigin {
 impl<T> Clone for Tensor<T> {
     fn clone(&self) -> Self {
         Tensor {
-            engine: self.engine.clone(),
+            tensor_storage_kind: self.tensor_storage_kind.clone(),
             layout: self.layout.clone(),
             offset: self.offset.clone(),
-            inner: self.inner.clone(),
+            swizzling_options: self.swizzling_options.clone(),
             origin: self.origin.clone(),
             _t: PhantomData,
         }
@@ -462,7 +464,7 @@ impl<T> Tileable for Tensor<T> {
     /// extents, say) panics, naming it.
     #[track_caller]
     fn with_layout(&self, layout: Layout) -> Self {
-        if let Engine::Register(_) = &self.engine {
+        if let TensorStorageKind::Register(_) = &self.tensor_storage_kind {
             require_static_extents(&layout, "a register fragment", FRAGMENT_EXTENTS);
         }
         // A layout given whole cannot be replayed on the origin's
@@ -473,8 +475,8 @@ impl<T> Tileable for Tensor<T> {
     /// The tensor with the layout `f` makes of its layout; the predication
     /// origin records `f`.
     #[track_caller]
-    fn map_layout<F: Fn(&Layout) -> Layout + 'static>(&self, layout: Layout, f: F) -> Self {
-        let origin = self.origin.as_ref().map(|o| o.push(self, ViewOp::Layout(Rc::new(f))));
+    fn map_layout<F: Fn(&Layout) -> Layout + 'static>(&self, layout: Layout, closure_function: F) -> Self {
+        let origin = self.origin.as_ref().map(|o| o.push(self, ViewOp::Layout(Rc::new(closure_function))));
         Tensor { origin, ..self.with_layout(layout) }
     }
 }
@@ -530,12 +532,19 @@ impl<T> HasCosize for Tensor<T> {
 }
 
 impl<T> Tensor<T> {
-    pub(crate) fn new(engine: Engine, layout: Layout) -> Self {
+    pub(crate) fn new(tensor_storage_kind: TensorStorageKind, layout: Layout) -> Self {
         // Every global-memory tensor (a kernel argument, or one made on a
         // global pointer) starts a predication origin.
-        let origin =
-            matches!(engine, Engine::Memory { space: MemSpace::Global, .. }).then(|| PredOrigin::fresh(layout.shape()));
-        Tensor { engine, layout, offset: IndexExpr::Static(0), inner: TensorInner::Identity, origin, _t: PhantomData }
+        let origin = matches!(tensor_storage_kind, TensorStorageKind::Memory { space: MemSpace::Global, .. })
+            .then(|| PredOrigin::fresh(layout.shape()));
+        Tensor {
+            tensor_storage_kind,
+            layout,
+            offset: IndexExpr::Static(0),
+            swizzling_options: SwizzlingOptions::Identity_NoSwizzle,
+            origin,
+            _t: PhantomData,
+        }
     }
 
     /// This tensor as the predication origin of the views made from it
@@ -551,12 +560,19 @@ impl<T> Tensor<T> {
     pub(crate) fn origin_root(&self) -> Option<Tensor<T>> {
         let origin = self.origin.as_ref()?;
         let (layout, offset, inner) = if origin.is_fresh() {
-            (self.layout.clone(), self.offset.clone(), self.inner.clone())
+            (self.layout.clone(), self.offset.clone(), self.swizzling_options.clone())
         } else {
             let r = origin.root()?;
             (r.layout.clone(), r.offset.clone(), r.inner.clone())
         };
-        Some(Tensor { engine: self.engine.clone(), layout, offset, inner, origin: None, _t: PhantomData })
+        Some(Tensor {
+            tensor_storage_kind: self.tensor_storage_kind.clone(),
+            layout,
+            offset,
+            swizzling_options: inner,
+            origin: None,
+            _t: PhantomData,
+        })
     }
 
     /// The layout from coordinates to element offsets.
@@ -630,8 +646,8 @@ impl<T> Tensor<T> {
     /// The swizzle applied to offsets (swizzled shared memory), on element
     /// offsets from the start of the buffer.
     pub fn swizzle(&self) -> Option<Swizzle> {
-        match self.inner {
-            TensorInner::Swizzle { elem, .. } => Some(elem),
+        match self.swizzling_options {
+            SwizzlingOptions::Swizzle { elem, .. } => Some(elem),
             _ => None,
         }
     }
@@ -639,14 +655,14 @@ impl<T> Tensor<T> {
     /// Whether the tensor's swizzle came from a swizzled composed layout
     /// (CuTe's PISL) rather than a swizzled pointer (PDSL).
     pub(crate) fn swizzle_in_layout(&self) -> bool {
-        matches!(self.inner, TensorInner::Swizzle { in_layout: true, .. })
+        matches!(self.swizzling_options, SwizzlingOptions::Swizzle { in_layout: true, .. })
     }
 
     /// The inner layout of a tensor over a composed layout whose inner
     /// function is a layout.
     pub fn inner_layout(&self) -> Option<&Layout> {
-        match &self.inner {
-            TensorInner::Layout { inner, .. } => Some(inner),
+        match &self.swizzling_options {
+            SwizzlingOptions::Layout { inner, .. } => Some(inner),
             _ => None,
         }
     }
@@ -656,31 +672,35 @@ impl<T> Tensor<T> {
     /// swizzle (the identity `S<0,4,3>` for a plain tensor) or the inner
     /// layout, the base offset, and [`layout`](Tensor::layout).
     pub fn composed_layout(&self) -> ComposedLayout {
-        let inner = match &self.inner {
-            TensorInner::Identity => Inner::Swizzle(Swizzle::identity()),
-            TensorInner::Swizzle { elem, .. } => Inner::Swizzle(*elem),
-            TensorInner::Layout { inner, .. } => Inner::Layout((**inner).clone()),
+        let inner = match &self.swizzling_options {
+            SwizzlingOptions::Identity_NoSwizzle => LayoutOrSwizzle::Swizzle(Swizzle::identity()),
+            SwizzlingOptions::Swizzle { elem, .. } => LayoutOrSwizzle::Swizzle(*elem),
+            SwizzlingOptions::Layout { inner, .. } => LayoutOrSwizzle::Layout((**inner).clone()),
         };
-        ComposedLayout { inner, offset: Tree::Leaf(self.offset.clone()), outer: self.layout.clone() }
+        ComposedLayout {
+            second_transformation_layout_or_swizzle: inner,
+            intermediate_offset: Tree::Leaf(self.offset.clone()),
+            first_layout: self.layout.clone(),
+        }
     }
 
     /// The number of consecutive offsets that stay consecutive elements: a
     /// swizzle's run, 1 for a layout inner, unbounded otherwise.
     pub(crate) fn contiguous_run(&self) -> Option<usize> {
-        match &self.inner {
-            TensorInner::Identity => None,
-            TensorInner::Swizzle { elem, .. } => Some(elem.contiguous_run()),
-            TensorInner::Layout { .. } => Some(1),
+        match &self.swizzling_options {
+            SwizzlingOptions::Identity_NoSwizzle => None,
+            SwizzlingOptions::Swizzle { elem, .. } => Some(elem.contiguous_run()),
+            SwizzlingOptions::Layout { .. } => Some(1),
         }
     }
 
     /// The element offset of `linear`, an offset before the inner function
     /// (the base offset plus what the layout gives).
     pub(crate) fn physical_offset(&self, linear: IndexExpr) -> IndexExpr {
-        match &self.inner {
-            TensorInner::Identity => linear,
-            TensorInner::Swizzle { elem, .. } => elem.apply_expr(linear),
-            TensorInner::Layout { inner, base } => {
+        match &self.swizzling_options {
+            SwizzlingOptions::Identity_NoSwizzle => linear,
+            SwizzlingOptions::Swizzle { elem, .. } => elem.apply_expr(linear),
+            SwizzlingOptions::Layout { inner, base } => {
                 base.clone() + inner.offset_checked(&Tree::Leaf(linear), "the inner layout of a composed tensor")
             }
         }
@@ -688,14 +708,14 @@ impl<T> Tensor<T> {
 
     /// Whether this is a register fragment.
     pub fn is_register(&self) -> bool {
-        matches!(self.engine, Engine::Register(_))
+        matches!(self.tensor_storage_kind, TensorStorageKind::Register(_))
     }
 
     /// Where a memory tensor lives, or `None` for registers and identity
     /// tensors.
     pub fn memory_space(&self) -> Option<MemSpace> {
-        match self.engine {
-            Engine::Memory { space, .. } => Some(space),
+        match self.tensor_storage_kind {
+            TensorStorageKind::Memory { space, .. } => Some(space),
             _ => None,
         }
     }
@@ -707,12 +727,12 @@ impl<T> Tensor<T> {
     /// which holds coordinates, not memory, as CuTe DSL raises.
     #[track_caller]
     pub fn memspace(&self) -> AddressSpace {
-        match self.engine {
-            Engine::Memory { peer: Some(_), .. } => AddressSpace::Dsmem,
-            Engine::Memory { space, .. } => space.into(),
-            Engine::Register(_) => AddressSpace::Rmem,
-            Engine::SmemDesc { .. } => AddressSpace::Smem,
-            Engine::ArithTuple(_) => panic!(
+        match self.tensor_storage_kind {
+            TensorStorageKind::Memory { peer: Some(_), .. } => AddressSpace::Dsmem,
+            TensorStorageKind::Memory { space, .. } => space.into(),
+            TensorStorageKind::Register(_) => AddressSpace::Rmem,
+            TensorStorageKind::SmemDesc { .. } => AddressSpace::Smem,
+            TensorStorageKind::CoordinateOriginOffset(_) => panic!(
                 "Tensor::memspace: tensor {} is a coordinate tensor, which holds coordinates, not elements in \
                  memory, so it has no address space",
                 self.layout
@@ -725,7 +745,7 @@ impl<T> Tensor<T> {
     /// DSL raises; `layout().stride()` is the stride before the swizzle.
     #[track_caller]
     pub fn stride(&self) -> &Stride {
-        if let TensorInner::Layout { inner, .. } = &self.inner {
+        if let SwizzlingOptions::Layout { inner, .. } = &self.swizzling_options {
             panic!(
                 "Tensor::stride: tensor {} is over a composed layout with the inner layout {inner}, which has no \
                  stride; use tensor.layout().stride() for the stride of its outer layout",
@@ -755,10 +775,10 @@ impl<T> Tensor<T> {
     /// a [`Ptr`] for a tensor in memory, the origin for a coordinate tensor,
     /// [`TensorIterator::Registers`] for a register fragment.
     pub fn iterator(&self) -> TensorIterator<T> {
-        match &self.engine {
-            Engine::Memory { .. } => TensorIterator::Ptr(self.ptr()),
-            Engine::Register(_) | Engine::SmemDesc { .. } => TensorIterator::Registers,
-            Engine::ArithTuple(origin) => TensorIterator::Coord(origin.clone()),
+        match &self.tensor_storage_kind {
+            TensorStorageKind::Memory { .. } => TensorIterator::Ptr(self.ptr()),
+            TensorStorageKind::Register(_) | TensorStorageKind::SmemDesc { .. } => TensorIterator::Registers,
+            TensorStorageKind::CoordinateOriginOffset(origin) => TensorIterator::Coord(origin.clone()),
         }
     }
 
@@ -767,13 +787,13 @@ impl<T> Tensor<T> {
     /// contiguous run (CuTe's `max_alignment` of a swizzled pointer):
     /// `None` for a register fragment or a coordinate tensor.
     pub(crate) fn iterator_alignment(&self, elem_bytes: usize) -> Option<usize> {
-        let Engine::Memory { buffer, .. } = self.engine else { return None };
-        Some(match &self.inner {
-            TensorInner::Identity => ptr_alignment(buffer, &self.offset, elem_bytes),
-            TensorInner::Swizzle { elem, .. } => {
+        let TensorStorageKind::Memory { buffer, .. } = self.tensor_storage_kind else { return None };
+        Some(match &self.swizzling_options {
+            SwizzlingOptions::Identity_NoSwizzle => ptr_alignment(buffer, &self.offset, elem_bytes),
+            SwizzlingOptions::Swizzle { elem, .. } => {
                 ptr_alignment(buffer, &self.offset, elem_bytes).min(elem.max_alignment() * elem_bytes)
             }
-            TensorInner::Layout { base, .. } => ptr_alignment(buffer, base, elem_bytes).min(elem_bytes.max(1)),
+            SwizzlingOptions::Layout { base, .. } => ptr_alignment(buffer, base, elem_bytes).min(elem_bytes.max(1)),
         })
     }
 
@@ -782,8 +802,8 @@ impl<T> Tensor<T> {
     /// ([`Tensor::buffer_and_peer`]).
     #[track_caller]
     pub(crate) fn buffer(&self) -> Option<BufferId> {
-        match self.engine {
-            Engine::Memory { buffer, peer, .. } => {
+        match self.tensor_storage_kind {
+            TensorStorageKind::Memory { buffer, peer, .. } => {
                 refuse_dsmem(peer, &format!("the tensor {self:?}"));
                 Some(buffer)
             }
@@ -794,8 +814,8 @@ impl<T> Tensor<T> {
     /// The buffer of a memory tensor and, for one in another CTA's shared
     /// memory, that CTA's rank.
     pub(crate) fn buffer_and_peer(&self) -> Option<(BufferId, Option<ValueId>)> {
-        match self.engine {
-            Engine::Memory { buffer, peer, .. } => Some((buffer, peer)),
+        match self.tensor_storage_kind {
+            TensorStorageKind::Memory { buffer, peer, .. } => Some((buffer, peer)),
             _ => None,
         }
     }
@@ -804,8 +824,8 @@ impl<T> Tensor<T> {
     /// tensor made from a [`map_dsmem_ptr`](crate::map_dsmem_ptr) pointer;
     /// `None` otherwise.
     pub fn dsmem_peer(&self) -> Option<Int32> {
-        match self.engine {
-            Engine::Memory { peer, .. } => peer.map(Value::from_id),
+        match self.tensor_storage_kind {
+            TensorStorageKind::Memory { peer, .. } => peer.map(Value::from_id),
             _ => None,
         }
     }
@@ -818,11 +838,11 @@ impl<T> Tensor<T> {
     /// gives the pointer the inner layout's offsets start from.
     #[track_caller]
     pub fn ptr(&self) -> Ptr<T> {
-        match self.engine {
-            Engine::Memory { buffer, space, peer } => {
-                let (offset, swizzle) = match &self.inner {
-                    TensorInner::Identity => (self.offset.clone(), None),
-                    TensorInner::Swizzle { elem, bytes, .. } => {
+        match self.tensor_storage_kind {
+            TensorStorageKind::Memory { buffer, space, peer } => {
+                let (offset, swizzle) = match &self.swizzling_options {
+                    SwizzlingOptions::Identity_NoSwizzle => (self.offset.clone(), None),
+                    SwizzlingOptions::Swizzle { elem, bytes, .. } => {
                         let Some(bytes) = bytes else {
                             panic!(
                                 "Tensor::ptr: the swizzle {elem} of tensor {} acts within bytes, so no pointer \
@@ -832,7 +852,7 @@ impl<T> Tensor<T> {
                         };
                         (self.offset.clone(), Some(*bytes))
                     }
-                    TensorInner::Layout { base, .. } => (base.clone(), None),
+                    SwizzlingOptions::Layout { base, .. } => (base.clone(), None),
                 };
                 Ptr { buffer, space, offset, swizzle, peer, _t: PhantomData }
             }
@@ -845,9 +865,13 @@ impl<T> Tensor<T> {
     #[track_caller]
     pub fn slice(&self, coord: impl Into<SliceCoord>) -> Tensor<T> {
         let coord = coord.into();
-        if let Engine::ArithTuple(origin) = &self.engine {
+        if let TensorStorageKind::CoordinateOriginOffset(origin) = &self.tensor_storage_kind {
             let (layout, off) = self.layout.slice_and_offset_in(&coord, "Tensor::slice");
-            return Tensor { engine: Engine::ArithTuple(tuple_sum(origin, &off)), layout, ..self.clone() };
+            return Tensor {
+                tensor_storage_kind: TensorStorageKind::CoordinateOriginOffset(tuple_sum(origin, &off)),
+                layout,
+                ..self.clone()
+            };
         }
         let (layout, off) = self.layout.slice_checked(&coord, "Tensor::slice");
         let origin = self.origin.as_ref().map(|o| o.push(self, ViewOp::Slice(coord.clone())));
@@ -878,7 +902,7 @@ impl<T> Tensor<T> {
     /// coordinate that does not fit the layout's shape is reported as.
     #[track_caller]
     fn element_offset_in(&self, coord: &Coord, what: &str) -> IndexExpr {
-        if let Engine::ArithTuple(_) = self.engine {
+        if let TensorStorageKind::CoordinateOriginOffset(_) = self.tensor_storage_kind {
             panic!("{what}: a coordinate tensor holds coordinates, not elements in memory; use coord()");
         }
         let linear = self.offset.clone() + self.layout.offset_checked(coord, what);
@@ -889,18 +913,18 @@ impl<T> Tensor<T> {
     /// the same [`DType`] as `T`.
     pub(crate) fn retyped<U>(&self) -> Tensor<U> {
         Tensor {
-            engine: self.engine.clone(),
+            tensor_storage_kind: self.tensor_storage_kind.clone(),
             layout: self.layout.clone(),
             offset: self.offset.clone(),
-            inner: self.inner.clone(),
+            swizzling_options: self.swizzling_options.clone(),
             origin: self.origin.clone(),
             _t: PhantomData,
         }
     }
 
     pub(crate) fn register_storage(&self) -> Option<&Rc<RegisterStorage>> {
-        match &self.engine {
-            Engine::Register(s) => Some(s),
+        match &self.tensor_storage_kind {
+            TensorStorageKind::Register(s) => Some(s),
             _ => None,
         }
     }
@@ -955,7 +979,7 @@ impl<T: Numeric> Tensor<T> {
     #[track_caller]
     pub(crate) fn load_or_zero(&self, i: usize) -> Value<T> {
         let off = self.element_offset_in(&Coord::from(i), "Tensor::load");
-        if let Engine::Register(storage) = &self.engine
+        if let TensorStorageKind::Register(storage) = &self.tensor_storage_kind
             && storage.peek(static_register_index(&off)).is_none()
         {
             let loc = Location::caller();
@@ -966,19 +990,21 @@ impl<T: Numeric> Tensor<T> {
 
     #[track_caller]
     pub(crate) fn load_at(&self, off: IndexExpr) -> Value<T> {
-        match &self.engine {
-            Engine::Register(storage) => {
+        match &self.tensor_storage_kind {
+            TensorStorageKind::Register(storage) => {
                 let i = static_register_index(&off);
                 let v = storage.read(i);
                 let Some(v) = v else { panic!("cute: register tensor element {i} read before it was written") };
                 Value::from_id(v)
             }
-            Engine::Memory { buffer, peer, .. } => {
+            TensorStorageKind::Memory { buffer, peer, .. } => {
                 refuse_scalar_sub_byte(T::DTYPE, "a load");
                 Value::from_id(load_vector_in::<T>(*buffer, off, 1, *peer)[0])
             }
-            Engine::ArithTuple(_) => panic!("cute: coordinate tensors hold coordinates; use coord() instead of load()"),
-            Engine::SmemDesc { .. } => panic!(
+            TensorStorageKind::CoordinateOriginOffset(_) => {
+                panic!("cute: coordinate tensors hold coordinates; use coord() instead of load()")
+            }
+            TensorStorageKind::SmemDesc { .. } => panic!(
                 "cute: a WGMMA operand fragment holds shared-memory matrix descriptors, not elements: gemm takes it \
                  as it is (Tensor::smem_desc gives a descriptor)"
             ),
@@ -995,17 +1021,19 @@ impl<T: Numeric> Tensor<T> {
 
     #[track_caller]
     pub(crate) fn store_at(&self, off: IndexExpr, v: Value<T>) {
-        match &self.engine {
-            Engine::Register(storage) => {
+        match &self.tensor_storage_kind {
+            TensorStorageKind::Register(storage) => {
                 let i = static_register_index(&off);
                 storage.write(i, v.checked());
             }
-            Engine::Memory { buffer, peer, .. } => {
+            TensorStorageKind::Memory { buffer, peer, .. } => {
                 refuse_scalar_sub_byte(T::DTYPE, "a store");
                 store_vector_in(*buffer, off, &[v.checked()], *peer)
             }
-            Engine::ArithTuple(_) => panic!("cute: coordinate tensors are read-only"),
-            Engine::SmemDesc { .. } => panic!("cute: a WGMMA operand fragment of matrix descriptors is read-only"),
+            TensorStorageKind::CoordinateOriginOffset(_) => panic!("cute: coordinate tensors are read-only"),
+            TensorStorageKind::SmemDesc { .. } => {
+                panic!("cute: a WGMMA operand fragment of matrix descriptors is read-only")
+            }
         }
     }
 
@@ -1079,7 +1107,9 @@ impl Tensor<Ident> {
     /// tensor was shifted by a negative [`domain_offset`].
     #[track_caller]
     pub fn coord(&self, coord: impl Into<Coord>) -> Coord {
-        let Engine::ArithTuple(origin) = &self.engine else { unreachable!("Tensor<Ident> is a coordinate tensor") };
+        let TensorStorageKind::CoordinateOriginOffset(origin) = &self.tensor_storage_kind else {
+            unreachable!("Tensor<Ident> is a coordinate tensor")
+        };
         tuple_sum(origin, &self.layout.eval_checked(&coord.into(), "Tensor::coord"))
     }
 
@@ -1087,7 +1117,9 @@ impl Tensor<Ident> {
     /// are added to, 0 for a fresh identity tensor, and what slices and
     /// [`domain_offset`] have added since.
     pub fn origin(&self) -> &Coord {
-        let Engine::ArithTuple(origin) = &self.engine else { unreachable!("Tensor<Ident> is a coordinate tensor") };
+        let TensorStorageKind::CoordinateOriginOffset(origin) = &self.tensor_storage_kind else {
+            unreachable!("Tensor<Ident> is a coordinate tensor")
+        };
         origin
     }
 }
@@ -1187,16 +1219,19 @@ pub fn elem_less(lhs: impl Into<Coord>, rhs: impl Into<Coord>) -> Boolean {
 #[track_caller]
 pub fn domain_offset<T>(coord: impl Into<Coord>, tensor: &Tensor<T>) -> Tensor<T> {
     let coord = coord.into();
-    match &tensor.engine {
-        Engine::ArithTuple(origin) => {
+    match &tensor.tensor_storage_kind {
+        TensorStorageKind::CoordinateOriginOffset(origin) => {
             // A runtime shift may be negative whatever it was converted
             // from (an `Int32` K residue, say), so the coordinates it moves
             // compare signed and never fold as non-negative.
             let coord = coord.map(&mut IndexExpr::with_signed_runtime_values);
             let shift = tensor.layout.eval_checked(&coord, "domain_offset");
-            Tensor { engine: Engine::ArithTuple(tuple_sum(origin, &shift)), ..tensor.clone() }
+            Tensor {
+                tensor_storage_kind: TensorStorageKind::CoordinateOriginOffset(tuple_sum(origin, &shift)),
+                ..tensor.clone()
+            }
         }
-        Engine::Memory { .. } | Engine::Register(_) | Engine::SmemDesc { .. } => {
+        TensorStorageKind::Memory { .. } | TensorStorageKind::Register(_) | TensorStorageKind::SmemDesc { .. } => {
             let shift = tensor.layout.offset_checked(&coord, "domain_offset");
             if let Some(sw) = tensor.swizzle()
                 && !shift.is_non_negative()
@@ -1231,11 +1266,14 @@ pub(crate) fn domain_offset_non_negative<T>(coord: Coord, tensor: &Tensor<T>) ->
         coord.leaves().iter().all(|e| e.is_non_negative()),
         "domain_offset_non_negative: the shift {coord:?} may be negative"
     );
-    match &tensor.engine {
-        Engine::ArithTuple(origin) => {
+    match &tensor.tensor_storage_kind {
+        TensorStorageKind::CoordinateOriginOffset(origin) => {
             let shift = tensor.layout.eval_checked(&coord, "domain_offset");
             let shift = shift.map(&mut IndexExpr::with_signed_runtime_values);
-            Tensor { engine: Engine::ArithTuple(tuple_sum(origin, &shift)), ..tensor.clone() }
+            Tensor {
+                tensor_storage_kind: TensorStorageKind::CoordinateOriginOffset(tuple_sum(origin, &shift)),
+                ..tensor.clone()
+            }
         }
         _ => domain_offset(coord, tensor),
     }
@@ -1566,7 +1604,7 @@ fn require_whole_bytes(t: DType, n: usize, what: &str) {
 /// the spec's alignment, then one scalar parameter per dynamic leaf
 /// (`{name}_shape_{path}`, `{name}_stride_{path}`; see [`crate::params`]).
 #[track_caller]
-pub fn param_tensor<T: Numeric>(name: &str, layout: impl crate::params::TensorParamSource) -> Tensor<T> {
+pub fn global_parameter_tensor<T: Numeric>(name: &str, layout: impl crate::params::TensorParamSource) -> Tensor<T> {
     let _at = builder::LocationScope::new();
     layout.declare_tensor(name)
 }
@@ -1598,7 +1636,7 @@ pub fn param_tensor_aligned<T: Numeric>(name: &str, layout: Layout, align: usize
             partition: crate::ir::SmemPartition::User,
         })
     });
-    Tensor::new(Engine::Memory { buffer, space: MemSpace::Global, peer: None }, layout)
+    Tensor::new(TensorStorageKind::Memory { buffer, space: MemSpace::Global, peer: None }, layout)
 }
 
 /// Declare a global-memory parameter whose length is only known at launch.
@@ -2076,15 +2114,14 @@ layout_from_tuple!((A), (A, B), (A, B, C), (A, B, C, D), (A, B, C, D, E), (A, B,
 #[track_caller]
 fn ptr_tensor<T: Numeric>(ptr: &Ptr<T>, c: ComposedLayout) -> Tensor<T> {
     let ptr_sw = ptr.element_swizzle();
-    let engine = Engine::Memory { buffer: ptr.buffer, space: ptr.space, peer: ptr.peer };
+    let engine = TensorStorageKind::Memory { buffer: ptr.buffer, space: ptr.space, peer: ptr.peer };
     let leaf_offset = |what: &str| -> IndexExpr {
-        c.offset
-            .as_leaf()
-            .cloned()
-            .unwrap_or_else(|| panic!("make_tensor: the offset {} of {c} must be an integer for {what}", c.offset))
+        c.intermediate_offset.as_leaf().cloned().unwrap_or_else(|| {
+            panic!("make_tensor: the offset {} of {c} must be an integer for {what}", c.intermediate_offset)
+        })
     };
-    match &c.inner {
-        Inner::Swizzle(sw) if !sw.is_identity() => {
+    match &c.second_transformation_layout_or_swizzle {
+        LayoutOrSwizzle::Swizzle(sw) if !sw.is_identity() => {
             if let Some(psw) = ptr.swizzle {
                 panic!(
                     "make_tensor: the pointer is swizzled by {psw} and the layout {c} by {sw}; a tensor takes one \
@@ -2105,19 +2142,19 @@ fn ptr_tensor<T: Numeric>(ptr: &Ptr<T>, c: ComposedLayout) -> Tensor<T> {
             );
             Tensor {
                 offset: ptr.offset.clone() + leaf_offset("a swizzle"),
-                inner: TensorInner::swizzle::<T>(*sw),
-                ..Tensor::new(engine, c.outer.clone())
+                swizzling_options: SwizzlingOptions::swizzle::<T>(*sw),
+                ..Tensor::new(engine, c.first_layout.clone())
             }
         }
-        Inner::Swizzle(_) => {
+        LayoutOrSwizzle::Swizzle(_) => {
             let offset = ptr.offset.clone() + leaf_offset("a tensor");
             let inner = match ptr_sw {
-                Some(sw) => TensorInner::Swizzle { elem: sw, bytes: ptr.swizzle, in_layout: false },
-                None => TensorInner::Identity,
+                Some(sw) => SwizzlingOptions::Swizzle { elem: sw, bytes: ptr.swizzle, in_layout: false },
+                None => SwizzlingOptions::Identity_NoSwizzle,
             };
-            Tensor { offset, inner, ..Tensor::new(engine, c.outer.clone()) }
+            Tensor { offset, swizzling_options: inner, ..Tensor::new(engine, c.first_layout.clone()) }
         }
-        Inner::Layout(inner) => {
+        LayoutOrSwizzle::Layout(inner) => {
             if ptr_sw.is_some() {
                 panic!(
                     "make_tensor: a swizzled pointer with the composed layout {c}, whose inner is a layout, is not \
@@ -2127,8 +2164,8 @@ fn ptr_tensor<T: Numeric>(ptr: &Ptr<T>, c: ComposedLayout) -> Tensor<T> {
             inner.require_int_strides("make_tensor", "the inner layout of a tensor's composed layout gives offsets");
             Tensor {
                 offset: leaf_offset("a layout inner"),
-                inner: TensorInner::Layout { inner: Rc::new(inner.clone()), base: ptr.offset.clone() },
-                ..Tensor::new(engine, c.outer.clone())
+                swizzling_options: SwizzlingOptions::Layout { inner: Rc::new(inner.clone()), base: ptr.offset.clone() },
+                ..Tensor::new(engine, c.first_layout.clone())
             }
         }
     }
@@ -2262,7 +2299,7 @@ pub fn make_rmem_tensor<T: Numeric>(layout: Layout) -> Tensor<T> {
             partition: crate::ir::SmemPartition::User,
         })
     });
-    Tensor::new(Engine::Memory { buffer, space: MemSpace::Local, peer: None }, layout)
+    Tensor::new(TensorStorageKind::Memory { buffer, space: MemSpace::Local, peer: None }, layout)
 }
 
 /// Declare a scalar kernel parameter.
@@ -2315,9 +2352,9 @@ pub trait SmemLayout {
 impl SmemLayout for Layout {
     fn into_composed(self) -> ComposedLayout {
         ComposedLayout {
-            inner: Inner::Swizzle(Swizzle::identity()),
-            offset: Tree::Leaf(IndexExpr::Static(0)),
-            outer: self,
+            second_transformation_layout_or_swizzle: LayoutOrSwizzle::Swizzle(Swizzle::identity()),
+            intermediate_offset: Tree::Leaf(IndexExpr::Static(0)),
+            first_layout: self,
         }
     }
 }
@@ -2334,7 +2371,7 @@ impl SmemLayout for ComposedLayout {
 /// inner layout's cosize. [`make_smem_tensor_aligned`] takes another
 /// alignment.
 #[track_caller]
-pub fn make_smem_tensor<T: Numeric>(layout: impl SmemLayout) -> Tensor<T> {
+pub fn make_shared_memory_tensor<T: Numeric>(layout: impl SmemLayout) -> Tensor<T> {
     make_smem_tensor_aligned(layout, 128)
 }
 
@@ -2346,11 +2383,11 @@ pub fn make_smem_tensor_aligned<T: Numeric>(layout: impl SmemLayout, align: usiz
     assert!(align.is_power_of_two(), "cute: shared memory alignment {align} is not a power of two");
     let c = layout.into_composed();
     let why = "a shared-memory allocation is sized from its layout";
-    c.outer.require_static("make_smem_tensor", why);
-    if let Inner::Layout(inner) = &c.inner {
+    c.first_layout.require_static("make_smem_tensor", why);
+    if let LayoutOrSwizzle::Layout(inner) = &c.second_transformation_layout_or_swizzle {
         inner.require_static("make_smem_tensor: the inner layout", why);
     }
-    let len = if c.is_normal() { c.outer.cosize() } else { c.allocation_size() };
+    let len = if c.is_normal() { c.first_layout.cosize() } else { c.allocation_size() };
     require_whole_bytes(T::DTYPE, len, "a shared-memory tensor");
     let (elem, len) = storage_decl(T::DTYPE, len);
     let buffer = builder::with(|b| {
@@ -2382,15 +2419,15 @@ pub fn make_smem_tensor_aligned<T: Numeric>(layout: impl SmemLayout, align: usiz
 pub fn make_fragment<T: Numeric>(shape: impl Into<Shape>) -> Tensor<T> {
     let layout = Layout::col_major(shape);
     layout.require_static("make_fragment", "register fragments have static shapes");
-    make_fragment_with_layout(layout)
+    make_register_fragment_with_layout(layout)
 }
 
 /// A register fragment with an explicit layout, which must be static.
 #[track_caller]
-pub fn make_fragment_with_layout<T: Numeric>(layout: Layout) -> Tensor<T> {
+pub fn make_register_fragment_with_layout<T: Numeric>(layout: Layout) -> Tensor<T> {
     layout.require_static("make_fragment_with_layout", "register fragments have static layouts");
     let slots = layout.cosize();
-    Tensor::new(Engine::Register(RegisterStorage::new(vec![None; slots])), layout)
+    Tensor::new(TensorStorageKind::Register(RegisterStorage::new(vec![None; slots])), layout)
 }
 
 /// A register fragment shaped like `t`, whose shape must be static (CuTe
@@ -2404,7 +2441,7 @@ pub fn make_fragment_with_layout<T: Numeric>(layout: Layout) -> Tensor<T> {
 /// so does a [`TensorSsa`](crate::TensorSsa).
 #[track_caller]
 pub fn make_fragment_like<T: Numeric, U>(t: &(impl FragmentLike<U> + ?Sized)) -> Tensor<T> {
-    make_fragment_with_layout(t.fragment_layout())
+    make_register_fragment_with_layout(t.fragment_layout())
 }
 
 /// What [`make_fragment_like`] makes a fragment like: a [`Tensor`], or a
@@ -2420,8 +2457,8 @@ impl<U> FragmentLike<U> for Tensor<U> {
     #[track_caller]
     fn fragment_layout(&self) -> Layout {
         require_static_fragment_shape(self, "make_fragment_like");
-        match self.engine {
-            Engine::ArithTuple(_) => Layout::col_major(self.shape().clone()),
+        match self.tensor_storage_kind {
+            TensorStorageKind::CoordinateOriginOffset(_) => Layout::col_major(self.shape().clone()),
             _ => make_layout_like(&self.layout),
         }
     }
@@ -2442,7 +2479,7 @@ impl<U: Numeric> FragmentLike<U> for crate::TensorSsa<U> {
 pub fn make_fragment_like_dtype<T: Numeric>(src: &(impl LayoutSource + ?Sized)) -> Tensor<T> {
     let layout = crate::layout::make_fragment_like_layout(src);
     layout.require_static("make_fragment_like_dtype", "register fragments have static shapes");
-    make_fragment_with_layout(layout)
+    make_register_fragment_with_layout(layout)
 }
 
 /// A register fragment with the compact column-major layout of `t`'s shape,
@@ -2451,7 +2488,7 @@ pub fn make_fragment_like_dtype<T: Numeric>(src: &(impl LayoutSource + ?Sized)) 
 #[track_caller]
 pub(crate) fn make_compact_fragment_like<T: Numeric, U>(t: &Tensor<U>) -> Tensor<T> {
     require_static_fragment_shape(t, "make_fragment_like");
-    make_fragment_with_layout(Layout::col_major(t.shape().clone()))
+    make_register_fragment_with_layout(Layout::col_major(t.shape().clone()))
 }
 
 /// Panic, naming the leaf, if `t`, which `what` makes a register fragment
@@ -2483,7 +2520,7 @@ pub(crate) fn require_static_fragment_shape<U>(t: &Tensor<U>, what: &str) {
 pub fn make_coord_tensor(origin: impl Into<Coord>, layout: Layout) -> Tensor<Ident> {
     // A runtime origin may be negative, as a domain_offset shift may.
     let origin = origin.into().map(&mut IndexExpr::with_signed_runtime_values);
-    Tensor::new(Engine::ArithTuple(origin), layout)
+    Tensor::new(TensorStorageKind::CoordinateOriginOffset(origin), layout)
 }
 
 /// A tensor whose element at coordinate `c` is `c` itself (CuTe DSL's
@@ -2604,7 +2641,7 @@ impl<T: Numeric> Carry for Tensor<T> {
         if self.register_storage().is_some_and(|s| s.wgmma_a.get()) {
             crate::nvgpu::warpgroup::mark_a_fragment(&storage, T::DTYPE);
         }
-        Tensor { engine: Engine::Register(storage), ..self.clone() }
+        Tensor { tensor_storage_kind: TensorStorageKind::Register(storage), ..self.clone() }
     }
 
     /// Register tensors are rebuilt with the layout, offset and swizzle of
@@ -2612,7 +2649,11 @@ impl<T: Numeric> Carry for Tensor<T> {
     fn structure_mismatch(&self, other: &Self) -> Option<String> {
         let registers = |t: &Self| t.register_storage().map(|s| s.len());
         let same_registers = registers(self) == registers(other);
-        if self.layout == other.layout && self.offset == other.offset && self.inner == other.inner && same_registers {
+        if self.layout == other.layout
+            && self.offset == other.offset
+            && self.swizzling_options == other.swizzling_options
+            && same_registers
+        {
             return None;
         }
         let describe = |t: &Self| {
@@ -2634,24 +2675,24 @@ impl<T: Numeric> Carry for Tensor<T> {
 
 impl<T> fmt::Debug for Tensor<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match &self.engine {
-            Engine::Memory { space: MemSpace::Global, .. } => "gmem",
-            Engine::Memory { space: MemSpace::Shared, .. } => "smem",
-            Engine::Memory { space: MemSpace::Local, .. } => "stack",
-            Engine::Memory { space: MemSpace::Raw(_), .. } => "raw",
-            Engine::Memory { space: MemSpace::Constant, .. } => "cmem",
-            Engine::Register(_) => "rmem",
-            Engine::ArithTuple(_) => "coord",
-            Engine::SmemDesc { .. } => "smem_desc",
+        let kind = match &self.tensor_storage_kind {
+            TensorStorageKind::Memory { space: MemSpace::Global, .. } => "gmem",
+            TensorStorageKind::Memory { space: MemSpace::Shared, .. } => "smem",
+            TensorStorageKind::Memory { space: MemSpace::Local, .. } => "stack",
+            TensorStorageKind::Memory { space: MemSpace::Raw(_), .. } => "raw",
+            TensorStorageKind::Memory { space: MemSpace::Constant, .. } => "cmem",
+            TensorStorageKind::Register(_) => "rmem",
+            TensorStorageKind::CoordinateOriginOffset(_) => "coord",
+            TensorStorageKind::SmemDesc { .. } => "smem_desc",
         };
         write!(f, "tensor<{kind}")?;
-        match &self.inner {
-            TensorInner::Identity => {}
-            TensorInner::Swizzle { elem, .. } => write!(f, ", {elem}")?,
-            TensorInner::Layout { inner, base } => write!(f, ", {:?} + {inner:?} o", base)?,
+        match &self.swizzling_options {
+            SwizzlingOptions::Identity_NoSwizzle => {}
+            SwizzlingOptions::Swizzle { elem, .. } => write!(f, ", {elem}")?,
+            SwizzlingOptions::Layout { inner, base } => write!(f, ", {:?} + {inner:?} o", base)?,
         }
-        match &self.engine {
-            Engine::ArithTuple(origin) => write!(f, "> {origin:?} + {:?}", self.layout),
+        match &self.tensor_storage_kind {
+            TensorStorageKind::CoordinateOriginOffset(origin) => write!(f, "> {origin:?} + {:?}", self.layout),
             _ => write!(f, "> {:?} + {:?}", self.layout, self.offset),
         }
     }
@@ -2709,10 +2750,12 @@ pub fn recast_tensor<U: Numeric, T: Numeric>(src: &Tensor<T>) -> Tensor<U> {
             sw
         }
     };
-    match &src.engine {
-        Engine::ArithTuple(_) => panic!("cute: recast_tensor: a coordinate tensor holds coordinates, not elements"),
-        Engine::SmemDesc { .. } => panic!("cute: recast_tensor: a WGMMA fragment holds matrix descriptors"),
-        Engine::Memory { .. } => {
+    match &src.tensor_storage_kind {
+        TensorStorageKind::CoordinateOriginOffset(_) => {
+            panic!("cute: recast_tensor: a coordinate tensor holds coordinates, not elements")
+        }
+        TensorStorageKind::SmemDesc { .. } => panic!("cute: recast_tensor: a WGMMA fragment holds matrix descriptors"),
+        TensorStorageKind::Memory { .. } => {
             let g = gcd(tb, ub);
             let up = ub / g;
             if up > 1 {
@@ -2756,27 +2799,29 @@ pub fn recast_tensor<U: Numeric, T: Numeric>(src: &Tensor<T>) -> Tensor<U> {
                     src.layout
                 );
             }
-            let (buffer, space, peer, offset) = match src.engine {
-                Engine::Memory { buffer, space, peer } => (buffer, space, peer, src.offset.clone()),
+            let (buffer, space, peer, offset) = match src.tensor_storage_kind {
+                TensorStorageKind::Memory { buffer, space, peer } => (buffer, space, peer, src.offset.clone()),
                 _ => unreachable!("a memory tensor"),
             };
             let ptr = Ptr::<T> { buffer, space, offset, swizzle: None, peer, _t: PhantomData }.cast::<U>();
             let inner = match (src.swizzle(), src.swizzle_in_layout()) {
-                (Some(sw), in_layout) => match TensorInner::swizzle::<U>(recast_swizzle(sw)) {
-                    TensorInner::Swizzle { elem, bytes, .. } => TensorInner::Swizzle { elem, bytes, in_layout },
+                (Some(sw), in_layout) => match SwizzlingOptions::swizzle::<U>(recast_swizzle(sw)) {
+                    SwizzlingOptions::Swizzle { elem, bytes, .. } => {
+                        SwizzlingOptions::Swizzle { elem, bytes, in_layout }
+                    }
                     other => other,
                 },
-                (None, _) => TensorInner::Identity,
+                (None, _) => SwizzlingOptions::Identity_NoSwizzle,
             };
-            Tensor { inner, ..make_tensor(&ptr, layout) }
+            Tensor { swizzling_options: inner, ..make_tensor(&ptr, layout) }
         }
-        Engine::Register(_) => {
+        TensorStorageKind::Register(_) => {
             assert!(
                 T::DTYPE != DType::Bool && U::DTYPE != DType::Bool,
                 "cute: recast_tensor: Boolean fragments have no bit layout to repack"
             );
             let layout = crate::layout::recast_layout(ub, tb, &src.layout);
-            let out = make_fragment_with_layout::<U>(layout);
+            let out = make_register_fragment_with_layout::<U>(layout);
             let (n_src, n_dst) = (src.layout.cosize(), out.layout.cosize());
             let loc = Location::caller();
             let read = |i: usize| src.load_at(IndexExpr::Static(i)).checked();

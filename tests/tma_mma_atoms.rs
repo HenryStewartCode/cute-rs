@@ -10,7 +10,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cute_rs::nvgpu::{make_im2col_tma_atom_a, make_tiled_tma_atom_a, make_tiled_tma_atom_b, make_tiled_tma_atom_c};
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{self, CtaGroup, MmaF16BF16Op, OperandSource, SmemLayoutAtomKind};
+use cute_rs::tcgen05::{
+    self, BlackwellMmaF16BF16Op, MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern, TMEM_or_SMEM,
+};
 use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_smem_layout_c};
 
 const TILER: (usize, usize, usize) = (128, 256, 64);
@@ -30,14 +32,14 @@ fn build_panic(f: impl FnOnce()) -> String {
 }
 
 fn mma() -> TiledMma {
-    let op = MmaF16BF16Op::new(
+    let op = BlackwellMmaF16BF16Op::new(
         DType::F16,
         DType::F32,
         (128, 256, 16),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
     );
     make_tiled_mma(op, Layout::col_major((1, 1, 1)))
 }
@@ -62,7 +64,7 @@ fn tiling<T: Numeric>(info: &cpasync::TmaInfo<T>) -> String {
 /// The explicit equivalent: the K-major 128-byte-swizzle atom tiled over the
 /// `(rows, 64)` tile, with that tile as the tiler.
 fn explicit<T: Numeric>(g: &Tensor<T>, rows: usize, mc: usize) -> String {
-    let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+    let atom = tcgen05::make_smem_layout_atom::<F16>(MmaSharedMemoryLayoutPattern::K_SW128);
     let smem = tile_to_shape_swizzled(&atom, (rows, 64));
     let op: CopyOp = if mc == 1 {
         cpasync::CopyBulkTensorTileG2SOp::default().into()
@@ -136,7 +138,7 @@ fn c_atom_stores_the_mma_tile() {
         let sc = make_smem_layout_c(&mma, TILER, DType::F16, 1, false);
         let s2g = cpasync::CopyBulkTensorTileS2GOp;
         let ic = make_tiled_tma_atom_c(s2g, &c, sc.select(&[0, 1, 2]), TILER, &mma);
-        let flat = make_composed_layout(sc.swizzle().unwrap(), 0, sc.outer.select(&[0, 1, 2]).mode(0));
+        let flat = make_composed_layout(sc.swizzle().unwrap(), 0, sc.first_layout.select(&[0, 1, 2]).mode(0));
         let ex = cpasync::make_tiled_tma_atom(s2g, &c, flat, (128, 256), 1);
         assert_eq!(tiling(&ic), tiling(&ex));
         let red = cpasync::CopyReduceBulkTensorTileS2GOp::default();
@@ -186,7 +188,7 @@ fn im2col_a_atom_tiles_as_the_explicit_cta_tile() {
         let conv = cpasync::Im2colOptions::conv(&[3, 3], &[1, 1], &[1, 1], &[1, 1], &[1, 1]);
         let op = cpasync::CopyBulkTensorIm2ColG2SOp::default();
         let ia = make_im2col_tma_atom_a(op, &x, sa.clone(), TILER, &mma, &conv, None);
-        let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+        let atom = tcgen05::make_smem_layout_atom::<F16>(MmaSharedMemoryLayoutPattern::K_SW128);
         let ex = cpasync::make_im2col_tma_atom(op, &x, tile_to_shape_swizzled(&atom, (128, 64)), (128, 64), &conv);
         let spec = |i: &cpasync::TmaInfo<F16>| format!("{:?}", i.atom.tma_info().unwrap().spec());
         assert_eq!(spec(&ia), spec(&ex));

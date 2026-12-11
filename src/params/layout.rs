@@ -6,7 +6,7 @@
 use super::symint::{SpecLeaf, SpecTuple, SymInt};
 use super::tensor::{declare_tree, pack_tree, static_stride};
 use super::{ArgError, ArgPack, KernelParam, leaf_name};
-use crate::layout::{ComposedLayout, Inner, IntTuple, Layout, Shape, StrideLeaf};
+use crate::layout::{ComposedLayout, IntTuple, Layout, LayoutOrSwizzle, Shape, StrideLeaf};
 
 /// The description of a layout parameter: a shape whose layout is compact
 /// column-major (CuTe's `make_layout(shape)`, its strides computed in the
@@ -77,7 +77,7 @@ pub fn param_shape(name: &str, spec: &SpecTuple) -> Shape {
 /// leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComposedSpec {
-    pub inner: Inner,
+    pub inner: LayoutOrSwizzle,
     pub offset: SpecTuple,
     pub outer: LayoutSpec,
 }
@@ -90,7 +90,11 @@ pub fn param_composed_layout(name: &str, spec: &ComposedSpec) -> ComposedLayout 
     let name = leaf_name(name);
     let offset = declare_tree(&format!("{name}_offset"), &spec.offset);
     let outer = param_layout(&format!("{name}_outer"), &spec.outer);
-    ComposedLayout { inner: spec.inner.clone(), offset, outer }
+    ComposedLayout {
+        second_transformation_layout_or_swizzle: spec.inner.clone(),
+        intermediate_offset: offset,
+        first_layout: outer,
+    }
 }
 
 fn static_parts(name: &str, layout: &Layout) -> Result<(IntTuple, IntTuple), ArgError> {
@@ -190,20 +194,30 @@ impl KernelParam for ComposedLayout {
 
     #[track_caller]
     fn spec_of(host: &ComposedLayout) -> ComposedSpec {
-        let offset = host.offset.as_static().unwrap_or_else(|| panic!("cute: a host composed layout must be static"));
-        ComposedSpec { inner: host.inner.clone(), offset: (&offset).into(), outer: LayoutSpec::of(&host.outer) }
+        let offset = host
+            .intermediate_offset
+            .as_static()
+            .unwrap_or_else(|| panic!("cute: a host composed layout must be static"));
+        ComposedSpec {
+            inner: host.second_transformation_layout_or_swizzle.clone(),
+            offset: (&offset).into(),
+            outer: LayoutSpec::of(&host.first_layout),
+        }
     }
 
     fn pack(name: &str, spec: &ComposedSpec, host: &ComposedLayout, out: &mut ArgPack) -> Result<(), ArgError> {
         let name = leaf_name(name);
-        if host.inner != spec.inner {
+        if host.second_transformation_layout_or_swizzle != spec.inner {
             return Err(ArgError::new(
                 &name,
-                format!("the kernel was built for the inner function {:?}, launched with {:?}", spec.inner, host.inner),
+                format!(
+                    "the kernel was built for the inner function {:?}, launched with {:?}",
+                    spec.inner, host.second_transformation_layout_or_swizzle
+                ),
             ));
         }
         let offset = host
-            .offset
+            .intermediate_offset
             .as_static()
             .ok_or_else(|| ArgError::new(&name, format!("a host composed layout must be static, got {host}")))?;
         if !offset.congruent(&spec.offset) {
@@ -213,7 +227,7 @@ impl KernelParam for ComposedLayout {
             ));
         }
         pack_tree(&format!("{name}_offset"), &spec.offset, &offset, "offset", out)?;
-        pack_layout(&format!("{name}_outer"), &spec.outer, &host.outer, out)
+        pack_layout(&format!("{name}_outer"), &spec.outer, &host.first_layout, out)
     }
 
     fn carry_mismatch(&self, other: &Self) -> Option<String> {

@@ -24,7 +24,7 @@ pub mod tcgen05;
 // Cute.nvgpu.warp's block-scaled MMAs.
 pub mod warp;
 
-pub use common::{OperandMajorMode, OutputMajorMode};
+pub use common::{MN_Major_Or_K_Major, OutputMajorMode};
 pub use tma_sm100_mma::{
     make_im2col_tma_atom_a, make_tiled_tma_atom_a, make_tiled_tma_atom_a_with, make_tiled_tma_atom_b,
     make_tiled_tma_atom_b_with, make_tiled_tma_atom_c,

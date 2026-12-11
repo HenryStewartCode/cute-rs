@@ -117,7 +117,7 @@ fn operations(r: IndexExpr) -> Vec<(String, Op)> {
     let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((8, 4)), &Layout::row_major((1, 4)));
     let mma = make_tiled_mma(make_mma_atom(MmaOp::UniversalFma(DType::F32)), Layout::col_major((4, 8, 1)));
     let tensor_core =
-        make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)));
+        make_tiled_mma(PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)));
     let mut ops: Vec<(String, Op)> = vec![
         ("local_tile at a tile".into(), Box::new(|t| local_tile(t, (8, 4), (1, 2)))),
         ("local_tile keeping the rest".into(), Box::new(|t| local_tile(t, (8, 4), (1, ..)))),
@@ -132,20 +132,20 @@ fn operations(r: IndexExpr) -> Vec<(String, Op)> {
         ("group_modes".into(), Box::new(|t| t.group_modes(0, 2))),
     ];
     for thread in [0usize, 5, 31] {
-        let thr = tiled.get_slice(thread);
+        let thr = tiled.copy_thread_view(thread);
         let (s, d) = (thr.clone(), thr);
-        ops.push((format!("partition_s, thread {thread}"), Box::new(move |t| s.partition_s(t))));
+        ops.push((format!("partition_s, thread {thread}"), Box::new(move |t| s.create_source_view_for_thread(t))));
         ops.push((
             format!("partition_d of a band, thread {thread}"),
-            Box::new(move |t| d.partition_d(&local_tile(t, (8, 16), (1, ..)))),
+            Box::new(move |t| d.create_destination_view_for_thread(&local_tile(t, (8, 16), (1, ..)))),
         ));
-        let tm = mma.get_slice(thread);
+        let tm = mma.create_mma_thread_view(thread);
         let (a, b, c) = (tm.clone(), tm.clone(), tm);
-        ops.push((format!("partition_a, thread {thread}"), Box::new(move |t| a.partition_a(t))));
-        ops.push((format!("partition_b, thread {thread}"), Box::new(move |t| b.partition_b(t))));
-        ops.push((format!("partition_c, thread {thread}"), Box::new(move |t| c.partition_c(t))));
-        let tc = tensor_core.get_slice(thread * 3 % 128);
-        ops.push((format!("tensor-core partition_c, thread {thread}"), Box::new(move |t| tc.partition_c(t))));
+        ops.push((format!("partition_a, thread {thread}"), Box::new(move |t| a.create_thread_view_a(t))));
+        ops.push((format!("partition_b, thread {thread}"), Box::new(move |t| b.create_thread_view_b(t))));
+        ops.push((format!("partition_c, thread {thread}"), Box::new(move |t| c.create_thread_view_c(t))));
+        let tc = tensor_core.create_mma_thread_view(thread * 3 % 128);
+        ops.push((format!("tensor-core partition_c, thread {thread}"), Box::new(move |t| tc.create_thread_view_c(t))));
         let threads = Layout::col_major((4, 8));
         let lp = threads.clone();
         ops.push((format!("local_partition, thread {thread}"), Box::new(move |t| local_partition(t, &lp, thread))));
@@ -266,12 +266,30 @@ fn gemm_tiles_of_runtime_extents() {
             assert_same_tensor("B's tiles", &gb, &fb, &ids, &values);
             assert_same_tensor("C's tile", &gc, &fc, &ids, &values);
             for thread in [0usize, 7, 31] {
-                let thr = mma.get_slice(thread);
-                assert_same_tensor("partition_a", &thr.partition_a(&ga), &thr.partition_a(&fa), &ids, &values);
-                assert_same_tensor("partition_b", &thr.partition_b(&gb), &thr.partition_b(&fb), &ids, &values);
-                assert_same_tensor("partition_c", &thr.partition_c(&gc), &thr.partition_c(&fc), &ids, &values);
+                let thr = mma.create_mma_thread_view(thread);
+                assert_same_tensor(
+                    "partition_a",
+                    &thr.create_thread_view_a(&ga),
+                    &thr.create_thread_view_a(&fa),
+                    &ids,
+                    &values,
+                );
+                assert_same_tensor(
+                    "partition_b",
+                    &thr.create_thread_view_b(&gb),
+                    &thr.create_thread_view_b(&fb),
+                    &ids,
+                    &values,
+                );
+                assert_same_tensor(
+                    "partition_c",
+                    &thr.create_thread_view_c(&gc),
+                    &thr.create_thread_view_c(&fc),
+                    &ids,
+                    &values,
+                );
                 // One K tile, at a runtime index, has static extents.
-                let one = thr.partition_a(&ga).slice((.., .., .., thread_idx().x % 4));
+                let one = thr.create_thread_view_a(&ga).slice((.., .., .., thread_idx().x % 4));
                 assert!(one.shape().is_static(), "{one:?}");
             }
         }
@@ -334,7 +352,7 @@ fn size_queries_of_tensors() {
 fn cosize_of_a_swizzled_tensor() {
     Kernel::build("swizzled_cosize", || {
         let layout = make_composed_layout(make_swizzle(2, 3, 3), 0, Layout::row_major((8, 20)));
-        let smem = make_smem_tensor::<F16>(layout.clone());
+        let smem = make_shared_memory_tensor::<F16>(layout.clone());
         assert_eq!(cosize(&layout, &[]), IndexExpr::Static(160));
         assert_eq!(cosize(&smem, &[]), IndexExpr::Static(160));
         assert_eq!(cosize(&smem.slice((0, ..)), &[]), IndexExpr::Static(20));
@@ -364,9 +382,13 @@ fn cosize_of_identity_tensors() {
         let atom = make_copy_atom::<i32>(CopyOp::Universal { bits: 128 });
         let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((8, 2)), &Layout::row_major((1, 4)));
         for thread in [0usize, 7, 15] {
-            assert_eq!(cosize(&tiled.get_slice(thread).partition_s(&id), &[]), st(4), "thread {thread}");
+            assert_eq!(
+                cosize(&tiled.copy_thread_view(thread).create_source_view_for_thread(&id), &[]),
+                st(4),
+                "thread {thread}"
+            );
         }
-        assert_eq!(cosize(&tiled.get_slice(thread_idx().x).partition_s(&id), &[]), st(4));
+        assert_eq!(cosize(&tiled.copy_thread_view(thread_idx().x).create_source_view_for_thread(&id), &[]), st(4));
         // A tile, a row, and the tiles of a partial last tile, which hold
         // coordinates past the tensor's (16 x 24 of them).
         let tile = local_tile(&make_identity_tensor((64, 64)), (8, 4), (5, 3));
@@ -392,11 +414,11 @@ fn tensor_parameters_of_runtime_extents_are_sized_at_launch() {
     let kernel = Kernel::build("launch_sized", || {
         let (m, _) = extent("m", 1);
         let k = param_extent("k", 1);
-        let x = param_tensor::<f32>("x", Layout::row_major((m.clone(), 8)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((m.clone(), 8)));
         assert_eq!(x.layout().to_string(), "(?,8):(8,1)");
-        let _ = param_tensor::<f32>("y", Layout::col_major((4, 8)));
-        let _ = param_tensor::<f32>("z", Layout::with_strides((4, 8), (k, 1)));
-        let _ = param_tensor::<f32>("w", Layout::new(m, 0));
+        let _ = global_parameter_tensor::<f32>("y", Layout::col_major((4, 8)));
+        let _ = global_parameter_tensor::<f32>("z", Layout::with_strides((4, 8), (k, 1)));
+        let _ = global_parameter_tensor::<f32>("w", Layout::new(m, 0));
     });
     let lens: Vec<_> = kernel.ir().buffers.iter().map(|b| (b.name.as_str(), b.len)).collect();
     assert_eq!(lens, [("x", None), ("y", Some(32)), ("z", None), ("w", Some(1))]);
@@ -507,8 +529,11 @@ fn coordinate_tensors() {
                 )
             }),
             ("partition_s", 4, |c, x, t| {
-                let thr = t.get_slice(3);
-                (thr.partition_s(&local_tile(c, (4, 8), (2, 0))), thr.partition_s(&local_tile(x, (4, 8), (2, 0))))
+                let thr = t.copy_thread_view(3);
+                (
+                    thr.create_source_view_for_thread(&local_tile(c, (4, 8), (2, 0))),
+                    thr.create_source_view_for_thread(&local_tile(x, (4, 8), (2, 0))),
+                )
             }),
             ("zipped_divide", 384, |c, x, _| (zipped_divide(c, (4, 8)), zipped_divide(x, (4, 8)))),
             ("slice", 16, |c, x, _| (c.slice((.., 5)), x.slice((.., 5)))),

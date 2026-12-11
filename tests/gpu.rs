@@ -1206,8 +1206,8 @@ fn dynamic_shared_memory_at_several_launch_sizes() {
 /// `total_smem_size` and what it read.
 fn smem_sizes_kernel(static_bytes: usize, big: usize, region: Option<usize>, raw: i32) -> Kernel {
     Kernel::builder("smem_sizes").block_dim([32, 1, 1]).build(move || {
-        let x = param_tensor::<u8>("x", Layout::col_major(32));
-        let out = param_tensor::<i32>("out", Layout::row_major((32, 5)));
+        let x = global_parameter_tensor::<u8>("x", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((32, 5)));
         let t = thread_idx().x;
         let mut buffers = Vec::new();
         if static_bytes > 0 {
@@ -1733,7 +1733,7 @@ fn device_targets() {
     }
     // run_cuda picks the best target.
     let kernel = Kernel::build("device_targets", || {
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         out.store(t, t.to::<f32>() * 2.0f32);
     });

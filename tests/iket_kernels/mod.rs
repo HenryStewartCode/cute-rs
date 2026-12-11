@@ -20,13 +20,13 @@ pub fn traced_handoff(iket: Option<IketOptions>) -> Kernel {
         opts = opts.iket(o);
     }
     opts.build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(ITEMS * 32));
-        let sums = param_tensor::<u32>("sums", Layout::col_major(32));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(ITEMS * 32));
+        let sums = global_parameter_tensor::<u32>("sums", Layout::col_major(32));
         let lane = lane_idx();
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let options = PipelineAsyncOptions { name: "handoff".to_string(), ..PipelineAsyncOptions::default() };
         let pipeline = PipelineAsync::create(STAGES, warp, warp, options);
-        let data = make_smem_tensor::<u32>(Layout::col_major(STAGES * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(STAGES * 32));
         let (producer, consumer) = pipeline.make_participants();
         let items = ITEMS as i32;
         if_else(

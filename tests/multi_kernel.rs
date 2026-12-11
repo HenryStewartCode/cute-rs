@@ -163,7 +163,7 @@ fn the_cache_key_covers_every_kernel() {
     changed.compile_with(&tc, &options).unwrap();
     assert_eq!(runs(), before + 1);
     let other_producer = Kernel::builder("mk_producer").block_dim([N as u32, 1, 1]).build(|| {
-        let _x = param_tensor::<i32>("x", Layout::col_major((N,)));
+        let _x = global_parameter_tensor::<i32>("x", Layout::col_major((N,)));
         let h = module_global::<i32>(Some("mk_handoff"), N, AddressSpace::Gmem, None, false);
         h.store(thread_idx().x, 0);
     });
@@ -405,7 +405,7 @@ fn tvm_ffi_module_kernels() {
 fn dynamic_shared_memory_is_declared_once() {
     let dynamic = |name: &str, align: usize| {
         Kernel::build(name, move || {
-            let out = param_tensor::<i32>("out", Layout::col_major((32,)));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major((32,)));
             let p = get_dyn_smem::<i32>(Some(align));
             let t = thread_idx().x;
             if_(t.eq(0), || p.store(7i32));
@@ -453,7 +453,7 @@ fn golden_module_mlir() {
 fn kernels_with_printf_assertions_and_by_value_params_share_a_module() {
     let kernel = |name: &str| {
         Kernel::builder(name).block_dim([32, 1, 1]).build(|| {
-            let out = param_tensor::<i32>("out", Layout::col_major((32,)));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major((32,)));
             let s = param_bytes("s", 8, 4, false);
             let t = thread_idx().x;
             cute_rs::testing::assert_(s.load::<i32>(0).lt(t), "#di_sp distinct[1]<> in a message");

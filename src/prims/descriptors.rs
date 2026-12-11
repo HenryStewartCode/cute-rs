@@ -31,8 +31,8 @@
 
 use crate::DType;
 use crate::ir::UmmaDataKind;
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::tensor::{AddressSpace, Ptr};
 use crate::value::{Numeric, Value};
 
@@ -147,8 +147,8 @@ fn check(ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what()) }
 }
 
-fn major_bit(m: OperandMajorMode) -> u32 {
-    (m == OperandMajorMode::MN) as u32
+fn major_bit(m: MN_Major_Or_K_Major) -> u32 {
+    (m == MN_Major_Or_K_Major::MN_Major) as u32
 }
 
 // ---------------------------------------------------------------------------------------
@@ -664,9 +664,15 @@ fn check_dims(n: u32, m: u32, n_min: u32, m_drop: u32, m_bits: u32) -> Result<()
 /// 24 or 32 and above 32 only multiples of 16; and an 8-bit MN-major B
 /// (`b_mn` for `.kind::i8`, `f8f6f4` and `mxf8f6f4`) doubles N's step (16 for
 /// one CTA; 32 for a pair, as the atoms take it, not run on a device).
-pub(crate) fn check_shape(kind: UmmaDataKind, m: u32, n: u32, cta_group: CtaGroup, b_mn: bool) -> Result<(), String> {
+pub(crate) fn check_shape(
+    kind: UmmaDataKind,
+    m: u32,
+    n: u32,
+    cta_group: MmaNumberOfBlocksInvolved,
+    b_mn: bool,
+) -> Result<(), String> {
     let scaled = matches!(kind, UmmaDataKind::Mxf8f6f4 | UmmaDataKind::Mxf4 | UmmaDataKind::Mxf4Nvf4);
-    let two = cta_group == CtaGroup::TWO;
+    let two = cta_group == MmaNumberOfBlocksInvolved::TWO;
     let ms: &[u32] = match (scaled, two) {
         (false, false) => &[64, 128],
         (false, true) => &[128, 256],
@@ -693,8 +699,8 @@ pub(crate) fn check_shape(kind: UmmaDataKind, m: u32, n: u32, cta_group: CtaGrou
 
 /// MN-major operands are only for 8-, 16- and 32-bit types (CuTe C++'s
 /// descriptor notes: not FP6 or FP4).
-fn check_major(t: DType, major: OperandMajorMode, which: &str) -> Result<(), String> {
-    check(major == OperandMajorMode::K || t.bits() >= 8, || {
+fn check_major(t: DType, major: MN_Major_Or_K_Major, which: &str) -> Result<(), String> {
+    check(major == MN_Major_Or_K_Major::K_Major || t.bits() >= 8, || {
         format!("{which} is {t}, which a tcgen05 MMA only reads K-major")
     })
 }
@@ -716,8 +722,8 @@ pub struct Tcgen05InstrDescFields {
     pub b_format: Tcgen05InputFormat,
     pub a_negate: bool,
     pub b_negate: bool,
-    pub a_major: OperandMajorMode,
-    pub b_major: OperandMajorMode,
+    pub a_major: MN_Major_Or_K_Major,
+    pub b_major: MN_Major_Or_K_Major,
     /// N (a multiple of 8).
     pub n: u32,
     /// M (a multiple of 16).
@@ -740,8 +746,8 @@ impl Default for Tcgen05InstrDescFields {
             b_format: Tcgen05InputFormat(0),
             a_negate: false,
             b_negate: false,
-            a_major: OperandMajorMode::K,
-            b_major: OperandMajorMode::K,
+            a_major: MN_Major_Or_K_Major::K_Major,
+            b_major: MN_Major_Or_K_Major::K_Major,
             n: 0,
             m: 0,
             k_dim: false,
@@ -814,9 +820,9 @@ impl Tcgen05InstrDesc {
         b: DType,
         acc: DType,
         (m, n): (u32, u32),
-        cta_group: CtaGroup,
-        a_major: OperandMajorMode,
-        b_major: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_major: MN_Major_Or_K_Major,
+        b_major: MN_Major_Or_K_Major,
     ) -> Result<Tcgen05InstrDesc, String> {
         check(
             matches!(kind, UmmaDataKind::F16 | UmmaDataKind::Tf32 | UmmaDataKind::I8 | UmmaDataKind::F8F6F4),
@@ -832,7 +838,7 @@ impl Tcgen05InstrDesc {
         check(accs.contains(&acc), || {
             format!(".kind::{} on {a} x {b} accumulates in {accs:?}, not {acc}", kind.ptx())
         })?;
-        check_shape(kind, m, n, cta_group, b_major == OperandMajorMode::MN)?;
+        check_shape(kind, m, n, cta_group, b_major == MN_Major_Or_K_Major::MN_Major)?;
         check_major(a, a_major, "A")?;
         check_major(b, b_major, "B")?;
         Tcgen05InstrDesc::build(&Tcgen05InstrDescFields {
@@ -922,8 +928,8 @@ pub struct Tcgen05MxInstrDescFields {
     pub scale_format: MxScaleFormat,
     pub a_negate: bool,
     pub b_negate: bool,
-    pub a_major: OperandMajorMode,
-    pub b_major: OperandMajorMode,
+    pub a_major: MN_Major_Or_K_Major,
+    pub b_major: MN_Major_Or_K_Major,
     /// N (a multiple of 8 from 8 to 256).
     pub n: u32,
     /// M: 128 or 256.
@@ -946,8 +952,8 @@ impl Default for Tcgen05MxInstrDescFields {
             scale_format: MxScaleFormat::E8M0,
             a_negate: false,
             b_negate: false,
-            a_major: OperandMajorMode::K,
-            b_major: OperandMajorMode::K,
+            a_major: MN_Major_Or_K_Major::K_Major,
+            b_major: MN_Major_Or_K_Major::K_Major,
             n: 0,
             m: 0,
             k_dim: false,
@@ -989,8 +995,8 @@ fn mx_bits(
     sparse: bool,
     a_negate: bool,
     b_negate: bool,
-    a_major: OperandMajorMode,
-    b_major: OperandMajorMode,
+    a_major: MN_Major_Or_K_Major,
+    b_major: MN_Major_Or_K_Major,
     (m, n): (u32, u32),
     scale: MxScaleFormat,
     a_sf_layout: bool,
@@ -1057,14 +1063,14 @@ impl Tcgen05MxInstrDesc {
         b: DType,
         sf: DType,
         (m, n): (u32, u32),
-        cta_group: CtaGroup,
-        a_major: OperandMajorMode,
-        b_major: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_major: MN_Major_Or_K_Major,
+        b_major: MN_Major_Or_K_Major,
     ) -> Result<Tcgen05MxInstrDesc, String> {
         let kind = UmmaDataKind::Mxf8f6f4;
         let (a_format, b_format) = (input_format(kind, a, "A")?, input_format(kind, b, "B")?);
         let scale_format = scale_format(kind, sf)?;
-        check_shape(kind, m, n, cta_group, b_major == OperandMajorMode::MN)?;
+        check_shape(kind, m, n, cta_group, b_major == MN_Major_Or_K_Major::MN_Major)?;
         check_major(a, a_major, "A")?;
         check_major(b, b_major, "B")?;
         Tcgen05MxInstrDesc::build(&Tcgen05MxInstrDescFields {
@@ -1154,8 +1160,8 @@ pub struct Tcgen05MxOmmaInstrDescFields {
     pub scale_format: MxScaleFormat,
     pub a_negate: bool,
     pub b_negate: bool,
-    pub a_major: OperandMajorMode,
-    pub b_major: OperandMajorMode,
+    pub a_major: MN_Major_Or_K_Major,
+    pub b_major: MN_Major_Or_K_Major,
     pub n: u32,
     pub m: u32,
     /// The 2-bit K size, split across bits 3 (high) and 31 (low): 0 for K =
@@ -1179,8 +1185,8 @@ impl Default for Tcgen05MxOmmaInstrDescFields {
             scale_format: MxScaleFormat::E8M0,
             a_negate: false,
             b_negate: false,
-            a_major: OperandMajorMode::K,
-            b_major: OperandMajorMode::K,
+            a_major: MN_Major_Or_K_Major::K_Major,
+            b_major: MN_Major_Or_K_Major::K_Major,
             n: 0,
             m: 0,
             k_dim: 0,
@@ -1239,7 +1245,7 @@ impl Tcgen05MxOmmaInstrDesc {
         kind: UmmaDataKind,
         sf: DType,
         (m, n): (u32, u32),
-        cta_group: CtaGroup,
+        cta_group: MmaNumberOfBlocksInvolved,
     ) -> Result<Tcgen05MxOmmaInstrDesc, String> {
         check(matches!(kind, UmmaDataKind::Mxf4 | UmmaDataKind::Mxf4Nvf4), || {
             format!("Tcgen05MxOmmaInstrDesc is for .kind::mxf4 and mxf4nvf4, not .kind::{}", kind.ptx())
@@ -1375,7 +1381,7 @@ impl TmemAddr {
 mod tests {
     use super::*;
     use crate::layout::Layout;
-    use crate::nvgpu::OperandMajorMode::{K, MN};
+    use crate::nvgpu::MN_Major_Or_K_Major::{K_Major, MN_Major};
 
     #[test]
     fn wgmma_fields_follow_the_ptx_table() {
@@ -1457,8 +1463,8 @@ mod tests {
             b_format: Tcgen05InputFormat(7),
             a_negate: true,
             b_negate: true,
-            a_major: MN,
-            b_major: MN,
+            a_major: MN_Major,
+            b_major: MN_Major,
             n: 504,
             m: 496,
             k_dim: true,
@@ -1493,33 +1499,39 @@ mod tests {
         assert!(Tcgen05InstrDesc::build(&Tcgen05InstrDescFields { a_format: Tcgen05InputFormat(8), ..f }).is_err());
 
         // Shapes and types per kind and CTA group.
-        let one = CtaGroup::ONE;
-        let two = CtaGroup::TWO;
-        let mma = |k, a, b, c, mn, g, am| Tcgen05InstrDesc::for_mma(k, a, b, c, mn, g, am, K);
-        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F16, (64, 8), one, MN).is_ok());
-        assert!(mma(UmmaDataKind::F16, DType::BF16, DType::BF16, DType::F16, (64, 8), one, K).is_err());
-        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (256, 8), one, K).is_err());
-        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (256, 16), two, K).is_ok());
-        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (128, 24), two, K).is_err());
-        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (64, 264), one, K).is_err());
+        let one = MmaNumberOfBlocksInvolved::ONE;
+        let two = MmaNumberOfBlocksInvolved::TWO;
+        let mma = |k, a, b, c, mn, g, am| Tcgen05InstrDesc::for_mma(k, a, b, c, mn, g, am, K_Major);
+        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F16, (64, 8), one, MN_Major).is_ok());
+        assert!(mma(UmmaDataKind::F16, DType::BF16, DType::BF16, DType::F16, (64, 8), one, K_Major).is_err());
+        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (256, 8), one, K_Major).is_err());
+        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (256, 16), two, K_Major).is_ok());
+        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (128, 24), two, K_Major).is_err());
+        assert!(mma(UmmaDataKind::F16, DType::F16, DType::F16, DType::F32, (64, 264), one, K_Major).is_err());
         // `.kind::i8` (a B200, 2026-12-01): 8 to 32 in steps of 8, then multiples of 16; an 8-bit
         // MN-major B doubles the step.
-        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (128, 24), one, K).is_ok());
-        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (128, 40), one, K).is_err());
-        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (64, 48), one, K).is_ok());
-        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (128, 8), one, K).is_ok());
+        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (128, 24), one, K_Major).is_ok());
+        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (128, 40), one, K_Major).is_err());
+        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (64, 48), one, K_Major).is_ok());
+        assert!(mma(UmmaDataKind::I8, DType::I8, DType::U8, DType::I32, (128, 8), one, K_Major).is_ok());
         let mn_b = |k, t, n| {
             let acc = if k == UmmaDataKind::I8 { DType::I32 } else { DType::F32 };
-            Tcgen05InstrDesc::for_mma(k, t, t, acc, (128, n), one, K, MN)
+            Tcgen05InstrDesc::for_mma(k, t, t, acc, (128, n), one, K_Major, MN_Major)
         };
         assert!(mn_b(UmmaDataKind::I8, DType::I8, 8).is_err());
         assert!(mn_b(UmmaDataKind::I8, DType::I8, 16).is_ok());
         assert!(mn_b(UmmaDataKind::F8F6F4, DType::F8E4M3FN, 24).is_err());
         assert!(mn_b(UmmaDataKind::F8F6F4, DType::F8E4M3FN, 32).is_ok());
-        assert!(mma(UmmaDataKind::F8F6F4, DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, (128, 24), one, K).is_ok());
-        assert!(mma(UmmaDataKind::F8F6F4, DType::F4E2M1FN, DType::F8E4M3FN, DType::F32, (128, 8), one, MN).is_err());
-        assert!(mma(UmmaDataKind::Tf32, DType::TF32, DType::TF32, DType::F16, (128, 8), one, K).is_err());
-        assert!(mma(UmmaDataKind::Mxf8f6f4, DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, (128, 8), one, K).is_err());
+        assert!(
+            mma(UmmaDataKind::F8F6F4, DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, (128, 24), one, K_Major).is_ok()
+        );
+        assert!(
+            mma(UmmaDataKind::F8F6F4, DType::F4E2M1FN, DType::F8E4M3FN, DType::F32, (128, 8), one, MN_Major).is_err()
+        );
+        assert!(mma(UmmaDataKind::Tf32, DType::TF32, DType::TF32, DType::F16, (128, 8), one, K_Major).is_err());
+        assert!(
+            mma(UmmaDataKind::Mxf8f6f4, DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, (128, 8), one, K_Major).is_err()
+        );
     }
 
     #[test]
@@ -1533,8 +1545,8 @@ mod tests {
             scale_format: MxScaleFormat::UE5M3,
             a_negate: true,
             b_negate: false,
-            a_major: K,
-            b_major: MN,
+            a_major: K_Major,
+            b_major: MN_Major,
             n: 256,
             m: 256,
             k_dim: true,
@@ -1556,15 +1568,23 @@ mod tests {
                 DType::F8E5M2,
                 DType::F8E8M0FNU,
                 (128, 8),
-                CtaGroup::ONE,
-                K,
-                K
+                MmaNumberOfBlocksInvolved::ONE,
+                K_Major,
+                K_Major
             )
             .is_ok()
         );
         assert!(
-            Tcgen05MxInstrDesc::for_mma(DType::F8E4M3FN, DType::F8E5M2, DType::F8E4M3FN, (128, 8), CtaGroup::ONE, K, K)
-                .is_err()
+            Tcgen05MxInstrDesc::for_mma(
+                DType::F8E4M3FN,
+                DType::F8E5M2,
+                DType::F8E4M3FN,
+                (128, 8),
+                MmaNumberOfBlocksInvolved::ONE,
+                K_Major,
+                K_Major
+            )
+            .is_err()
         );
         assert!(
             Tcgen05MxInstrDesc::for_mma(
@@ -1572,9 +1592,9 @@ mod tests {
                 DType::F8E5M2,
                 DType::F8E8M0FNU,
                 (128, 8),
-                CtaGroup::TWO,
-                K,
-                K
+                MmaNumberOfBlocksInvolved::TWO,
+                K_Major,
+                K_Major
             )
             .is_err()
         );
@@ -1590,9 +1610,23 @@ mod tests {
             Tcgen05MxOmmaInstrDesc::build(&Tcgen05MxOmmaInstrDescFields { b_format: Tcgen05InputFormat(0), ..o })
                 .is_err()
         );
-        assert!(Tcgen05MxOmmaInstrDesc::for_mma(UmmaDataKind::Mxf4, DType::F8E4M3FN, (128, 8), CtaGroup::ONE).is_err());
         assert!(
-            Tcgen05MxOmmaInstrDesc::for_mma(UmmaDataKind::Mxf4Nvf4, DType::F8E4M3FN, (256, 16), CtaGroup::TWO).is_ok()
+            Tcgen05MxOmmaInstrDesc::for_mma(
+                UmmaDataKind::Mxf4,
+                DType::F8E4M3FN,
+                (128, 8),
+                MmaNumberOfBlocksInvolved::ONE
+            )
+            .is_err()
+        );
+        assert!(
+            Tcgen05MxOmmaInstrDesc::for_mma(
+                UmmaDataKind::Mxf4Nvf4,
+                DType::F8E4M3FN,
+                (256, 16),
+                MmaNumberOfBlocksInvolved::TWO
+            )
+            .is_ok()
         );
     }
 
@@ -1612,12 +1646,12 @@ mod tests {
         use crate::nvgpu::warpgroup::gmma_desc_fields;
         // K-major, 16-bit, 128-byte swizzle: rows of 64 elements, SBO 8 rows = 1024 bytes.
         let tile = Layout::new(((8, 8), (8, 2)), ((64, 512), (1, 8)));
-        let got = gmma_desc_fields(&tile, 64, K, 3, 16).unwrap();
+        let got = gmma_desc_fields(&tile, 64, K_Major, 3, 16).unwrap();
         let want = WgmmaSmemDesc::build(0u32, 16, 1024, 0, WgmmaSwizzle::Swizzle128B).unwrap();
         assert_eq!(Some(got), want.bits().as_static());
         // K-major, interleaved: LBO 128 bytes (8 rows of 16 bytes), SBO 256.
         let tile = Layout::new(((8, 8), (8, 2)), ((8, 128), (1, 64)));
-        let got = gmma_desc_fields(&tile, 64, K, 0, 16).unwrap();
+        let got = gmma_desc_fields(&tile, 64, K_Major, 0, 16).unwrap();
         let want = WgmmaSmemDesc::build(0u32, 128, 256, 0, WgmmaSwizzle::Interleave).unwrap();
         assert_eq!(Some(got), want.bits().as_static());
     }
@@ -1628,7 +1662,7 @@ mod tests {
         use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaLayoutType, umma_desc_fields};
         // K-major, 16-bit, 128-byte swizzle, 128 rows: SBO 1024 bytes, LBO written as 16.
         let tile = Layout::new(((8, 16), (8, 2)), ((64, 512), (1, 8)));
-        let f = umma_desc_fields(&tile, K, UmmaLayoutType::Swizzle128B, 16, UmmaDescEncoding::Sm100).unwrap();
+        let f = umma_desc_fields(&tile, K_Major, UmmaLayoutType::Swizzle128B, 16, UmmaDescEncoding::Sm100).unwrap();
         let fields = Tcgen05SmemDescFields {
             leading_byte_offset: 16,
             stride_byte_offset: 1024,
@@ -1642,36 +1676,59 @@ mod tests {
     /// The UMMA atoms' instruction descriptors are the builders'.
     #[test]
     fn umma_atom_instruction_descriptors_match_the_builders() {
-        use crate::nvgpu::tcgen05::{MmaF16BF16Op, MmaMXF4NVF4Op, MmaMXF8F6F4Op, OperandSource};
-        let s = OperandSource::SMEM;
-        let k = MmaF16BF16Op::new(DType::BF16, DType::F32, (128, 64), CtaGroup::ONE, s, MN, K).kind();
+        use crate::nvgpu::tcgen05::{BlackwellMmaF16BF16Op, MmaMXF4NVF4Op, MmaMXF8F6F4Op, TMEM_or_SMEM};
+        let s = TMEM_or_SMEM::SMEM;
+        let k = BlackwellMmaF16BF16Op::new(
+            DType::BF16,
+            DType::F32,
+            (128, 64),
+            MmaNumberOfBlocksInvolved::ONE,
+            s,
+            MN_Major,
+            K_Major,
+        )
+        .kind();
         let d = Tcgen05InstrDesc::for_mma(
             UmmaDataKind::F16,
             DType::BF16,
             DType::BF16,
             DType::F32,
             (128, 64),
-            CtaGroup::ONE,
-            MN,
-            K,
+            MmaNumberOfBlocksInvolved::ONE,
+            MN_Major,
+            K_Major,
         )
         .unwrap();
         assert_eq!(Some(k.idesc()), d.bits().as_static());
-        let k = MmaMXF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, (128, 256), CtaGroup::ONE, s, K, K).kind();
+        let k = MmaMXF8F6F4Op::new(
+            DType::F4E2M1FN,
+            DType::F8E4M3FN,
+            (128, 256),
+            MmaNumberOfBlocksInvolved::ONE,
+            s,
+            K_Major,
+            K_Major,
+        )
+        .kind();
         let d = Tcgen05MxInstrDesc::for_mma(
             DType::F4E2M1FN,
             DType::F8E4M3FN,
             DType::F8E8M0FNU,
             (128, 256),
-            CtaGroup::ONE,
-            K,
-            K,
+            MmaNumberOfBlocksInvolved::ONE,
+            K_Major,
+            K_Major,
         )
         .unwrap();
         assert_eq!(Some(k.idesc()), d.bits().as_static());
-        let k = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 128), CtaGroup::TWO, s).kind();
-        let d = Tcgen05MxOmmaInstrDesc::for_mma(UmmaDataKind::Mxf4Nvf4, DType::F8E4M3FN, (256, 128), CtaGroup::TWO)
-            .unwrap();
+        let k = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 128), MmaNumberOfBlocksInvolved::TWO, s).kind();
+        let d = Tcgen05MxOmmaInstrDesc::for_mma(
+            UmmaDataKind::Mxf4Nvf4,
+            DType::F8E4M3FN,
+            (256, 128),
+            MmaNumberOfBlocksInvolved::TWO,
+        )
+        .unwrap();
         assert_eq!(Some(k.idesc()), d.bits().as_static());
     }
 }

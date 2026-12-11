@@ -160,7 +160,7 @@ fn builder_api() {
     assert_eq!((u.size_of(), u.align_of()), (1024, 256));
 
     let kernel = Kernel::builder("builder_api").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(2));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(2));
         let base = l.allocate();
         let (d, c) = (data.at(&base), count.at(&base));
         if_(thread_idx().x.eq(0), || {

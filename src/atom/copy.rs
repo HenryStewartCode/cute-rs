@@ -177,7 +177,7 @@ pub enum CopyOp {
     /// Its atoms come from [`make_tiled_tma_atom`](crate::cpasync::make_tiled_tma_atom),
     /// which builds the descriptor; [`copy_with`] issues the plain load with its
     /// mbarrier ([`CopyArgs::tma_bar_ptr`]).
-    TmaLoad { multicast: bool, cta_group: crate::cpasync::CtaGroup },
+    TmaLoad { multicast: bool, cta_group: crate::cpasync::MmaNumberOfBlocksInvolved },
     /// A TMA store of a tile from shared to global memory
     /// ([`cpasync::CopyBulkTensorTileS2GOp`](crate::cpasync::CopyBulkTensorTileS2GOp)).
     TmaStore,
@@ -191,7 +191,11 @@ pub enum CopyOp {
     /// its multicast form) or with overrides
     /// ([`cpasync::CopyBulkTensorTileG2SOverrideOp`](crate::cpasync::CopyBulkTensorTileG2SOverrideOp),
     /// its multicast form).
-    TmaLoadMode { mode: crate::cpasync::TmaOpMode, multicast: bool, cta_group: crate::cpasync::CtaGroup },
+    TmaLoadMode {
+        mode: crate::cpasync::TmaOpMode,
+        multicast: bool,
+        cta_group: crate::cpasync::MmaNumberOfBlocksInvolved,
+    },
     /// A TMA store in another access mode: im2col without offsets
     /// ([`cpasync::CopyBulkTensorIm2ColS2GOp`](crate::cpasync::CopyBulkTensorIm2ColS2GOp)),
     /// scatter4 ([`cpasync::CopyBulkTensor2DScatter4S2GOp`](crate::cpasync::CopyBulkTensor2DScatter4S2GOp))
@@ -1275,8 +1279,8 @@ impl<T: Numeric> TiledCopy<T> {
     }
 
     /// Thread `thr_idx`'s view.
-    pub fn get_slice(&self, thr_idx: impl Into<IndexExpr>) -> ThrCopy<T> {
-        ThrCopy { tiled: self.clone(), thr_idx: thr_idx.into() }
+    pub fn copy_thread_view(&self, thr_idx: impl Into<IndexExpr>) -> CopyThreadView<T> {
+        CopyThreadView { tiled_copy: self.clone(), thr_idx: thr_idx.into() }
     }
 
     /// View a thread's fragment (a register tensor whose mode 0 holds that
@@ -1348,22 +1352,22 @@ impl<T: Numeric> TiledCopy<T> {
 
     /// `(thread, value, rest...)` view of a tensor layout, for the source
     /// (`src == true`) or destination side of the atom.
-    fn tidfrg(&self, layout: &Layout, src: bool) -> Layout {
+    fn make_copy_thread_fragment_layout(&self, layout: &Layout, src: bool) -> Layout {
         self.tile2thrfrg(&layout.zipped_divide(&self.tiler), &self.ref2trg(src))
     }
 }
 
 /// One thread's slice of a [`TiledCopy`].
 #[derive(Clone, Debug)]
-pub struct ThrCopy<T> {
-    tiled: TiledCopy<T>,
+pub struct CopyThreadView<T> {
+    tiled_copy: TiledCopy<T>,
     thr_idx: IndexExpr,
 }
 
-impl<T: Numeric> ThrCopy<T> {
+impl<T: Numeric> CopyThreadView<T> {
     /// The tiled copy this is a slice of.
     pub fn tiled_copy(&self) -> &TiledCopy<T> {
-        &self.tiled
+        &self.tiled_copy
     }
 
     /// The thread whose slice this is.
@@ -1372,10 +1376,12 @@ impl<T: Numeric> ThrCopy<T> {
     }
 
     #[track_caller]
-    fn partition<U>(&self, t: &Tensor<U>, src: bool) -> Tensor<U> {
-        let tiled = self.tiled.clone();
-        let layout = tiled.tidfrg(t.layout(), src);
-        let viewed = Tileable::map_layout(t, layout, move |l| tiled.tidfrg(l, src));
+    fn create_copy_view_for_thread<U>(&self, original_tensor: &Tensor<U>, src: bool) -> Tensor<U> {
+        let tiled = self.tiled_copy.clone();
+        let layout = tiled.make_copy_thread_fragment_layout(original_tensor.layout(), src);
+        let viewed = Tileable::map_layout(original_tensor, layout, move |layout| {
+            tiled.make_copy_thread_fragment_layout(layout, src)
+        });
         let rest = viewed.layout().mode(2).rank();
         viewed.slice(Tree::Branch(vec![
             Tree::Leaf(Some(self.thr_idx.clone())),
@@ -1388,28 +1394,28 @@ impl<T: Numeric> ThrCopy<T> {
     /// tensor may have runtime extents: `CPY` has the tiled copy's static
     /// extents, and the modes after it count the copy's tiles.
     #[track_caller]
-    pub fn partition_s<U>(&self, t: &Tensor<U>) -> Tensor<U> {
-        self.partition(t, true)
+    pub fn create_source_view_for_thread<U>(&self, original_tensor: &Tensor<U>) -> Tensor<U> {
+        self.create_copy_view_for_thread(original_tensor, true)
     }
 
     /// This thread's part of a destination tile: `(CPY, CPY_M, CPY_N, ...)`,
     /// as in [`partition_s`](Self::partition_s).
     #[track_caller]
-    pub fn partition_d<U>(&self, t: &Tensor<U>) -> Tensor<U> {
-        self.partition(t, false)
+    pub fn create_destination_view_for_thread<U>(&self, original_tensor: &Tensor<U>) -> Tensor<U> {
+        self.create_copy_view_for_thread(original_tensor, false)
     }
 
     /// View a fragment (such as an MMA fragment from `partition_fragment_a/b/c`)
     /// as a destination of this copy ([`TiledCopy::retile`]).
     #[track_caller]
-    pub fn retile_d<U>(&self, frag: &Tensor<U>) -> Tensor<U> {
-        self.tiled.retile(frag)
+    pub fn retile_destination<U>(&self, frag: &Tensor<U>) -> Tensor<U> {
+        self.tiled_copy.retile(frag)
     }
 
     /// View a fragment as a source of this copy ([`TiledCopy::retile`]).
     #[track_caller]
-    pub fn retile_s<U>(&self, frag: &Tensor<U>) -> Tensor<U> {
-        self.tiled.retile(frag)
+    pub fn retile_source<U>(&self, frag: &Tensor<U>) -> Tensor<U> {
+        self.tiled_copy.retile(frag)
     }
 }
 
@@ -3510,7 +3516,9 @@ fn s2t_copy<T: Numeric>(
         src.layout(),
         dst.layout()
     );
-    let crate::tensor::Engine::SmemDesc { desc } = src.engine else { unreachable!("checked above") };
+    let crate::tensor::TensorStorageKind::SmemDesc { desc } = src.tensor_storage_kind else {
+        unreachable!("checked above")
+    };
     let elect = crate::arch::elect_one().checked();
     for (so, d_o) in src_chunks.iter().zip(&dst_chunks) {
         let off = src.offset.clone() + so;

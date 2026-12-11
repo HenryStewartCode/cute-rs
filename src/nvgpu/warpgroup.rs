@@ -21,7 +21,7 @@
 //! `Swizzle<1,4,3>`, `Swizzle<2,4,3>` or `Swizzle<3,4,3>` on byte
 //! addresses.
 
-pub use super::common::OperandMajorMode;
+pub use super::common::MN_Major_Or_K_Major;
 use crate::ir::DType;
 use crate::layout::{ComposedLayout, Layout, Swizzle, make_composed_layout};
 use crate::value::Numeric;
@@ -59,11 +59,11 @@ impl SmemLayoutAtomKind {
     ];
 
     /// The major mode the atom is for.
-    pub fn major_mode(self) -> OperandMajorMode {
+    pub fn major_mode(self) -> MN_Major_Or_K_Major {
         use SmemLayoutAtomKind::*;
         match self {
-            MN_INTER | MN_SW32 | MN_SW64 | MN_SW128 => OperandMajorMode::MN,
-            K_INTER | K_SW32 | K_SW64 | K_SW128 => OperandMajorMode::K,
+            MN_INTER | MN_SW32 | MN_SW64 | MN_SW128 => MN_Major_Or_K_Major::MN_Major,
+            K_INTER | K_SW32 | K_SW64 | K_SW128 => MN_Major_Or_K_Major::K_Major,
         }
     }
 
@@ -121,8 +121,8 @@ pub fn make_smem_layout_atom_dtype(kind: SmemLayoutAtomKind, element_type: DType
     let c = kind.contiguous_bits() / bits;
     let sw = kind.byte_swizzle().to_elements(bits).unwrap_or_else(|why| panic!("make_smem_layout_atom: {why}"));
     let outer = match kind.major_mode() {
-        OperandMajorMode::MN => Layout::new((c, 8), (1, c)),
-        OperandMajorMode::K => Layout::new((8, c), (c, 1)),
+        MN_Major_Or_K_Major::MN_Major => Layout::new((c, 8), (1, c)),
+        MN_Major_Or_K_Major::K_Major => Layout::new((8, c), (c, 1)),
     };
     make_composed_layout(sw, 0, outer)
 }
@@ -155,7 +155,7 @@ use std::rc::{Rc, Weak};
 use crate::atom::mma::{MmaAtom, MmaOp};
 use crate::builder;
 use crate::ir::{Op, ValueId, WgmmaKind};
-use crate::tensor::{Engine, RegisterStorage, Tensor, TensorInner};
+use crate::tensor::{RegisterStorage, SwizzlingOptions, Tensor, TensorStorageKind};
 
 /// Where the A operand of a warpgroup MMA comes from (CuTe DSL's
 /// `warpgroup.OperandSource`): shared memory through a descriptor
@@ -212,8 +212,8 @@ pub struct MmaF16BF16Op {
     acc_dtype: DType,
     shape_mnk: (usize, usize, usize),
     a_src: OperandSource,
-    a_major_mode: OperandMajorMode,
-    b_major_mode: OperandMajorMode,
+    a_major_mode: MN_Major_Or_K_Major,
+    b_major_mode: MN_Major_Or_K_Major,
 }
 
 impl MmaF16BF16Op {
@@ -225,8 +225,8 @@ impl MmaF16BF16Op {
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
         a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaF16BF16Op {
         let (m, n, k) = instruction_shape.mnk();
         assert!(
@@ -272,11 +272,11 @@ impl MmaF16BF16Op {
         self.a_src
     }
 
-    pub fn a_major_mode(&self) -> OperandMajorMode {
+    pub fn a_major_mode(&self) -> MN_Major_Or_K_Major {
         self.a_major_mode
     }
 
-    pub fn b_major_mode(&self) -> OperandMajorMode {
+    pub fn b_major_mode(&self) -> MN_Major_Or_K_Major {
         self.b_major_mode
     }
 
@@ -287,8 +287,8 @@ impl MmaF16BF16Op {
             a: self.ab_dtype,
             b: self.ab_dtype,
             acc: self.acc_dtype,
-            trans_a: self.a_major_mode == OperandMajorMode::MN,
-            trans_b: self.b_major_mode == OperandMajorMode::MN,
+            trans_a: self.a_major_mode == MN_Major_Or_K_Major::MN_Major,
+            trans_b: self.b_major_mode == MN_Major_Or_K_Major::MN_Major,
             a_regs: self.a_src == OperandSource::RMEM,
         }
     }
@@ -296,9 +296,9 @@ impl MmaF16BF16Op {
 
 /// A from registers is K-major: PTX's register form has no `imm-trans-a`.
 #[track_caller]
-fn check_register_a(op: &str, a_src: OperandSource, a_major_mode: OperandMajorMode) {
+fn check_register_a(op: &str, a_src: OperandSource, a_major_mode: MN_Major_Or_K_Major) {
     assert!(
-        a_src == OperandSource::SMEM || a_major_mode == OperandMajorMode::K,
+        a_src == OperandSource::SMEM || a_major_mode == MN_Major_Or_K_Major::K_Major,
         "cute: warpgroup.{op}: 'a_src' is OperandSource::RMEM (A in registers) with 'a_major_mode' MN: an A operand \
          in registers is K-major (the register form of wgmma.mma_async has no A transpose)"
     );
@@ -311,8 +311,8 @@ fn check_register_a(op: &str, a_src: OperandSource, a_major_mode: OperandMajorMo
 fn check_8bit_shape(
     op: &str,
     instruction_shape: (usize, usize, Option<usize>),
-    a_major_mode: OperandMajorMode,
-    b_major_mode: OperandMajorMode,
+    a_major_mode: MN_Major_Or_K_Major,
+    b_major_mode: MN_Major_Or_K_Major,
 ) -> (usize, usize, usize) {
     let (m, n, k) = instruction_shape;
     assert!(m == 64, "cute: warpgroup.{op}: the instruction shape's M is {m}; a warpgroup MMA has M = 64");
@@ -325,7 +325,7 @@ fn check_8bit_shape(
     assert!(k == 32, "cute: warpgroup.{op}: the instruction shape's K is {k}; 8-bit MMAs have K = 32");
     for (which, mode) in [("a_major_mode", a_major_mode), ("b_major_mode", b_major_mode)] {
         assert!(
-            mode == OperandMajorMode::K,
+            mode == MN_Major_Or_K_Major::K_Major,
             "cute: warpgroup.{op}: '{which}' is MN; 8-bit warpgroup MMAs take K-major operands only (PTX has no \
              transpose for them)"
         );
@@ -370,8 +370,8 @@ impl MmaF8Op {
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
         a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaF8Op {
         for (which, t) in [("a_dtype", a_dtype), ("b_dtype", b_dtype)] {
             assert!(
@@ -453,8 +453,8 @@ impl MmaI8Op {
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
         a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaI8Op {
         for (which, t) in [("a_dtype", a_dtype), ("b_dtype", b_dtype)] {
             assert!(
@@ -514,7 +514,7 @@ macro_rules! sm90_op_into {
     ($($t:ty),*) => {$(
         impl From<$t> for MmaOp {
             fn from(op: $t) -> MmaOp {
-                MmaOp::Sm90(op.kind())
+                MmaOp::Sm90_Hopper(op.kind())
             }
         }
 
@@ -530,7 +530,7 @@ sm90_op_into!(MmaF8Op, MmaI8Op);
 
 impl From<MmaF16BF16Op> for MmaOp {
     fn from(op: MmaF16BF16Op) -> MmaOp {
-        MmaOp::Sm90(op.kind())
+        MmaOp::Sm90_Hopper(op.kind())
     }
 }
 
@@ -801,7 +801,7 @@ impl GmmaLayoutType {
 pub(crate) fn gmma_desc_fields(
     tile: &crate::layout::Layout,
     mn: usize,
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     swizzle_bits: u32,
     bits: usize,
 ) -> Result<u64, String> {
@@ -826,7 +826,7 @@ pub(crate) fn gmma_desc_fields(
     type Canonical = Box<dyn Fn(usize, usize) -> usize>;
     let (lbo, sbo, canonical): (usize, usize, Canonical) = match major {
         // ((8, m), (T, 2)) : ((W T, SBO), (1, LBO or T)).
-        OperandMajorMode::K => {
+        MN_Major_Or_K_Major::K_Major => {
             let sbo = if mn > 8 { f(8, 0) } else { 0 };
             let lbo = if ty == GmmaLayoutType::Interleave { f(0, t) } else { t };
             let canon = move |m: usize, kk: usize| (m / 8) * sbo + (m % 8) * w * t + (kk / t) * lbo + kk % t;
@@ -834,7 +834,7 @@ pub(crate) fn gmma_desc_fields(
         }
         // Interleaved: ((T, 1, m), (8, k)) : ((1, T, SBO), (T, LBO)).
         // Swizzled: ((T, W, m), (8, k)) : ((1, T, LBO), (W T, SBO)).
-        OperandMajorMode::MN => {
+        MN_Major_Or_K_Major::MN_Major => {
             let block = w * t;
             let mn_step = if mn > block { f(block, 0) } else { 0 };
             let k_step = f(0, 8);
@@ -844,11 +844,11 @@ pub(crate) fn gmma_desc_fields(
             (lbo, sbo, Box::new(canon))
         }
     };
-    if !mn.is_multiple_of(8) || (major == OperandMajorMode::MN && !mn.is_multiple_of(w * t)) {
+    if !mn.is_multiple_of(8) || (major == MN_Major_Or_K_Major::MN_Major && !mn.is_multiple_of(w * t)) {
         return Err(format!(
             "its {mn} {} rows do not fill whole {}-element blocks of the layout",
-            if major == OperandMajorMode::K { "M/N" } else { "MN-major" },
-            if major == OperandMajorMode::K { 8 } else { w * t }
+            if major == MN_Major_Or_K_Major::K_Major { "M/N" } else { "MN-major" },
+            if major == MN_Major_Or_K_Major::K_Major { 8 } else { w * t }
         ));
     }
     for kk in 0..k {
@@ -872,7 +872,7 @@ pub(crate) fn gmma_desc_fields(
     // The fields are encoded by the public
     // builder (`prims::WgmmaSmemDesc`; base offset 0). A swizzled K-major
     // layout has no leading offset, which CuTe sets to 1 unit (16 bytes).
-    let lbo = if major == OperandMajorMode::K && ty != GmmaLayoutType::Interleave { 16 } else { bytes(lbo)? };
+    let lbo = if major == MN_Major_Or_K_Major::K_Major && ty != GmmaLayoutType::Interleave { 16 } else { bytes(lbo)? };
     let desc = crate::prims::WgmmaSmemDesc::build(0u32, lbo, bytes(sbo)?, 0, ty.into())?;
     Ok(desc.bits().as_static().expect("a descriptor of constants"))
 }
@@ -886,11 +886,13 @@ pub(crate) fn gmma_desc_fields(
 pub(crate) fn make_desc_fragment<T: crate::value::Numeric>(
     input: &Tensor<T>,
     mn: usize,
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     what: &str,
 ) -> Tensor<T> {
     let fail = |why: String| -> ! { panic!("cute: {what}: {why}") };
-    let Engine::Memory { buffer, space: crate::ir::MemSpace::Shared, peer: None } = input.engine else {
+    let TensorStorageKind::Memory { buffer, space: crate::ir::MemSpace::Shared, peer: None } =
+        input.tensor_storage_kind
+    else {
         fail(format!(
             "a warpgroup MMA reads this operand from shared memory through a descriptor, but the tensor {:?} is not \
              in shared memory",
@@ -898,14 +900,14 @@ pub(crate) fn make_desc_fragment<T: crate::value::Numeric>(
         ))
     };
     let bits = T::DTYPE.bits();
-    let swizzle_bits = match &input.inner {
-        TensorInner::Identity => 0,
-        TensorInner::Swizzle { bytes: Some(sw), .. } if sw.base == 4 && sw.shift == 3 && sw.bits <= 3 => sw.bits,
-        TensorInner::Swizzle { elem, .. } => fail(format!(
+    let swizzle_bits = match &input.swizzling_options {
+        SwizzlingOptions::Identity_NoSwizzle => 0,
+        SwizzlingOptions::Swizzle { bytes: Some(sw), .. } if sw.base == 4 && sw.shift == 3 && sw.bits <= 3 => sw.bits,
+        SwizzlingOptions::Swizzle { elem, .. } => fail(format!(
             "the operand is swizzled by {elem} (on elements), which is no GMMA swizzle: build it from a \
              warpgroup::make_smem_layout_atom atom (Swizzle<B,4,3> on bytes)"
         )),
-        TensorInner::Layout { .. } => fail("the operand is over a composed layout with a layout inner".into()),
+        SwizzlingOptions::Layout { .. } => fail("the operand is over a composed layout with a layout inner".into()),
     };
     let layout = input.layout();
     let tile = layout.mode(0);
@@ -943,13 +945,13 @@ pub(crate) fn make_desc_fragment<T: crate::value::Numeric>(
     }
     let addr: crate::value::Value<u32> = input.ptr().toint_i32().to::<u32>();
     let desc = crate::prims::WgmmaSmemDesc::from_bits(fields).with_start_address(addr).value();
-    Tensor::new(Engine::SmemDesc { desc: desc.checked() }, crate::layout::Layout::from_modes(modes))
+    Tensor::new(TensorStorageKind::SmemDesc { desc: desc.checked() }, crate::layout::Layout::from_modes(modes))
 }
 
 impl<T> Tensor<T> {
     /// Whether this is a WGMMA operand fragment of matrix descriptors.
     pub(crate) fn engine_is_desc(&self) -> bool {
-        matches!(self.engine, Engine::SmemDesc { .. })
+        matches!(self.tensor_storage_kind, TensorStorageKind::SmemDesc { .. })
     }
 
     /// The shared-memory matrix descriptor at `coord` of a WGMMA operand
@@ -958,7 +960,7 @@ impl<T> Tensor<T> {
     /// 16-byte units (CuTe's `DescriptorIterator`). Panics for other tensors.
     #[track_caller]
     pub fn smem_desc(&self, coord: impl Into<crate::layout::Coord>) -> crate::value::Value<u64> {
-        let Engine::SmemDesc { desc } = self.engine else {
+        let TensorStorageKind::SmemDesc { desc } = self.tensor_storage_kind else {
             panic!("cute: Tensor::smem_desc: {self:?} is not a WGMMA operand fragment of matrix descriptors")
         };
         let off = self.offset.clone() + self.layout.offset_checked(&coord.into(), "Tensor::smem_desc");

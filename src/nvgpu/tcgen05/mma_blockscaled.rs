@@ -32,12 +32,12 @@
 //! N a multiple of 16. The block-scaled MMAs take no
 //! `DISABLE_OUTPUT_LANE`.
 
-use super::mma::OperandSource;
+use super::mma::TMEM_or_SMEM;
 use crate::atom::mma::{MmaAtom, MmaOp};
 use crate::ir::{DType, UmmaDataKind, UmmaKind, UmmaScale};
 use crate::layout::Layout;
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::nvgpu::warpgroup::InstructionShape;
 
 /// The operand types of `.kind::mxf8f6f4`.
@@ -51,18 +51,18 @@ fn block_scaled(
     (a, b): (DType, DType),
     scale: UmmaScale,
     instruction_shape: impl InstructionShape,
-    cta_group: CtaGroup,
-    a_src: OperandSource,
-    (a_major_mode, b_major_mode): (OperandMajorMode, OperandMajorMode),
+    cta_group: MmaNumberOfBlocksInvolved,
+    a_src: TMEM_or_SMEM,
+    (a_major_mode, b_major_mode): (MN_Major_Or_K_Major, MN_Major_Or_K_Major),
 ) -> UmmaKind {
     let (m, n, k) = instruction_shape.mnk();
     let want_k = if scale.k96 { 96 } else { kind.k() };
     let got = k.unwrap_or(want_k);
     assert!(got == want_k, "cute: tcgen05.{name}: the instruction shape's K is {got}, but this MMA has K = {want_k}");
-    if cta_group == CtaGroup::ONE {
+    if cta_group == MmaNumberOfBlocksInvolved::ONE {
         assert!(
             m == 128,
-            "cute: tcgen05.{name}: the instruction shape's M is {m}; a block-scaled MMA on one CTA (CtaGroup.ONE) has \
+            "cute: tcgen05.{name}: the instruction shape's M is {m}; a block-scaled MMA on one CTA (MmaNumberOfBlocksInvolved.ONE) has \
              M = 128"
         );
     }
@@ -73,7 +73,7 @@ fn block_scaled(
     // K-major N = 24 (2026-12-01, `tests/gpu_tcgen05_n_steps.rs`). CuTe DSL 4.8.1 and C++
     // CuTe's `SM100_MMA_MXF8F6F4_SS` take steps of 8 there; cute-rs follows the device. A
     // pair's step of 32 is the atoms' rule and has not run on a device.
-    let wide_b = b.bits() == 8 && b_major_mode == OperandMajorMode::MN;
+    let wide_b = b.bits() == 8 && b_major_mode == MN_Major_Or_K_Major::MN_Major;
     super::mma::check_instruction_shape_steps(name, (m, n), cta_group, wide_b);
     super::mma::check_a_source(name, a_src, a_major_mode, a);
     UmmaKind {
@@ -83,10 +83,10 @@ fn block_scaled(
         a,
         b,
         acc: DType::F32,
-        trans_a: a_major_mode == OperandMajorMode::MN,
-        trans_b: b_major_mode == OperandMajorMode::MN,
-        two_cta: cta_group == CtaGroup::TWO,
-        a_tmem: a_src == OperandSource::TMEM,
+        trans_a: a_major_mode == MN_Major_Or_K_Major::MN_Major,
+        trans_b: b_major_mode == MN_Major_Or_K_Major::MN_Major,
+        two_cta: cta_group == MmaNumberOfBlocksInvolved::TWO,
+        a_tmem: a_src == TMEM_or_SMEM::TMEM,
         scale: Some(scale),
         sparse: false,
         sm107: None,
@@ -134,20 +134,20 @@ macro_rules! block_scaled_accessors {
                 self.kind.shape_mnk()
             }
 
-            pub fn cta_group(&self) -> CtaGroup {
-                if self.kind.two_cta { CtaGroup::TWO } else { CtaGroup::ONE }
+            pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+                if self.kind.two_cta { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
             }
 
-            pub fn a_src(&self) -> OperandSource {
-                if self.kind.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM }
+            pub fn a_src(&self) -> TMEM_or_SMEM {
+                if self.kind.a_tmem { TMEM_or_SMEM::TMEM } else { TMEM_or_SMEM::SMEM }
             }
 
-            pub fn a_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_a { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn a_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_a { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
-            pub fn b_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_b { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn b_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_b { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
             /// The instruction it issues.
@@ -158,7 +158,7 @@ macro_rules! block_scaled_accessors {
 
         impl From<$t> for MmaOp {
             fn from(op: $t) -> MmaOp {
-                MmaOp::Sm100(op.kind)
+                MmaOp::Sm100_Blackwell(op.kind)
             }
         }
 
@@ -191,10 +191,10 @@ impl MmaMXF8F6F4Op {
         a_dtype: DType,
         b_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaMXF8F6F4Op {
         Self::checked(
             "MmaMXF8F6F4Op",
@@ -214,10 +214,10 @@ impl MmaMXF8F6F4Op {
         a_dtype: DType,
         b_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaMXF8F6F4Op {
         for (what, t, major) in [("a_dtype", a_dtype, a_major_mode), ("b_dtype", b_dtype, b_major_mode)] {
             assert!(
@@ -226,7 +226,7 @@ impl MmaMXF8F6F4Op {
                  Float8E5M2, Float6E2M3FN, Float6E3M2FN and Float4E2M1FN)"
             );
             assert!(
-                t.bits() == 8 || major == OperandMajorMode::K,
+                t.bits() == 8 || major == MN_Major_Or_K_Major::K_Major,
                 "cute: tcgen05.{name}: '{what}' is {t} and MN-major; FP6 and FP4 operands are read K-major from their \
                  padded 16-byte slots, so only 8-bit operands may be MN-major"
             );
@@ -262,10 +262,10 @@ impl MmaMXF8Op {
     pub fn new(
         ab_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaMXF8Op {
         assert!(
             matches!(ab_dtype, DType::F8E4M3FN | DType::F8E5M2),
@@ -295,11 +295,11 @@ fn fp4(
     kind: UmmaDataKind,
     scale: UmmaScale,
     instruction_shape: impl InstructionShape,
-    cta_group: CtaGroup,
-    a_src: OperandSource,
+    cta_group: MmaNumberOfBlocksInvolved,
+    a_src: TMEM_or_SMEM,
 ) -> UmmaKind {
     let fp4 = DType::F4E2M1FN;
-    let k_major = (OperandMajorMode::K, OperandMajorMode::K);
+    let k_major = (MN_Major_Or_K_Major::K_Major, MN_Major_Or_K_Major::K_Major);
     block_scaled(name, kind, (fp4, fp4), scale, instruction_shape, cta_group, a_src, k_major)
 }
 
@@ -316,7 +316,11 @@ pub struct MmaMXF4Op {
 
 impl MmaMXF4Op {
     #[track_caller]
-    pub fn new(instruction_shape: impl InstructionShape, cta_group: CtaGroup, a_src: OperandSource) -> MmaMXF4Op {
+    pub fn new(
+        instruction_shape: impl InstructionShape,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+    ) -> MmaMXF4Op {
         let scale = UmmaScale { sf: DType::F8E8M0FNU, vec: 32, k96: false };
         MmaMXF4Op { kind: fp4("MmaMXF4Op", UmmaDataKind::Mxf4, scale, instruction_shape, cta_group, a_src) }
     }
@@ -341,8 +345,8 @@ impl MmaMXF4NVF4Op {
     pub fn new(
         sf_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
     ) -> MmaMXF4NVF4Op {
         check_nvf4_sf("MmaMXF4NVF4Op", sf_dtype);
         let scale = UmmaScale { sf: sf_dtype, vec: 16, k96: false };
@@ -364,7 +368,11 @@ pub struct SM103MmaMXF4Op {
 
 impl SM103MmaMXF4Op {
     #[track_caller]
-    pub fn new(instruction_shape: impl InstructionShape, cta_group: CtaGroup, a_src: OperandSource) -> SM103MmaMXF4Op {
+    pub fn new(
+        instruction_shape: impl InstructionShape,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+    ) -> SM103MmaMXF4Op {
         let scale = UmmaScale { sf: DType::F8E8M0FNU, vec: 32, k96: true };
         SM103MmaMXF4Op { kind: fp4("SM103MmaMXF4Op", UmmaDataKind::Mxf4, scale, instruction_shape, cta_group, a_src) }
     }
@@ -386,8 +394,8 @@ impl SM103MmaMXF4NVF4Op {
     pub fn new(
         sf_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
     ) -> SM103MmaMXF4NVF4Op {
         check_nvf4_sf("SM103MmaMXF4NVF4Op", sf_dtype);
         let scale = UmmaScale { sf: sf_dtype, vec: 16, k96: true };
@@ -452,25 +460,34 @@ pub fn tmem_sf_frg_layout(mn: usize, sf_vec_size: usize, nsf: usize, rest: &[usi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use OperandMajorMode::K;
+    use MN_Major_Or_K_Major::K_Major;
 
     #[test]
     fn block_scaled_descriptors() {
-        let s = OperandSource::SMEM;
+        let s = TMEM_or_SMEM::SMEM;
         // MXF8F6F4, E2M1 (5) x E4M3 (0), 128 x 256: scale format UE8M0 (bit 23), no c_format.
-        let f = MmaMXF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, (128, 256), CtaGroup::ONE, s, K, K).kind();
+        let f = MmaMXF8F6F4Op::new(
+            DType::F4E2M1FN,
+            DType::F8E4M3FN,
+            (128, 256),
+            MmaNumberOfBlocksInvolved::ONE,
+            s,
+            K_Major,
+            K_Major,
+        )
+        .kind();
         assert_eq!(f.idesc(), 5 << 7 | 32 << 17 | 1 << 23 | 8 << 24);
         assert_eq!(f.ptx(), "tcgen05.mma.cta_group::1.kind::mxf8f6f4.block_scale");
         // MXF4: E2M1 format 1, K = 64.
-        let m = MmaMXF4Op::new((128, 64), CtaGroup::ONE, s).kind();
+        let m = MmaMXF4Op::new((128, 64), MmaNumberOfBlocksInvolved::ONE, s).kind();
         assert_eq!((m.k(), m.scale_factors()), (64, 2));
         assert_eq!(m.idesc(), 1 << 7 | 1 << 10 | 8 << 17 | 1 << 23 | 8 << 24);
         // NVF4 with UE4M3: scale format 0; a pair's M = 256.
-        let n = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 128), CtaGroup::TWO, s).kind();
+        let n = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 128), MmaNumberOfBlocksInvolved::TWO, s).kind();
         assert_eq!(n.idesc(), 1 << 7 | 1 << 10 | 16 << 17 | 16 << 24);
         assert_eq!(n.ptx(), "tcgen05.mma.cta_group::2.kind::mxf4nvf4.block_scale.scale_vec::4X");
         // SM103 K = 96: bit 31.
-        let k = SM103MmaMXF4NVF4Op::new(DType::F8E8M0FNU, (128, 32), CtaGroup::ONE, s).kind();
+        let k = SM103MmaMXF4NVF4Op::new(DType::F8E8M0FNU, (128, 32), MmaNumberOfBlocksInvolved::ONE, s).kind();
         assert_eq!((k.k(), k.scale_factors()), (96, 6));
         assert_eq!(k.idesc(), 1 << 7 | 1 << 10 | 4 << 17 | 1 << 23 | 8 << 24 | 1 << 31);
         assert_eq!(k.ptx(), "tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.block16");
@@ -481,29 +498,46 @@ mod tests {
     /// of 8 and 16); a K-major or wider B keeps steps of 8.
     #[test]
     fn mxf8f6f4_mn_major_b_n_steps() {
-        use OperandMajorMode::MN;
-        let (s, t) = (OperandSource::SMEM, OperandSource::TMEM);
+        use MN_Major_Or_K_Major::MN_Major;
+        let (s, t) = (TMEM_or_SMEM::SMEM, TMEM_or_SMEM::TMEM);
         let e5 = DType::F8E5M2;
         let op = |n, cta, src, b_major| {
             std::panic::catch_unwind(|| {
-                MmaMXF8F6F4Op::new(e5, e5, (if cta == CtaGroup::TWO { 256 } else { 128 }, n), cta, src, K, b_major)
+                MmaMXF8F6F4Op::new(
+                    e5,
+                    e5,
+                    (if cta == MmaNumberOfBlocksInvolved::TWO { 256 } else { 128 }, n),
+                    cta,
+                    src,
+                    K_Major,
+                    b_major,
+                )
             })
             .is_ok()
         };
-        assert!(op(208, CtaGroup::ONE, s, MN));
-        assert!(!op(216, CtaGroup::ONE, s, MN));
-        assert!(!op(8, CtaGroup::ONE, s, MN));
-        assert!(op(16, CtaGroup::ONE, s, MN));
-        assert!(op(24, CtaGroup::ONE, s, K));
-        assert!(op(224, CtaGroup::TWO, s, MN));
-        assert!(!op(208, CtaGroup::TWO, s, MN));
-        assert!(op(208, CtaGroup::TWO, s, K));
-        assert!(op(208, CtaGroup::ONE, t, MN));
-        assert!(!op(24, CtaGroup::ONE, t, MN));
-        assert!(op(24, CtaGroup::ONE, t, K));
+        assert!(op(208, MmaNumberOfBlocksInvolved::ONE, s, MN_Major));
+        assert!(!op(216, MmaNumberOfBlocksInvolved::ONE, s, MN_Major));
+        assert!(!op(8, MmaNumberOfBlocksInvolved::ONE, s, MN_Major));
+        assert!(op(16, MmaNumberOfBlocksInvolved::ONE, s, MN_Major));
+        assert!(op(24, MmaNumberOfBlocksInvolved::ONE, s, K_Major));
+        assert!(op(224, MmaNumberOfBlocksInvolved::TWO, s, MN_Major));
+        assert!(!op(208, MmaNumberOfBlocksInvolved::TWO, s, MN_Major));
+        assert!(op(208, MmaNumberOfBlocksInvolved::TWO, s, K_Major));
+        assert!(op(208, MmaNumberOfBlocksInvolved::ONE, t, MN_Major));
+        assert!(!op(24, MmaNumberOfBlocksInvolved::ONE, t, MN_Major));
+        assert!(op(24, MmaNumberOfBlocksInvolved::ONE, t, K_Major));
         // `.kind::f8f6f4` doubles it too (C++ CuTe's `SM100_MMA_F8F6F4_SS` traits).
         let f8 = std::panic::catch_unwind(|| {
-            crate::nvgpu::tcgen05::MmaF8F6F4Op::new(e5, e5, DType::F32, (128, 216), CtaGroup::ONE, s, K, MN)
+            crate::nvgpu::tcgen05::MmaF8F6F4Op::new(
+                e5,
+                e5,
+                DType::F32,
+                (128, 216),
+                MmaNumberOfBlocksInvolved::ONE,
+                s,
+                K_Major,
+                MN_Major,
+            )
         });
         assert!(f8.is_err());
     }

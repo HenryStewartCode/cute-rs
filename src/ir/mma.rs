@@ -6,7 +6,7 @@ use super::*;
 /// sparse `mma.sp::ordered_metadata.sync`). The name gives the shape, then
 /// the accumulator type and the operand type; `Sp` kinds are sparse.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum MmaKind {
+pub enum PreHopperMmaKind {
     /// `mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32`
     M16N8K16F32F16,
     /// `mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32`
@@ -57,9 +57,9 @@ pub enum MmaKind {
     SpM16N8K32F32BF16,
 }
 
-impl MmaKind {
+impl PreHopperMmaKind {
     pub fn shape_mnk(self) -> (usize, usize, usize) {
-        use MmaKind::*;
+        use PreHopperMmaKind::*;
         match self {
             M16N8K16F32F16 | M16N8K16F16F16 | M16N8K16F32BF16 => (16, 8, 16),
             M16N8K8F32F16 | M16N8K8F16F16 | M16N8K8F32BF16 | M16N8K8Tf32 => (16, 8, 8),
@@ -75,7 +75,7 @@ impl MmaKind {
     /// Values held per thread for (A, B, C/D). A sparse kind's A fragment
     /// holds the kept half of A (two values of every four along K).
     pub fn fragment_sizes(self) -> (usize, usize, usize) {
-        use MmaKind::*;
+        use PreHopperMmaKind::*;
         match self {
             M16N8K16F32F16 | M16N8K16F16F16 | M16N8K16F32BF16 => (8, 4, 4),
             M16N8K8F32F16 | M16N8K8F16F16 | M16N8K8F32BF16 | M16N8K8Tf32 => (4, 2, 4),
@@ -90,7 +90,7 @@ impl MmaKind {
 
     /// Element types of (A, B, C/D). TF32 operands are passed as `f32`.
     pub fn dtypes(self) -> (DType, DType, DType) {
-        use MmaKind::*;
+        use PreHopperMmaKind::*;
         let (ab, c) = match self {
             M16N8K16F32F16 | M16N8K8F32F16 | SpM16N8K16F32F16 | SpM16N8K32F32F16 => (DType::F16, DType::F32),
             M16N8K16F16F16 | M16N8K8F16F16 | SpM16N8K16F16F16 | SpM16N8K32F16F16 => (DType::F16, DType::F16),
@@ -108,7 +108,7 @@ impl MmaKind {
     /// Whether the operands are TF32 (f32 registers whose low 13 mantissa
     /// bits the tensor core ignores).
     pub fn is_tf32(self) -> bool {
-        matches!(self, MmaKind::M16N8K4Tf32 | MmaKind::M16N8K8Tf32)
+        matches!(self, PreHopperMmaKind::M16N8K4Tf32 | PreHopperMmaKind::M16N8K8Tf32)
     }
 
     /// Whether the operands are FP8 (`.e4m3` or `.e5m2`, sm_89).
@@ -119,7 +119,7 @@ impl MmaKind {
     /// Whether this is a sparse `mma.sp` (A structured 2:4 sparse, with a
     /// metadata operand).
     pub fn is_sparse(self) -> bool {
-        use MmaKind::*;
+        use PreHopperMmaKind::*;
         matches!(
             self,
             SpM16N8K16F32F16

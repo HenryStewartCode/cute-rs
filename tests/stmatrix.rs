@@ -130,13 +130,15 @@ fn initial_register_budget() {
 #[test]
 fn stmatrix_by_a_partial_warp() {
     let k = Kernel::builder("partial_stmatrix").block_dim([32, 1, 1]).build(|| {
-        let smem = make_smem_tensor::<F16>(Layout::col_major((8, 8)));
+        let smem = make_shared_memory_tensor::<F16>(Layout::col_major((8, 8)));
         let lane = thread_idx().x;
         let atom = make_copy_atom::<F16>(CopyOp::StMatrix { num: 1, trans: false });
         let tiled = make_tiled_copy(&atom, atom.layout_ref_tv(), (8, 8));
         let frag = make_fragment::<F16>(2);
         frag.fill(F16::from_f32(1.0));
-        if_(lane.lt(16), || copy(&tiled, &tiled.retile(&frag), &tiled.get_slice(lane).partition_d(&smem)));
+        if_(lane.lt(16), || {
+            copy(&tiled, &tiled.retile(&frag), &tiled.copy_thread_view(lane).create_destination_view_for_thread(&smem))
+        });
     });
     let e = sim_err(&k, 32, &mut []);
     assert!(e.message.contains("stmatrix executed by 16 of the 32 lanes of warp 0"), "{e}");

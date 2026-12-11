@@ -114,7 +114,7 @@ fn tma_store_misuse_is_refused_when_built() {
     }
     expect_build_panic(
         || {
-            let x = param_tensor::<f32>("x", Layout::col_major(128));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(128));
             let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 32 });
             prefetch_atom(&atom, &x);
         },
@@ -185,7 +185,7 @@ enum Misuse {
 fn epilogue_misuse(misuse: Misuse) -> Kernel {
     Kernel::builder("tma_store_misuse").block_dim([128, 1, 1]).build(move || {
         let out = param_tensor_aligned::<F16>("out", Layout::new((64, 192), (192, 1)), 16);
-        let peek = param_tensor::<F16>("peek", Layout::col_major(128));
+        let peek = global_parameter_tensor::<F16>("peek", Layout::col_major(128));
         let (atom, tma) =
             cpasync::make_tiled_tma_atom(cpasync::CopyBulkTensorTileS2GOp, &out, staged_tile(), (64, 64), 1).into();
         let s = make_smem_tensor_aligned::<F16>(staged_tile(), 1024);
@@ -297,7 +297,7 @@ fn split_k_reduce_add_from_several_ctas() {
 /// row lands in its own place and the other tiles are untouched.
 fn int4_tile_store(tiles: usize) -> Kernel {
     Kernel::builder("int4_tile_store").block_dim([32, 1, 1]).build(|| {
-        let src = param_tensor::<I4>("src", Layout::row_major((16, 32)));
+        let src = global_parameter_tensor::<I4>("src", Layout::row_major((16, 32)));
         let out = param_tensor_aligned::<I4>("out", Layout::new((16, 32 * tiles), (32 * tiles, 1)), 16);
         let smem_layout = Layout::new((16, 32), (32, 1));
         let (atom, tma) =

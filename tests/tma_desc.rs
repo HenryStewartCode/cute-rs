@@ -73,7 +73,7 @@ fn launch_time_descriptor_errors_name_the_parameter() {
     // A leading dimension with no divisibility promise: 66 halves are 132 bytes.
     let loose = Kernel::builder("loose_ld").block_dim([32, 1, 1]).build(|| {
         let ld = param_extent("ld", 1);
-        let a = param_tensor::<F16>("a", Layout::new((16, 64), (ld, 1)));
+        let a = global_parameter_tensor::<F16>("a", Layout::new((16, 64), (ld, 1)));
         let _ = tma_descriptor(&a, &[8, 64], None, &TensorMapOptions::new());
     });
     let mut args = vec![KernelArg::scalar(66i32), KernelArg::f16_from_f32(&[0.0; 16 * 66])];
@@ -135,7 +135,7 @@ fn descriptor_build_diagnostics() {
     // A start that is not 16-byte aligned (a tensor offset by one float).
     let msg = build_panic(|| {
         Kernel::build("misaligned", || {
-            let a = param_tensor::<f32>("a", Layout::row_major((64, 32)));
+            let a = global_parameter_tensor::<f32>("a", Layout::row_major((64, 32)));
             let shifted = domain_offset((0, 1), &a);
             let _ = tma_descriptor(&shifted, &[8, 32], None, &TensorMapOptions::new());
         });
@@ -145,7 +145,7 @@ fn descriptor_build_diagnostics() {
     // A row stride of 36 bytes (9 floats).
     let msg = build_panic(|| {
         Kernel::build("stride", || {
-            let a = param_tensor::<f32>("a", Layout::new((64, 8), (9, 1)));
+            let a = global_parameter_tensor::<f32>("a", Layout::new((64, 8), (9, 1)));
             let _ = tma_descriptor(&a, &[8, 8], None, &TensorMapOptions::new());
         });
     });
@@ -153,7 +153,7 @@ fn descriptor_build_diagnostics() {
     // A box of 512 rows.
     let msg = build_panic(|| {
         Kernel::build("big_box", || {
-            let a = param_tensor::<f32>("a", Layout::row_major((1024, 32)));
+            let a = global_parameter_tensor::<f32>("a", Layout::row_major((1024, 32)));
             let _ = tma_descriptor(&a, &[512, 32], None, &TensorMapOptions::new());
         });
     });
@@ -161,7 +161,7 @@ fn descriptor_build_diagnostics() {
     // 64 floats are 256 bytes, wider than the 128-byte swizzle.
     let msg = build_panic(|| {
         Kernel::build("wide_box", || {
-            let a = param_tensor::<f32>("a", Layout::row_major((64, 64)));
+            let a = global_parameter_tensor::<f32>("a", Layout::row_major((64, 64)));
             let opts = TensorMapOptions::new().swizzle(TensorMapSwizzle::s128b);
             let _ = tma_descriptor(&a, &[8, 64], None, &opts);
         });
@@ -173,7 +173,7 @@ fn descriptor_build_diagnostics() {
     // Six modes.
     let msg = build_panic(|| {
         Kernel::build("rank6", || {
-            let a = param_tensor::<f32>("a", Layout::col_major((4, 2, 2, 2, 2, 2)));
+            let a = global_parameter_tensor::<f32>("a", Layout::col_major((4, 2, 2, 2, 2, 2)));
             let _ = tma_descriptor(&a, &[4, 2, 2, 2, 2, 2], None, &TensorMapOptions::new());
         });
     });
@@ -183,7 +183,7 @@ fn descriptor_build_diagnostics() {
         Kernel::build("in_kernel", || {
             let m = param_extent("m", 1);
             let rows = m * 2 + thread_idx().x;
-            let a = param_tensor::<f32>("a", Layout::new((rows, 32), (32, 1)));
+            let a = global_parameter_tensor::<f32>("a", Layout::new((rows, 32), (32, 1)));
             let _ = tma_descriptor(&a, &[8, 32], None, &TensorMapOptions::new());
         });
     });
@@ -191,7 +191,7 @@ fn descriptor_build_diagnostics() {
     // A shared-memory tensor is not a parameter.
     let msg = build_panic(|| {
         Kernel::build("smem", || {
-            let s = make_smem_tensor::<f32>(Layout::row_major((8, 32)));
+            let s = make_shared_memory_tensor::<f32>(Layout::row_major((8, 32)));
             let _ = tma_descriptor(&s, &[8, 32], None, &TensorMapOptions::new());
         });
     });

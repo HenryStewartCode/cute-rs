@@ -9,11 +9,11 @@ use cute_rs::prelude::*;
 /// stage count when `bounded`).
 fn single_warp(ahead: i64, bounded: bool) -> Kernel {
     Kernel::builder("prefetch_misuse").block_dim([32, 1, 1]).target(Arch::Sm89).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(6 * 128));
-        let out = param_tensor::<u32>("out", Layout::col_major(6 * 128));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(6 * 128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(6 * 128));
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let pipeline = PipelineCpAsync::create(2, warp, warp, PipelineCpAsyncOptions::default());
-        let data = make_smem_tensor::<u32>(Layout::col_major(2 * 128));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(2 * 128));
         let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let t = thread_idx().x;
         let prefetch = Prefetch::stages(ahead);

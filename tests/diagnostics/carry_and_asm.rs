@@ -6,7 +6,7 @@ use super::*;
 fn carry_misuse(body: impl FnOnce(Tensor<u32>, Int32)) -> String {
     build_panic(move || {
         Kernel::builder("carry_misuse").block_dim([32, 1, 1]).build(|| {
-            let x = param_tensor::<u32>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
             let t = thread_idx().x;
             body(x, t);
         });
@@ -104,7 +104,7 @@ fn carry_chains_stay_in_straight_line_code() {
     assert!(msg.contains("but an addition reads it as a carry, which a subtraction does not leave"), "{msg}");
     // Inline PTX that leaves the flag alone, loads, stores and arithmetic do not.
     Kernel::builder("carry_ok").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let low = add_cc(x.load(t), 5u32);
         x.store(t, low * 3u32);
@@ -127,7 +127,7 @@ fn carry_chains_stay_in_straight_line_code() {
 #[test]
 fn carry_instructions_are_validated() {
     let kernel = Kernel::builder("carry_ir").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t, add_cc(x.load(t), x.load(t)));
     });
@@ -174,7 +174,7 @@ fn asm_misuse(body: impl FnOnce(Tensor<u32>, Int32, &mut dyn FnMut(u32))) -> (St
     let mut line = 0;
     let msg = build_panic(|| {
         Kernel::builder("asm_misuse").block_dim([32, 1, 1]).build(|| {
-            let x = param_tensor::<u32>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
             let t = thread_idx().x;
             body(x, t, &mut |l| line = l);
         });
@@ -478,7 +478,7 @@ fn inline_asm_constraints_match_their_operands() {
     // clobber written in the constraint string, which keeps a statement
     // without outputs (with side effects) as .memory_clobber() does.
     let kernel = Kernel::builder("constraints_ok").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let smem = alloc_smem::<u32>(32, 16);
         let y: Uint32 =
@@ -545,7 +545,7 @@ fn inline_statements_need_a_simulation() {
     let run = |kernel: Kernel| simulate_err(&kernel, 32, &mut [KernelArg::buffer(&[3u32; 32])]);
     let line = line!() + 4;
     let kernel = Kernel::builder("unsimulated").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let y: Uint32 = InlinePtx::new("popc.b32 {$w0}, {$r0};").write::<u32>().read(x.load(t)).pure().emit();
         x.store(t, y);
@@ -554,7 +554,7 @@ fn inline_statements_need_a_simulation() {
     assert!(e.message.contains("cannot be simulated; describe it with a Rust closure (InlinePtx::sim"), "{e}");
     assert!(e.to_string().contains(&format!("tests/diagnostics/carry_and_asm.rs:{line}:")), "{e}");
     let kernel = Kernel::builder("unsimulated_mlir").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let y: Uint32 = MlirOp::new("llvm.intr.ctpop(%0) : (i32) -> i32").operand(x.load(t)).result::<u32>().emit();
         x.store(t, y);
@@ -563,7 +563,7 @@ fn inline_statements_need_a_simulation() {
         run(kernel).message.contains("the MLIR operation `llvm.intr.ctpop(%0) : (i32) -> i32` cannot be simulated")
     );
     let kernel = Kernel::builder("short_simulation").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let (a, b) = InlinePtx::new("mov.b64 {{$w0}, {$w1}}, {$r0};")
             .write::<u32>()
@@ -581,7 +581,7 @@ fn inline_statements_need_a_simulation() {
 #[test]
 fn inline_asm_ir_is_validated() {
     let kernel = Kernel::builder("asm_ir").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let y: Uint32 = InlineAsm::new("add.u32 $0, $1, $2;", "=r,r,r").output::<u32>().arg(x.load(t)).arg(t).emit();
         x.store(t, y);

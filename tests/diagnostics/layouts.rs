@@ -340,7 +340,7 @@ fn buffers_need_static_layouts() {
     let msg = build_panic(|| {
         Kernel::build("dynamic_smem", || {
             let k = thread_idx().x;
-            let _ = make_smem_tensor::<f32>(Layout::with_strides((4, 8), (k, 1)));
+            let _ = make_shared_memory_tensor::<f32>(Layout::with_strides((4, 8), (k, 1)));
         });
     });
     assert!(
@@ -390,7 +390,7 @@ fn mode_paths_of_size_queries() {
 fn parsed_placeholders_cannot_be_evaluated() {
     let msg = build_panic(|| {
         Kernel::build("placeholder", || {
-            let out = param_tensor::<i32>("out", Layout::col_major(4));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(4));
             let l: Layout = "(?,4):(1,?)".parse().unwrap();
             out.store(0usize, Int32::from(l.offset_at(5)));
         });
@@ -507,7 +507,7 @@ fn layout_panics_report_the_callers_line() {
             "Tensor::load: coordinate (1,?) has rank 2 but layout 32:1 has rank 1",
             Box::new(|| {
                 Kernel::build("load_location", || {
-                    let x = param_tensor::<f32>("x", Layout::col_major(32));
+                    let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
                     let _ = x.load((1usize, thread_idx().x));
                 });
             }),
@@ -545,7 +545,7 @@ fn layout_panics_report_the_callers_line() {
                 Kernel::build("fragment_location", || {
                     let c = make_tensor(&param_ptr::<f32>("c"), Layout::col_major((thread_idx().x, 16)));
                     let mma = make_tiled_mma(MmaOp::UniversalFma(DType::F32), Layout::col_major((4, 8, 1)));
-                    let _ = mma.get_slice(0usize).partition_fragment_c::<f32, _>(&c);
+                    let _ = mma.create_mma_thread_view(0usize).create_fragment_c::<f32, _>(&c);
                 });
             }),
         ),
@@ -589,14 +589,14 @@ fn tensors_take_runtime_extents() {
         assert_eq!(size(&t, &[1]), IndexExpr::Static(8));
     });
     Kernel::build("dynamic_tile", || {
-        let x = param_tensor::<f32>("x", Layout::col_major((64, 64)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((64, 64)));
         let m = thread_idx().x;
         let tile = local_tile(&x, (Layout::new(m, 1), Layout::new(8, 1)), (0, 0));
         assert_eq!(tile.layout().to_string(), "(?,8):(1,64)");
     });
     for compose in [false, true] {
         Kernel::build("runtime_stride_tile", || {
-            let x = param_tensor::<f32>("x", Layout::row_major((6, 8)));
+            let x = global_parameter_tensor::<f32>("x", Layout::row_major((6, 8)));
             let s = param_scalar::<i32>("s");
             let t = if compose { x.compose(Layout::new(2, s * 2)) } else { logical_divide(&x, Layout::new(2, s)) };
             assert!(!t.shape().is_static(), "{t:?}");
@@ -605,7 +605,7 @@ fn tensors_take_runtime_extents() {
     // A runtime stride that is provably a multiple of the rows steps over
     // them when the kernel is built, so the extent stays static.
     Kernel::build("multiple_stride_tile", || {
-        let x = param_tensor::<f32>("x", Layout::row_major((6, 8)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((6, 8)));
         let k = param_extent("k", 6);
         assert_eq!(x.compose(Layout::new(2, k)).shape(), &Shape::from(2));
     });
@@ -695,7 +695,7 @@ fn runtime_tiler_strides_must_not_be_zero() {
     for (name, op, n, static_result) in ops {
         let kernel = Kernel::builder(name).block_dim([64, 1, 1]).build(|| {
             let s = param_scalar::<i32>("s");
-            let out = param_tensor::<i32>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
             let t = thread_idx().x;
             out.store(t, Int32::from(crd2idx(t % n, &op(&Layout::row_major((6, 8)), &Layout::new(2, s)))));
         });
@@ -787,7 +787,7 @@ fn fragments_of_dynamic_shapes() {
             let m = param_extent("m", 1);
             let c = make_tensor(&param_ptr::<f32>("c"), Layout::col_major((m, 16)));
             let mma = make_tiled_mma(MmaOp::UniversalFma(DType::F32), Layout::col_major((4, 8, 1)));
-            let _ = mma.get_slice(thread_idx().x).partition_fragment_c::<f32, _>(&c);
+            let _ = mma.create_mma_thread_view(thread_idx().x).create_fragment_c::<f32, _>(&c);
         });
     });
     assert!(msg.contains("partition_fragment_c: tensor (1,?,2):(0,4,?{div=8}) has the dynamic extent ((%"), "{msg}");
@@ -835,8 +835,8 @@ fn copies_unroll_static_extents() {
             let m = param_extent("m", 1);
             let x = make_tensor(&param_ptr::<f32>("x"), Layout::row_major((m, 16)));
             let tiled = make_tiled_copy_tv(&atom(), &Layout::row_major((8, 4)), &Layout::row_major((1, 4)));
-            let thr = tiled.get_slice(thread_idx().x);
-            let src = thr.partition_s(&x);
+            let thr = tiled.copy_thread_view(thread_idx().x);
+            let src = thr.create_source_view_for_thread(&x);
             let dst = make_fragment::<f32>((4, 4, 1));
             copy(&tiled, &src, &dst);
         });
@@ -852,8 +852,8 @@ fn copies_unroll_static_extents() {
         let m = param_extent("m", 8);
         let x = make_tensor(&param_ptr::<f32>("x"), Layout::row_major((m, 16)));
         let tiled = make_tiled_copy_tv(&atom(), &Layout::row_major((8, 4)), &Layout::row_major((1, 4)));
-        let thr = tiled.get_slice(thread_idx().x);
-        let src = thr.partition_s(&x);
+        let thr = tiled.copy_thread_view(thread_idx().x);
+        let src = thr.create_source_view_for_thread(&x);
         for_range(0, size(&src, &[1]), 1, |i| {
             let dst = make_fragment::<f32>((4, 1));
             copy(&tiled, &src.slice((.., i, ..)), &dst);
@@ -917,13 +917,12 @@ fn copies_unroll_static_extents() {
     let msg = build_panic(|| {
         Kernel::build("dynamic_gemm", || {
             let mma = make_tiled_mma(MmaOp::UniversalFma(DType::F32), Layout::col_major((4, 8, 1)));
-            let thr = mma.get_slice(thread_idx().x);
+            let thr = mma.create_mma_thread_view(thread_idx().x);
             let k = param_extent("k", 1);
             let a = make_tensor(&param_ptr::<f32>("a"), Layout::col_major((4, k)));
             let b = make_tensor(&param_ptr::<f32>("b"), Layout::col_major((8, k)));
-            let acc =
-                thr.partition_fragment_c::<f32, _>(&make_tensor(&param_ptr::<f32>("c"), Layout::col_major((4, 8))));
-            gemm(&mma, &acc, &thr.partition_a(&a), &thr.partition_b(&b), &acc);
+            let acc = thr.create_fragment_c::<f32, _>(&make_tensor(&param_ptr::<f32>("c"), Layout::col_major((4, 8))));
+            gemm(&mma, &acc, &thr.create_thread_view_a(&a), &thr.create_thread_view_b(&b), &acc);
         });
     });
     assert!(
@@ -965,7 +964,11 @@ fn coordinate_tensor_misuse() {
     // A negative shift of a swizzled tensor.
     let msg = build_panic(|| {
         Kernel::build("swizzled_shift", || {
-            let s = make_smem_tensor::<f32>(make_composed_layout(make_swizzle(2, 2, 3), 0, Layout::row_major((8, 32))));
+            let s = make_shared_memory_tensor::<f32>(make_composed_layout(
+                make_swizzle(2, 2, 3),
+                0,
+                Layout::row_major((8, 32)),
+            ));
             let r = IndexExpr::signed(param_scalar::<i32>("r"));
             let _ = domain_offset((0, r), &s);
         });
@@ -976,15 +979,19 @@ fn coordinate_tensor_misuse() {
     );
     // A non-negative shift of a swizzled tensor keeps the swizzle.
     Kernel::build("swizzled_shift_ok", || {
-        let s = make_smem_tensor::<f32>(make_composed_layout(make_swizzle(2, 2, 3), 0, Layout::row_major((8, 32))));
+        let s = make_shared_memory_tensor::<f32>(make_composed_layout(
+            make_swizzle(2, 2, 3),
+            0,
+            Layout::row_major((8, 32)),
+        ));
         let shifted = domain_offset((1, 4), &s);
         assert_eq!((shifted.base_offset(), shifted.swizzle()), (&IndexExpr::Static(36), s.swizzle()));
     });
     // A load before the shifted origin is out of bounds, at its line.
     let line = std::cell::Cell::new(0);
     let kernel = Kernel::builder("before_origin").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
-        let y = param_tensor::<f32>("y", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(32));
         let r = IndexExpr::signed(param_scalar::<i32>("r"));
         let shifted = domain_offset(r, &x);
         let t = thread_idx().x;
@@ -1001,21 +1008,21 @@ fn coordinate_tensor_misuse() {
     // cp.async before the origin: zero-filled when predicated off, reported
     // when not.
     let kernel = Kernel::builder("cp_async_before_origin").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
-        let y = param_tensor::<f32>("y", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(32));
         let r = IndexExpr::signed(param_scalar::<i32>("r"));
         let all = param_scalar::<i32>("all");
         let shifted = domain_offset(r.clone(), &x);
         let coords = domain_offset(r, &make_identity_tensor(64));
-        let smem = make_smem_tensor::<f32>(Layout::col_major(32));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major(32));
         let atom = make_copy_atom::<f32>(CopyOp::CpAsync { bytes: 4, bypass_l1: false });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(1));
         let t = thread_idx().x;
-        let thr = tiled.get_slice(t);
-        let src = thr.partition_s(&local_tile(&shifted, 32, 0));
-        let c = thr.partition_s(&local_tile(&coords, 32, 0));
+        let thr = tiled.copy_thread_view(t);
+        let src = thr.create_source_view_for_thread(&local_tile(&shifted, 32, 0));
+        let c = thr.create_source_view_for_thread(&local_tile(&coords, 32, 0));
         let pred = make_predicate(&c, |c| elem_less(-1, c) | all.ne(0));
-        copy_if(&tiled, &pred, &src, &thr.partition_d(&smem));
+        copy_if(&tiled, &pred, &src, &thr.create_destination_view_for_thread(&smem));
         cp_async_commit_group();
         cp_async_wait_group(0);
         sync_threads();
@@ -1108,7 +1115,7 @@ fn overruns_of_runtime_extents_are_reported() {
     let line = std::cell::Cell::new(0);
     let kernel = Kernel::builder("runtime_overrun").block_dim([32, 1, 1]).build(|| {
         let n = param_extent("n", 1);
-        let x = param_tensor::<f32>("x", Layout::col_major(n));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(n));
         let t = thread_idx().x;
         line.set(line!() + 1);
         x.store(t, 1.0);
@@ -1152,7 +1159,7 @@ fn mode_paths_of_rank() {
 fn violated_assumption_names_its_line() {
     let mut line = 0;
     let kernel = Kernel::builder("broken_assume").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         line = line!() + 1;
         let even = assume(t * 2 + 2, Some(4), false);
@@ -1164,7 +1171,7 @@ fn violated_assumption_names_its_line() {
     assert_eq!(err.thread, Some([0, 0, 0]), "{err}");
     assert!(err.message.contains("the value 2 is not a multiple of 4"), "{err}");
     let kernel = Kernel::builder("broken_pow2").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         out.store(t, assume(t + 1, None, true));
     });

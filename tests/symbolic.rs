@@ -173,9 +173,9 @@ fn skipped_k_block_is_refuted() {
 #[test]
 fn double_write_is_refuted() {
     let kernel = Kernel::builder("double_write").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(32));
-        let b = param_tensor::<f32>("b", Layout::col_major(32));
-        let c = param_tensor::<f32>("c", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(32));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(32));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32));
         let t = thread_idx().x;
         if_(t.eq(0), || c.store(1, b.load(0)));
         sync_threads();
@@ -197,8 +197,8 @@ fn double_write_is_refuted() {
 #[test]
 fn data_dependent_branch_is_refuted() {
     let kernel = Kernel::builder("relu_copy").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(32));
-        let c = param_tensor::<f32>("c", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(32));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32));
         let t = thread_idx().x;
         let x = a.load(t);
         if_(x.gt(Float32::from(0.0f32)), || c.store(t, x));
@@ -222,9 +222,9 @@ fn data_dependent_branch_is_refuted() {
 #[test]
 fn gather_needs_its_indices_fixed() {
     let kernel = Kernel::builder("gather").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(32));
-        let idx = param_tensor::<i32>("idx", Layout::col_major(32));
-        let c = param_tensor::<f32>("c", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(32));
+        let idx = global_parameter_tensor::<i32>("idx", Layout::col_major(32));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(32));
         let t = thread_idx().x;
         c.store(t, a.load(idx.load(t)));
     });

@@ -68,7 +68,7 @@ pub fn tma_pipeline_ring(tokens: bool) -> Case {
     let kernel = Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).build(move || {
         let k_total = 64 * RING_TILES;
         let a = param_tensor_aligned::<F16>("a", Layout::new((RING_M, k_total), (k_total, 1)), 16);
-        let out = param_tensor::<f32>("out", Layout::col_major(RING_TILES * CONSUMERS));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(RING_TILES * CONSUMERS));
         let staged =
             tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64, RING_STAGES));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
@@ -150,7 +150,7 @@ pub fn tma_pipeline_multicast(cm: usize, cn: usize, auto_count: bool) -> Case {
         let (m_total, n_total, k_total) = (64 * cm, 64 * cn, 64 * MC_TILES);
         let a = param_tensor_aligned::<F16>("a", Layout::new((m_total, k_total), (k_total, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((n_total, k_total), (k_total, 1)), 16);
-        let out = param_tensor::<f32>("out", Layout::col_major(cm * cn * MC_TILES * CONSUMERS));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(cm * cn * MC_TILES * CONSUMERS));
         let staged =
             tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64, MC_STAGES));
         let mc = cpasync::CopyBulkTensorTileG2SMulticastOp::default();
@@ -274,7 +274,7 @@ const EPI_THREADS: usize = 128;
 pub fn tma_store_pipeline_epilogue() -> Case {
     let kernel = Kernel::builder("tma_store_pipeline_epilogue").block_dim([EPI_THREADS as u32, 1, 1]).build(|| {
         let cols = 64 * EPI_TILES;
-        let x = param_tensor::<F16>("x", Layout::new((64, cols), (cols, 1)));
+        let x = global_parameter_tensor::<F16>("x", Layout::new((64, cols), (cols, 1)));
         let out = param_tensor_aligned::<F16>("out", Layout::new((64, cols), (cols, 1)), 16);
         let staged =
             tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64, EPI_STAGES));

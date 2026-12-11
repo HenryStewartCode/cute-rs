@@ -66,7 +66,7 @@ use cute_rs::pipeline::{
     PipelineUmmaAsync, PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
+use cute_rs::tcgen05::{Field, MN_Major_Or_K_Major, MmaNumberOfBlocksInvolved, TMEM_or_SMEM};
 use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
 use cute_rs::utils::mixed_input_helpers::{
     TransformCopyAtom, TransformMode, compute_smem_layout, cvt_tensor_a, get_copy_atom_a_transform,
@@ -103,7 +103,7 @@ pub struct MixedInputGemm {
     pub mma_tiler_mnk: (usize, usize, usize),
     pub cluster_shape_mn: (usize, usize),
     /// A's majorness in global memory: K or MN (M-major).
-    pub a_major: OperandMajorMode,
+    pub a_major: MN_Major_Or_K_Major,
     /// Convert A from the shuffled order (the host data shuffled with [`shuffle_a_host`]);
     /// needs PTX ISA 9.1 (LLVM 23) to compile. Off in every configuration here.
     pub shuffle_a: bool,
@@ -117,7 +117,7 @@ pub const MIXED_K_MAJOR_CONVERT: MixedInputGemm = MixedInputGemm {
     use_2cta_instrs: false,
     mma_tiler_mnk: (128, 64, 64),
     cluster_shape_mn: (1, 1),
-    a_major: OperandMajorMode::K,
+    a_major: MN_Major_Or_K_Major::K_Major,
     shuffle_a: false,
 };
 
@@ -132,13 +132,16 @@ pub const MIXED_K_MAJOR_SCALE: MixedInputGemm = MixedInputGemm {
 /// M-major A in shared memory, convert only, one CTA.
 pub const MIXED_M_MAJOR_CONVERT: MixedInputGemm = MixedInputGemm {
     name: "blackwell_mixed_input_gemm_m_convert",
-    a_major: OperandMajorMode::MN,
+    a_major: MN_Major_Or_K_Major::MN_Major,
     ..MIXED_K_MAJOR_CONVERT
 };
 
 /// M-major A in shared memory, scaled, one CTA.
-pub const MIXED_M_MAJOR_SCALE: MixedInputGemm =
-    MixedInputGemm { name: "blackwell_mixed_input_gemm_m_scale", a_major: OperandMajorMode::MN, ..MIXED_K_MAJOR_SCALE };
+pub const MIXED_M_MAJOR_SCALE: MixedInputGemm = MixedInputGemm {
+    name: "blackwell_mixed_input_gemm_m_scale",
+    a_major: MN_Major_Or_K_Major::MN_Major,
+    ..MIXED_K_MAJOR_SCALE
+};
 
 /// M-major A, a CTA pair on `(256, 64, 64)` tiles in a `(2, 1)` cluster: B with the 2-CTA load.
 pub const MIXED_M_MAJOR_2CTA: MixedInputGemm = MixedInputGemm {
@@ -182,7 +185,7 @@ pub struct Stages {
 /// What `_setup_attributes` computes.
 pub struct Setup {
     pub tiled_mma: TiledMma,
-    pub transform_a_source: OperandSource,
+    pub transform_a_source: TMEM_or_SMEM,
     pub scale_mode: TransformMode,
     pub cta_tile_shape_mnk: (usize, usize, usize),
     pub cluster_layout_vmnk: Layout,
@@ -199,8 +202,8 @@ pub struct Setup {
 }
 
 impl MixedInputGemm {
-    pub fn cta_group(&self) -> CtaGroup {
-        if self.use_2cta_instrs { CtaGroup::TWO } else { CtaGroup::ONE }
+    pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+        if self.use_2cta_instrs { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
     }
 
     pub fn scale_mode(&self) -> TransformMode {
@@ -227,7 +230,7 @@ impl MixedInputGemm {
                 DType::F32,
                 DType::BF16,
                 self.a_major,
-                OperandMajorMode::K,
+                MN_Major_Or_K_Major::K_Major,
                 LayoutEnum::ROW_MAJOR,
                 self.mma_tiler_mnk,
                 self.use_2cta_instrs,
@@ -249,7 +252,7 @@ impl MixedInputGemm {
             MmaDtype::DTYPE,
             MmaDtype::DTYPE,
             self.a_major,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
             ACC_DTYPE,
             self.cta_group(),
             (self.mma_tiler_mnk.0, self.mma_tiler_mnk.1),
@@ -272,7 +275,7 @@ impl MixedInputGemm {
         let stages = self.stages();
         // TMEM columns: the accumulator, then the transformed A's stages.
         let num_acc_tmem_cols = mma_tiler.1 * stages.acc;
-        let num_a_tmem_cols = if transform_a_source == OperandSource::TMEM {
+        let num_a_tmem_cols = if transform_a_source == TMEM_or_SMEM::TMEM {
             mma_tiler.2 * MmaDtype::DTYPE.bits() / 32 * stages.trans2mma
         } else {
             0
@@ -295,7 +298,7 @@ impl MixedInputGemm {
                 self.use_2cta_instrs,
                 self.scale_granularity_m,
                 self.scale_granularity_k,
-                OperandMajorMode::MN,
+                MN_Major_Or_K_Major::MN_Major,
                 MmaDtype::DTYPE,
                 stages.scale_load2trans,
             )
@@ -335,7 +338,7 @@ impl MixedInputGemm {
         Kernel::builder(cfg.name).block_dim([THREADS_PER_CTA as u32, 1, 1]).target(Arch::Sm100a).build(move || {
             let st = cfg.setup();
             let mma_tiler = cfg.mma_tiler_mnk;
-            let a_layout = if cfg.a_major == OperandMajorMode::K {
+            let a_layout = if cfg.a_major == MN_Major_Or_K_Major::K_Major {
                 Layout::new((m, k), (k, 1))
             } else {
                 Layout::new((m, k), (1, m))
@@ -346,7 +349,7 @@ impl MixedInputGemm {
                     (m, k, 1),
                     cfg.scale_granularity_m,
                     cfg.scale_granularity_k,
-                    OperandMajorMode::MN,
+                    MN_Major_Or_K_Major::MN_Major,
                 );
                 let raw = param_tensor_aligned::<MmaDtype>(
                     "scale",
@@ -382,8 +385,9 @@ impl MixedInputGemm {
                 let (tile, per_stage, _) = st.scale.as_ref().unwrap();
                 // Partition smem layout for scale tensor to make it compatible with TMA atom:
                 // ((MMA_M, MMA_K), REST_M, REST_K)
-                let thr0 = tiled_mma.get_slice(0);
-                let for_tma = thr0.partition_a(&make_coord_tensor(0, per_stage.outer().clone())).layout().clone();
+                let thr0 = tiled_mma.create_mma_thread_view(0);
+                let for_tma =
+                    thr0.create_thread_view_a(&make_coord_tensor(0, per_stage.outer().clone())).layout().clone();
                 let info = make_tiled_tma_atom_a(a_op, s, for_tma, (tile.0, 1, tile.1), &tiled_mma, cluster.clone());
                 let (atom, tensor): (CopyAtom<MmaDtype>, Tensor<Ident>) = info.into();
                 (atom, tensor)
@@ -598,7 +602,7 @@ pub fn kernel(cfg: &MixedInputGemm, st: &Setup, tiled_mma: TiledMma, ka: &Kernel
         .map(|(_, _, staged)| smem.allocate_tensor::<MmaDtype>(staged.clone(), 1024, None, SmemPartition::User));
     let s_b_input = smem.allocate_tensor::<MmaDtype>(st.smem_layout_b.clone(), 1024, None, SmemPartition::User);
     // Get smem tensor for transformed A when transform_a_source is SMEM
-    let s_a_transform = (st.transform_a_source == OperandSource::SMEM)
+    let s_a_transform = (st.transform_a_source == TMEM_or_SMEM::SMEM)
         .then(|| smem.allocate_tensor::<MmaDtype>(st.smem_layout_a_transform.clone(), 1024, None, SmemPartition::User));
 
     // Compute multicast mask for A/B buffer full
@@ -616,10 +620,10 @@ pub fn kernel(cfg: &MixedInputGemm, st: &Setup, tiled_mma: TiledMma, ka: &Kernel
     let k_tile_cnt = size(&g_a, &[2]);
 
     // Partition global tensor for TiledMMA_A/B/C
-    let thr_mma = tiled_mma.get_slice(mma_tile_coord_v);
+    let thr_mma = tiled_mma.create_mma_thread_view(mma_tile_coord_v);
     // (MMA, MMA_M, MMA_K, RestK)
-    let t_cg_a = thr_mma.partition_a(&g_a);
-    let t_cg_b = thr_mma.partition_b(&g_b);
+    let t_cg_a = thr_mma.create_thread_view_a(&g_a);
+    let t_cg_b = thr_mma.create_thread_view_b(&g_b);
 
     // Setup copy atom to load A from shared memory for further transformation
     let copy_atom_a_input = convert_scale.then(|| make_copy_atom::<ADtype>(CopyOp::Universal { bits: 32 }));
@@ -646,9 +650,9 @@ pub fn kernel(cfg: &MixedInputGemm, st: &Setup, tiled_mma: TiledMma, ka: &Kernel
     let scale_parts = ka.scale_tma.map(|(atom, m_s_mkl)| {
         let s_s = s_s_input.as_ref().unwrap();
         let g_s = local_tile_proj(m_s_mkl, mma_tiler, mma_coord_mnk, &[true, false, true]);
-        let t_cg_s = thr_mma.partition_a(&g_s);
-        let thr_mma_leader_cta = tiled_mma.get_slice(0);
-        let t_cs_s = thr_mma_leader_cta.partition_a(s_s);
+        let t_cg_s = thr_mma.create_thread_view_a(&g_s);
+        let thr_mma_leader_cta = tiled_mma.create_mma_thread_view(0);
+        let t_cs_s = thr_mma_leader_cta.create_thread_view_a(s_s);
         let (t_ss_s, t_sg_s) = scale_tma_partition(&t_cs_s, &t_cg_s, atom, &block_in_cluster_coord_vmnk, &a_cta_layout);
         (atom, t_cs_s, t_ss_s, t_sg_s)
     });
@@ -828,7 +832,7 @@ pub fn kernel(cfg: &MixedInputGemm, st: &Setup, tiled_mma: TiledMma, ka: &Kernel
                 );
                 // Ensure all transform threads have finished the copy and reached the fence
                 transform_sync_barrier.arrive_and_wait();
-                if st.transform_a_source == OperandSource::TMEM {
+                if st.transform_a_source == TMEM_or_SMEM::TMEM {
                     fence_view_async_tmem_store();
                 } else {
                     fence_view_async_shared();
@@ -942,7 +946,7 @@ pub fn epilogue_warps(
     tidx: Int32,
     warp_idx: Int32,
     mma_tile_coord_mnl: &[Int32],
-    thr_mma: &ThrMma,
+    thr_mma: &MmaThreadView,
     tma_atom_c: &CopyAtom<CDtype>,
     t_ct_acc: &Tensor<f32>,
     acc_shape: &Shape,
@@ -957,7 +961,7 @@ pub fn epilogue_warps(
     // (bM, bN, RestM, RestN)
     let g_c_mnl = local_tile(tma_tensor_c, (mma_tiler.0, mma_tiler.1), (.., ..));
     // (MMA, MMA_M, MMA_N, RestM, RestN)
-    let t_cg_c = thr_mma.partition_c(&g_c_mnl);
+    let t_cg_c = thr_mma.create_thread_view_c(&g_c_mnl);
     // The accumulator with a stage mode: ((M, N), MMA_M, MMA_N, STAGE)
     let Tree::Branch(mut modes) = acc_shape.clone() else { panic!("a tuple shape") };
     modes.push(Shape::from(num_acc_stage));
@@ -1031,7 +1035,7 @@ impl Problem {
     pub fn a_device(&self, cfg: &MixedInputGemm) -> Vec<I4> {
         let (m, _, k) = self.mnk;
         let a: Vec<I4> = self.a.iter().map(|&x| I4::new(x)).collect();
-        if cfg.a_major == OperandMajorMode::K {
+        if cfg.a_major == MN_Major_Or_K_Major::K_Major {
             if cfg.shuffle_a { shuffle_a_host(&a) } else { a }
         } else {
             (0..m * k).map(|i| a[(i % m) * k + i / m]).collect()

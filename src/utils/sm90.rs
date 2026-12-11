@@ -15,7 +15,7 @@ use crate::atom::mma::{MmaAtom, TiledMma, make_tiled_mma};
 use crate::ir::DType;
 use crate::layout::Layout;
 use crate::layout::{ComposedLayout, Shape, tile_to_shape_ordered};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::warpgroup::{
     MmaF8Op, MmaF16BF16Op, MmaI8Op, OperandSource, SmemLayoutAtomKind, make_smem_layout_atom_dtype,
 };
@@ -36,8 +36,8 @@ pub fn get_smem_layout_atom(layout: LayoutEnum, element_type: DType, major_mode_
     );
     let bits = major_mode_size * element_type.bits();
     let [sw128, sw64, sw32, inter] = match layout.sm90_mma_major_mode() {
-        OperandMajorMode::MN => [MN_SW128, MN_SW64, MN_SW32, MN_INTER],
-        OperandMajorMode::K => [K_SW128, K_SW64, K_SW32, K_INTER],
+        MN_Major_Or_K_Major::MN_Major => [MN_SW128, MN_SW64, MN_SW32, MN_INTER],
+        MN_Major_Or_K_Major::K_Major => [K_SW128, K_SW64, K_SW32, K_INTER],
     };
     if bits.is_multiple_of(1024) {
         sw128
@@ -139,8 +139,8 @@ pub fn make_smem_layout_epi(
 pub fn make_trivial_tiled_mma(
     a_dtype: DType,
     b_dtype: DType,
-    a_leading_mode: OperandMajorMode,
-    b_leading_mode: OperandMajorMode,
+    a_leading_mode: MN_Major_Or_K_Major,
+    b_leading_mode: MN_Major_Or_K_Major,
     acc_dtype: DType,
     atom_layout_mnk: (usize, usize, usize),
     tiler_mn: (usize, usize),
@@ -176,8 +176,8 @@ pub fn make_trivial_tiled_mma(
 pub fn sm90_make_trivial_tiled_mma(
     a_dtype: DType,
     b_dtype: DType,
-    a_leading_mode: OperandMajorMode,
-    b_leading_mode: OperandMajorMode,
+    a_leading_mode: MN_Major_Or_K_Major,
+    b_leading_mode: MN_Major_Or_K_Major,
     acc_dtype: DType,
     atom_layout_mnk: (usize, usize, usize),
     tiler_mn: (usize, usize),

@@ -32,11 +32,11 @@ use crate::Arch;
 use crate::atom::mma::{MmaAtom, MmaOp, TiledMma, make_tiled_mma};
 use crate::ir::{CollectorOp, DType, UmmaDataKind};
 use crate::layout::{ComposedLayout, IntTuple, Layout, Shape, Swizzle, Tiler, Tree, make_composed_layout};
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::nvgpu::tcgen05::{
-    Field, MmaF16BF16Op, MmaTF32Op, OperandSource, SM107BlockScaledMmaMXF8F6F4Op, SM107MmaFP8Op, SM107MmaMXF4NVF4Op,
-    tile_to_mma_shape,
+    BlackwellMmaF16BF16Op, Field, MmaTF32Op, SM107BlockScaledMmaMXF8F6F4Op, SM107MmaFP8Op, SM107MmaMXF4NVF4Op,
+    TMEM_or_SMEM, tile_to_mma_shape,
 };
 
 /// The base architecture the Rubin resource maps (shared-memory and TMEM
@@ -70,7 +70,7 @@ pub fn compute_epilogue_tile_shape(
     layout_c: Option<LayoutEnum>,
     elem_ty_c: Option<DType>,
 ) -> Tiler {
-    if let MmaOp::Sm100(kind) = mma_op
+    if let MmaOp::Sm100_Blackwell(kind) = mma_op
         && kind.sm107.is_some()
         && kind.kind == UmmaDataKind::Mxf4Nvf4
         && let Some(scale) = kind.scale
@@ -111,14 +111,14 @@ pub fn compute_epilogue_tile_shape(
 pub fn make_trivial_tiled_mma(
     a_dtype: DType,
     b_dtype: DType,
-    a_leading_mode: OperandMajorMode,
-    b_leading_mode: OperandMajorMode,
+    a_leading_mode: MN_Major_Or_K_Major,
+    b_leading_mode: MN_Major_Or_K_Major,
     acc_dtype: DType,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     mma_tiler: (usize, usize, usize),
     atom_layout_mnk: (usize, usize, usize),
     permutation_mnk: Option<[Option<Layout>; 3]>,
-    a_source: OperandSource,
+    a_source: TMEM_or_SMEM,
     a_collector_op: CollectorOp,
     b_collector_op: CollectorOp,
 ) -> TiledMma {
@@ -133,7 +133,16 @@ pub fn make_trivial_tiled_mma(
     let atom: MmaAtom = match (a_dtype, b_dtype) {
         (F16 | BF16, _) if a_dtype == b_dtype => {
             no_collectors("F16/BF16");
-            MmaF16BF16Op::new(a_dtype, acc_dtype, mma_tiler, cta_group, a_source, a_leading_mode, b_leading_mode).into()
+            BlackwellMmaF16BF16Op::new(
+                a_dtype,
+                acc_dtype,
+                mma_tiler,
+                cta_group,
+                a_source,
+                a_leading_mode,
+                b_leading_mode,
+            )
+            .into()
         }
         (TF32 | F32, _) if a_dtype == b_dtype => {
             no_collectors("TF32");
@@ -184,13 +193,13 @@ fn tile(atom: MmaAtom, atom_layout_mnk: (usize, usize, usize), permutation: Opti
 pub fn make_blockscaled_trivial_tiled_mma(
     a_dtype: DType,
     b_dtype: DType,
-    a_leading_mode: OperandMajorMode,
-    b_leading_mode: OperandMajorMode,
+    a_leading_mode: MN_Major_Or_K_Major,
+    b_leading_mode: MN_Major_Or_K_Major,
     sf_dtype: DType,
     sf_vec_size: usize,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     mma_inst_shape: (usize, usize, usize),
-    a_source: OperandSource,
+    a_source: TMEM_or_SMEM,
     a_collector_op: CollectorOp,
     b_collector_op: CollectorOp,
     atom_layout_mnk: (usize, usize, usize),
@@ -236,7 +245,7 @@ impl TiledMma {
     /// `TiledMmaWrapper._make_variant`), the other fields copied.
     #[track_caller]
     fn with_b_collector(&self, collector_op: CollectorOp, accumulate: Option<bool>, what: &str) -> TiledMma {
-        let MmaOp::Sm100(mut kind) = self.atom().op() else {
+        let MmaOp::Sm100_Blackwell(mut kind) = self.atom().op() else {
             panic!("cute: {what}: the tiled MMA {:?} is not a tcgen05 MMA", self.atom().op())
         };
         let Some(sm107) = kind.sm107 else {
@@ -246,7 +255,7 @@ impl TiledMma {
             )
         };
         kind.sm107 = Some(crate::ir::Sm107Umma { collector_b: collector_op, ..sm107 });
-        let mut mma = self.with_op(MmaOp::Sm100(kind));
+        let mut mma = self.with_op(MmaOp::Sm100_Blackwell(kind));
         if let Some(acc) = accumulate {
             mma.set(Field::ACCUMULATE, acc);
         }

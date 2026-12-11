@@ -136,7 +136,7 @@ fn load_kernel(name: &'static str, conv: Conv, tile_m: usize, tile_k: usize, kin
     let k = conv.k();
     Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).build(move || {
         let x = param_tensor_aligned::<F16>("x", conv.input_layout(), 16);
-        let out = param_tensor::<F16>("out", Layout::new((rows, k), (k, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((rows, k), (k, 1)));
         let smem = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(kind), (tile_m, tile_k));
         let op = cpasync::CopyBulkTensorIm2ColG2SOp::default();
         let (atom, tma_tensor) =

@@ -18,13 +18,13 @@
 
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF8F6F4Op, MmaI8Op, MmaTF32Op, OperandSource, Pack, Repetition,
-    SmemLayoutAtomKind, make_tmem_copy,
+    self, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF8F6F4Op, MmaI8Op, MmaNumberOfBlocksInvolved,
+    MmaSharedMemoryLayoutPattern, MmaTF32Op, Pack, Repetition, TMEM_or_SMEM, make_tmem_copy,
 };
 
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<T>(kind);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -32,8 +32,12 @@ fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> 
 }
 
 /// An `(mn, k)` operand in global memory, row-major (K-major) or column-major (MN-major).
-fn global_layout(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> Layout {
-    if kind.major_mode() == OperandMajorMode::K { Layout::new((mn, k), (k, 1)) } else { Layout::new((mn, k), (1, mn)) }
+fn global_layout(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> Layout {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
+        Layout::new((mn, k), (k, 1))
+    } else {
+        Layout::new((mn, k), (1, mn))
+    }
 }
 
 /// Copy the `(mn, k)` global operand `g` into shared tensor `s` with plain stores by all
@@ -74,9 +78,9 @@ fn epilogue<C: Numeric>(acc: &Tensor<C>, c: &Tensor<C>, m: usize, n: usize) {
     let tile = make_tensor(acc.ptr(), Layout::from_modes([block.mode(0), block.mode(1)]));
     if m == 128 {
         let tiled = make_tmem_copy(&op(n), &tile);
-        let thr = tiled.get_slice(t);
-        let src = thr.partition_s(&tile);
-        let dst = thr.partition_d(c);
+        let thr = tiled.copy_thread_view(t);
+        let src = thr.create_source_view_for_thread(&tile);
+        let dst = thr.create_destination_view_for_thread(c);
         let frag = make_fragment_like::<C, _>(&dst);
         copy(&tiled, &src, &frag);
         fence_view_async_tmem_load();
@@ -108,8 +112,8 @@ struct Tile {
     m: usize,
     n: usize,
     k: usize,
-    a: SmemLayoutAtomKind,
-    b: SmemLayoutAtomKind,
+    a: MmaSharedMemoryLayoutPattern,
+    b: MmaSharedMemoryLayoutPattern,
 }
 
 /// One `(m, n)` tile of `C = A B^T` (A `(m, k)`, B `(n, k)`, C row-major) by a CTA of four
@@ -127,7 +131,7 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
     Kernel::builder(name).block_dim([128, 1, 1]).target(target).build(move || {
         let a = param_tensor_aligned::<TA>("a", global_layout(a_kind, m, k), 16);
         let b = param_tensor_aligned::<TB>("b", global_layout(b_kind, n, k), 16);
-        let c = param_tensor::<C>("c", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<C>("c", Layout::new((m, n), (n, 1)));
         let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
         let sa = make_smem_tensor_aligned::<TA>(operand_layout::<TA>(a_kind, m, k), 1024);
         let sb = make_smem_tensor_aligned::<TB>(operand_layout::<TB>(b_kind, n, k), 1024);
@@ -143,8 +147,9 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
         mbarrier_init_fence();
         sync_threads();
         let tmem_ptr = retrieve_tmem_ptr::<C>(16, &slot);
-        let thr = mma.get_slice(0);
-        let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
+        let thr = mma.create_mma_thread_view(0);
+        let (fa, fb) =
+            (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
         let acc_shape = mma.partition_shape_c((m, n));
         let acc = make_tensor(tmem_ptr.clone(), mma.make_fragment_c::<C>(&acc_shape).layout().clone());
         if_(warp_idx().eq(0), || {
@@ -154,7 +159,7 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
                 gemm(&mma, &acc, &fa.slice((.., .., j)), &fb.slice((.., .., j)), &acc);
                 mma.set(Field::ACCUMULATE, true);
             }
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         epilogue(&acc, &c, m, n);
@@ -293,8 +298,8 @@ fn run_f8f6f4<C: Numeric + Copy + Default>(fa: Fmt, fb: Fmt, tile: Tile, to_f: f
         fb.dtype(),
         C::DTYPE,
         (m, n),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
         a_kind.major_mode(),
         b_kind.major_mode(),
     );
@@ -320,8 +325,8 @@ fn run_f8f6f4<C: Numeric + Copy + Default>(fa: Fmt, fb: Fmt, tile: Tile, to_f: f
     };
     let (av, bv) = (small_halves(m * k, 3 + m as u64), small_halves(n * k, 11 + n as u64));
     // Global memory holds the operands in the order global_layout gives (K-major: row-major).
-    let mn_order = |v: &[f32], rows: usize, kind: SmemLayoutAtomKind| -> Vec<f32> {
-        if kind.major_mode() == OperandMajorMode::K {
+    let mn_order = |v: &[f32], rows: usize, kind: MmaSharedMemoryLayoutPattern| -> Vec<f32> {
+        if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
             v.to_vec()
         } else {
             (0..rows * k).map(|i| v[(i % rows) * k + i / rows]).collect()
@@ -343,17 +348,17 @@ fn run_f8f6f4<C: Numeric + Copy + Default>(fa: Fmt, fb: Fmt, tile: Tile, to_f: f
 /// simulator's order of K: it runs (it used to panic) and gives the default model's result.
 #[test]
 fn f8f6f4_fp4_fp6_under_the_blackwell_model_keeps_the_order_of_k() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     let tile = Tile { m: 64, n: 64, k: 64, a: K_SW64, b: K_SW32 };
     let op = MmaF8F6F4Op::new(
         DType::F4E2M1FN,
         DType::F6E3M2FN,
         DType::F32,
         (64, 64),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
     );
     let kernel = tile_kernel::<u8, u8, f32>("umma_fp4_fp6_blackwell", op, tile, Arch::Sm100a);
     let (av, bv) = (small_halves(64 * 64, 5), small_halves(64 * 64, 7));
@@ -373,7 +378,7 @@ fn f16_round(x: f32) -> f32 {
 /// (K = 64, two k-blocks), plus 128x128 tiles for a few pairs.
 #[test]
 fn f8f6f4_every_format_pair_matches_the_rust_reference() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     let small = Tile { m: 64, n: 64, k: 64, a: K_SW64, b: K_SW32 };
     for fa in FMTS {
         for fb in FMTS {
@@ -390,7 +395,7 @@ fn f8f6f4_every_format_pair_matches_the_rust_reference() {
 /// 16).
 #[test]
 fn f8f6f4_mn_major_fp8_matches_the_rust_reference() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     run_f8f6f4::<f32>(Fmt::E4M3, Fmt::E5M2, Tile { m: 128, n: 128, k: 128, a: MN_SW128, b: MN_SW64 }, |x| x, |x| x);
     run_f8f6f4::<F16>(
         Fmt::E5M2,
@@ -399,22 +404,34 @@ fn f8f6f4_mn_major_fp8_matches_the_rust_reference() {
         |x| x.to_f32(),
         f16_round,
     );
-    run_f8f6f4::<f32>(Fmt::E2M1, Fmt::E5M2, Tile { m: 64, n: 32, k: 64, a: K_SW64, b: MN_INTER }, |x| x, |x| x);
+    run_f8f6f4::<f32>(
+        Fmt::E2M1,
+        Fmt::E5M2,
+        Tile { m: 64, n: 32, k: 64, a: K_SW64, b: MN_NO_SW_INTERLEAVED },
+        |x| x,
+        |x| x,
+    );
 }
 
 /// TF32: exact small values, and the same values with random low mantissa bits set, which
 /// the tensor core drops (so C is the same).
 #[test]
 fn tf32_tiles_match_the_rust_reference() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     for (tile, noisy, all_orders) in [
         (Tile { m: 128, n: 128, k: 32, a: K_SW128, b: K_SW128 }, false, true),
         (Tile { m: 128, n: 128, k: 32, a: K_SW128, b: K_SW64 }, true, false),
-        (Tile { m: 64, n: 64, k: 32, a: K_SW32, b: K_INTER }, true, false),
+        (Tile { m: 64, n: 64, k: 32, a: K_SW32, b: K_NO_SW_INTERLEAVED }, true, false),
     ] {
         let Tile { m, n, k, .. } = tile;
         let name = format!("umma_tf32_{m}_{noisy}");
-        let op = MmaTF32Op::new((m, n), CtaGroup::ONE, OperandSource::SMEM, OperandMajorMode::K, OperandMajorMode::K);
+        let op = MmaTF32Op::new(
+            (m, n),
+            MmaNumberOfBlocksInvolved::ONE,
+            TMEM_or_SMEM::SMEM,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
+        );
         let kernel = tile_kernel::<f32, f32, f32>(&name, op, tile, Arch::Sm100a);
         let (av, bv) = (small_halves(m * k, 5), small_halves(n * k, 9));
         let mut noise = lcg(77);
@@ -437,9 +454,9 @@ fn tf32_tiles_match_the_rust_reference() {
 #[test]
 #[should_panic(expected = "needs the 128-byte swizzle with 32-byte atomicity")]
 fn tf32_mn_major_operands_need_the_32_byte_atomicity_swizzle() {
-    use OperandMajorMode::{K, MN};
-    use SmemLayoutAtomKind::*;
-    let op = MmaTF32Op::new((64, 64), CtaGroup::ONE, OperandSource::SMEM, MN, K);
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    use MmaSharedMemoryLayoutPattern::*;
+    let op = MmaTF32Op::new((64, 64), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM, MN_Major, K_Major);
     let tile = Tile { m: 64, n: 64, k: 32, a: MN_SW128, b: K_SW128 };
     tile_kernel::<f32, f32, f32>("umma_tf32_refused", op, tile, Arch::Sm100a);
 }
@@ -448,25 +465,25 @@ fn tf32_mn_major_operands_need_the_32_byte_atomicity_swizzle() {
 /// elements, and the only MN-major layout the hardware reads them in).
 #[test]
 fn tf32_mn_major_tiles_match_the_rust_reference() {
-    use OperandMajorMode::{K, MN};
-    use SmemLayoutAtomKind::*;
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    use MmaSharedMemoryLayoutPattern::*;
     for (i, (tile, am, bm)) in [
-        (Tile { m: 64, n: 64, k: 32, a: MN_SW128_32B, b: K_SW128 }, MN, K),
-        (Tile { m: 64, n: 64, k: 32, a: K_SW128, b: MN_SW128_32B }, K, MN),
-        (Tile { m: 64, n: 64, k: 32, a: MN_SW128_32B, b: MN_SW128_32B }, MN, MN),
+        (Tile { m: 64, n: 64, k: 32, a: MN_SW128_32B, b: K_SW128 }, MN_Major, K_Major),
+        (Tile { m: 64, n: 64, k: 32, a: K_SW128, b: MN_SW128_32B }, K_Major, MN_Major),
+        (Tile { m: 64, n: 64, k: 32, a: MN_SW128_32B, b: MN_SW128_32B }, MN_Major, MN_Major),
     ]
     .into_iter()
     .enumerate()
     {
         let Tile { m, n, k, .. } = tile;
         let name = format!("umma_tf32_mn_{i}");
-        let op = MmaTF32Op::new((m, n), CtaGroup::ONE, OperandSource::SMEM, am, bm);
+        let op = MmaTF32Op::new((m, n), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM, am, bm);
         let kernel = tile_kernel::<f32, f32, f32>(&name, op, tile, Arch::Sm100a);
         let (av, bv) = (small_halves(m * k, 5), small_halves(n * k, 9));
         let mut args = vec![KernelArg::buffer(&av), KernelArg::buffer(&bv), KernelArg::buffer(&vec![0f32; m * n])];
         assert_eq!(simulate(&kernel, &mut args, false), (k / 8) as u64, "{name}");
-        let at_a = |r: usize, kk: usize| if am == MN { av[kk * m + r] } else { av[r * k + kk] };
-        let at_b = |c: usize, kk: usize| if bm == MN { bv[kk * n + c] } else { bv[c * k + kk] };
+        let at_a = |r: usize, kk: usize| if am == MN_Major { av[kk * m + r] } else { av[r * k + kk] };
+        let at_b = |c: usize, kk: usize| if bm == MN_Major { bv[kk * n + c] } else { bv[c * k + kk] };
         let want = reference(at_a, at_b, (m, n, k, 8), |x| x);
         assert_eq!(args[2].to_vec::<f32>(), want, "{name}");
     }
@@ -476,19 +493,21 @@ fn tf32_mn_major_tiles_match_the_rust_reference() {
 /// 32-bit elements only).
 #[test]
 fn i8_mn_major_layouts_match_the_rust_reference() {
-    use SmemLayoutAtomKind::*;
-    for (i, tile) in
-        [Tile { m: 64, n: 64, k: 64, a: MN_SW32, b: K_SW64 }, Tile { m: 64, n: 64, k: 64, a: MN_INTER, b: K_SW64 }]
-            .into_iter()
-            .enumerate()
+    use MmaSharedMemoryLayoutPattern::*;
+    for (i, tile) in [
+        Tile { m: 64, n: 64, k: 64, a: MN_SW32, b: K_SW64 },
+        Tile { m: 64, n: 64, k: 64, a: MN_NO_SW_INTERLEAVED, b: K_SW64 },
+    ]
+    .into_iter()
+    .enumerate()
     {
         let Tile { m, n, k, a: a_kind, b: b_kind } = tile;
         let name = format!("umma_i8_mn_{i}");
         let op = MmaI8Op::new(
             DType::I8,
             (m, n),
-            CtaGroup::ONE,
-            OperandSource::SMEM,
+            MmaNumberOfBlocksInvolved::ONE,
+            TMEM_or_SMEM::SMEM,
             a_kind.major_mode(),
             b_kind.major_mode(),
         );
@@ -496,8 +515,8 @@ fn i8_mn_major_layouts_match_the_rust_reference() {
         let mut r = lcg(31 + i as u64);
         let mut vals = |len: usize| -> Vec<i32> { (0..len).map(|_| (r() % 256) as i32 - 128).collect() };
         let (av, bv) = (vals(m * k), vals(n * k));
-        let order = |v: &[i32], rows: usize, kind: SmemLayoutAtomKind| -> Vec<i8> {
-            if kind.major_mode() == OperandMajorMode::K {
+        let order = |v: &[i32], rows: usize, kind: MmaSharedMemoryLayoutPattern| -> Vec<i8> {
+            if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
                 v.iter().map(|&x| x as i8).collect()
             } else {
                 (0..rows * k).map(|i| v[(i % rows) * k + i / rows] as i8).collect()
@@ -519,20 +538,26 @@ fn i8_mn_major_layouts_match_the_rust_reference() {
 /// s8 x s8 and u8 x u8 -> s32 over the whole 8-bit ranges, exact.
 #[test]
 fn i8_tiles_match_the_rust_reference() {
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     fn run<T: Numeric + Copy>(signed: bool, tile: Tile, enc: fn(i32) -> T, all_orders: bool) {
         let Tile { m, n, k, a: a_kind, b: b_kind } = tile;
         let name = format!("umma_i8_{signed}_{m}");
         let dtype = if signed { DType::I8 } else { DType::U8 };
-        let op =
-            MmaI8Op::new(dtype, (m, n), CtaGroup::ONE, OperandSource::SMEM, a_kind.major_mode(), b_kind.major_mode());
+        let op = MmaI8Op::new(
+            dtype,
+            (m, n),
+            MmaNumberOfBlocksInvolved::ONE,
+            TMEM_or_SMEM::SMEM,
+            a_kind.major_mode(),
+            b_kind.major_mode(),
+        );
         let kernel = tile_kernel::<T, T, i32>(&name, op, tile, Arch::Sm100a);
         let mut r = lcg(m as u64 + signed as u64);
         let mut vals =
             |len: usize| -> Vec<i32> { (0..len).map(|_| (r() % 256) as i32 - if signed { 128 } else { 0 }).collect() };
         let (av, bv) = (vals(m * k), vals(n * k));
-        let order = |v: &[i32], rows: usize, kind: SmemLayoutAtomKind| -> Vec<T> {
-            if kind.major_mode() == OperandMajorMode::K {
+        let order = |v: &[i32], rows: usize, kind: MmaSharedMemoryLayoutPattern| -> Vec<T> {
+            if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
                 v.iter().map(|&x| enc(x)).collect()
             } else {
                 (0..rows * k).map(|i| enc(v[(i % rows) * k + i / rows])).collect()
@@ -552,7 +577,7 @@ fn i8_tiles_match_the_rust_reference() {
     run::<i8>(true, Tile { m: 128, n: 128, k: 128, a: K_SW128, b: K_SW128 }, |x| x as i8, true);
     run::<u8>(false, Tile { m: 128, n: 128, k: 128, a: K_SW128, b: MN_SW128 }, |x| x as u8, false);
     run::<i8>(true, Tile { m: 64, n: 64, k: 64, a: MN_SW64, b: K_SW32 }, |x| x as i8, false);
-    run::<u8>(false, Tile { m: 64, n: 64, k: 64, a: K_INTER, b: K_SW64 }, |x| x as u8, false);
+    run::<u8>(false, Tile { m: 64, n: 64, k: 64, a: K_NO_SW_INTERLEAVED, b: K_SW64 }, |x| x as u8, false);
 }
 
 fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
@@ -564,25 +589,27 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
 // Tests the deprecated names, which still have to work.
 #[allow(deprecated)]
 fn illegal_operations_panic_when_built() {
-    use OperandMajorMode::{K, MN};
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     // An N an Int8 MMA does not take (40: above 32 the step is 16), and an MN-major 8-bit B
     // with N = 24.
     let e = panic_text(|| {
-        MmaI8Op::new(DType::I8, (128, 40), one, s, K, K);
+        MmaI8Op::new(DType::I8, (128, 40), one, s, K_Major, K_Major);
     });
     assert!(e.contains("N is 40") && e.contains("steps of 16"), "{e}");
     let e = panic_text(|| {
-        MmaI8Op::new(DType::U8, (128, 24), one, s, K, MN);
+        MmaI8Op::new(DType::U8, (128, 24), one, s, K_Major, MN_Major);
     });
     assert!(e.contains("N is 24") && e.contains("MN-major"), "{e}");
-    MmaI8Op::new(DType::I8, (64, 24), one, s, MN, K);
+    MmaI8Op::new(DType::I8, (64, 24), one, s, MN_Major, K_Major);
     let e = panic_text(|| {
-        MmaI8Op::new(DType::I32, (128, 64), one, s, K, K);
+        MmaI8Op::new(DType::I32, (128, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("ab_dtype"), "{e}");
     // MN-major FP4 and FP6.
-    for (a, b, am, bm) in [(DType::F4E2M1FN, DType::F8E4M3FN, MN, K), (DType::F8E4M3FN, DType::F6E3M2FN, K, MN)] {
+    for (a, b, am, bm) in
+        [(DType::F4E2M1FN, DType::F8E4M3FN, MN_Major, K_Major), (DType::F8E4M3FN, DType::F6E3M2FN, K_Major, MN_Major)]
+    {
         let e = panic_text(move || {
             MmaF8F6F4Op::new(a, b, DType::F32, (128, 64), one, s, am, bm);
         });
@@ -590,44 +617,45 @@ fn illegal_operations_panic_when_built() {
     }
     // Formats .kind::f8f6f4 does not take, and the FP8-only alias's mixed or non-FP8 types.
     let e = panic_text(|| {
-        MmaF8F6F4Op::new(DType::F16, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K, K);
+        MmaF8F6F4Op::new(DType::F16, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("'a_dtype' is") && e.contains("does not take"), "{e}");
     let e = panic_text(|| {
-        MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3, DType::F32, (128, 64), one, s, K, K);
+        MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3, DType::F32, (128, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("'b_dtype' is"), "{e}");
     let e = panic_text(|| {
-        MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E5M2, DType::I32, (128, 64), one, s, K, K);
+        MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E5M2, DType::I32, (128, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("acc_dtype"), "{e}");
     let e = panic_text(|| {
-        tcgen05::MmaFP8Op::new(DType::F6E2M3FN, DType::F32, (128, 64), one, s, K, K);
+        tcgen05::MmaFP8Op::new(DType::F6E2M3FN, DType::F32, (128, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("MmaFP8Op") && e.contains("ab_dtype"), "{e}");
-    let fp8 = tcgen05::MmaFP8Op::new(DType::F8E5M2, DType::F16, (64, 32), one, s, K, K).kind();
+    let fp8 = tcgen05::MmaFP8Op::new(DType::F8E5M2, DType::F16, (64, 32), one, s, K_Major, K_Major).kind();
     assert_eq!(fp8.idesc(), 1 << 7 | 1 << 10 | 4 << 17 | 4 << 24);
     // K, M and the CTA-pair form.
     let e = panic_text(|| {
-        MmaTF32Op::new((128, 64, 16), one, s, K, K);
+        MmaTF32Op::new((128, 64, 16), one, s, K_Major, K_Major);
     });
     assert!(e.contains("K is 16") && e.contains("K = 8"), "{e}");
     let e = panic_text(|| {
-        MmaTF32Op::new((96, 64), one, s, K, K);
+        MmaTF32Op::new((96, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("M is 96"), "{e}");
     let e = panic_text(|| {
-        MmaTF32Op::new((64, 64), CtaGroup::TWO, s, K, K);
+        MmaTF32Op::new((64, 64), MmaNumberOfBlocksInvolved::TWO, s, K_Major, K_Major);
     });
     // A CTA pair's M is 128 or 256.
     assert!(e.contains("M is 64") && e.contains("128 or 256"), "{e}");
     // A packed FP4 shared-memory tensor (not the padded image).
     let e = panic_text(|| {
         Kernel::builder("packed_fp4").block_dim([128, 1, 1]).build(|| {
-            let op = MmaF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K, K);
+            let op =
+                MmaF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K_Major, K_Major);
             let mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
             let sa = make_smem_tensor_aligned::<F4E2M1FN>(Layout::new((128, 32), (32, 1)), 1024);
-            mma.make_fragment_a(&mma.get_slice(0).partition_a(&sa));
+            mma.make_fragment_a(&mma.create_mma_thread_view(0).create_thread_view_a(&sa));
         });
     });
     assert!(e.contains("padded"), "{e}");
@@ -636,15 +664,16 @@ fn illegal_operations_panic_when_built() {
 /// A kernel of just one k-block of MMAs on `(128, 128)` and `(64, 128)` shared tiles of `T`
 /// (no TMEM allocation, which sm_90a would refuse before the MMA).
 fn gemm_only<T: Numeric, C: Numeric>(name: &str, op: impl Into<MmaAtom>) -> Kernel {
-    use SmemLayoutAtomKind::K_SW128;
+    use MmaSharedMemoryLayoutPattern::K_SW128;
     let op: MmaAtom = op.into();
     let k = 128 * 8 / T::DTYPE.bits();
     Kernel::builder(name).block_dim([128, 1, 1]).build(move || {
         let mma = make_tiled_mma(op.clone(), Layout::col_major((1, 1, 1)));
         let sa = make_smem_tensor_aligned::<T>(operand_layout::<T>(K_SW128, 128, k), 1024);
         let sb = make_smem_tensor_aligned::<T>(operand_layout::<T>(K_SW128, 64, k), 1024);
-        let thr = mma.get_slice(0);
-        let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
+        let thr = mma.create_mma_thread_view(0);
+        let (fa, fb) =
+            (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
         let ptr = make_ptr::<C>(Int32::from(0), AddressSpace::Tmem, Some(16));
         let acc = make_tensor(ptr, mma.make_fragment_c::<C>(&mma.partition_shape_c((128, 64))).layout().clone());
         gemm(&mma, &acc, &fa.slice((.., .., 0)), &fb.slice((.., .., 0)), &acc);
@@ -655,15 +684,21 @@ fn gemm_only<T: Numeric, C: Numeric>(name: &str, op: impl Into<MmaAtom>) -> Kern
 /// `a` targets only; every kind refused on sm_90a, naming the gemm's source line.
 #[test]
 fn targets_of_the_kinds() {
-    use OperandMajorMode::K;
-    use SmemLayoutAtomKind::K_SW128;
+    use MN_Major_Or_K_Major::K_Major;
+    use MmaSharedMemoryLayoutPattern::K_SW128;
     let tile = Tile { m: 128, n: 64, k: 32, a: K_SW128, b: K_SW128 };
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
-    let tf32 = tile_kernel::<f32, f32, f32>("t_tf32", MmaTF32Op::new((128, 64), one, s, K, K), tile, Arch::Sm100a);
-    let i8 = tile_kernel::<i8, i8, i32>("t_i8", MmaI8Op::new(DType::I8, (128, 64), one, s, K, K), tile, Arch::Sm100a);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
+    let tf32 =
+        tile_kernel::<f32, f32, f32>("t_tf32", MmaTF32Op::new((128, 64), one, s, K_Major, K_Major), tile, Arch::Sm100a);
+    let i8 = tile_kernel::<i8, i8, i32>(
+        "t_i8",
+        MmaI8Op::new(DType::I8, (128, 64), one, s, K_Major, K_Major),
+        tile,
+        Arch::Sm100a,
+    );
     let f8 = tile_kernel::<u8, F8E4M3FN, f32>(
         "t_f8f6f4",
-        MmaF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K, K),
+        MmaF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K_Major, K_Major),
         tile,
         Arch::Sm100a,
     );
@@ -679,11 +714,11 @@ fn targets_of_the_kinds() {
         let e = check(&i8, a).unwrap_err();
         assert!(e.message.contains("kind::i8") && e.message.contains("sm_100a"), "{a:?}: {}", e.message);
     }
-    let i8_only = gemm_only::<u8, i32>("t_i8_only", MmaI8Op::new(DType::U8, (128, 64), one, s, K, K));
-    let tf32_only = gemm_only::<f32, f32>("t_tf32_only", MmaTF32Op::new((128, 64), one, s, K, K));
+    let i8_only = gemm_only::<u8, i32>("t_i8_only", MmaI8Op::new(DType::U8, (128, 64), one, s, K_Major, K_Major));
+    let tf32_only = gemm_only::<f32, f32>("t_tf32_only", MmaTF32Op::new((128, 64), one, s, K_Major, K_Major));
     let f8_only = gemm_only::<u8, F16>(
         "t_f8f6f4_only",
-        MmaF8F6F4Op::new(DType::F6E2M3FN, DType::F4E2M1FN, DType::F16, (128, 64), one, s, K, K),
+        MmaF8F6F4Op::new(DType::F6E2M3FN, DType::F4E2M1FN, DType::F16, (128, 64), one, s, K_Major, K_Major),
     );
     let e = check(&i8_only, Arch::Sm100f).unwrap_err();
     assert!(e.message.contains("kind::i8"), "{}", e.message);
@@ -698,17 +733,17 @@ fn targets_of_the_kinds() {
 
 #[test]
 fn umma_kinds_ptx_for_sm100a() {
-    use OperandMajorMode::{K, MN};
-    use SmemLayoutAtomKind::*;
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    use MmaSharedMemoryLayoutPattern::*;
     let Some(tc) = Toolchain::discover() else {
         eprintln!("skipping: no mlir-opt found (set CUTE_MLIR_OPT)");
         return;
     };
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
-    let tf32 = MmaTF32Op::new((128, 128), one, s, K, K);
-    let i8 = MmaI8Op::new(DType::U8, (128, 128), one, s, K, MN);
-    let f4 = MmaF8F6F4Op::new(DType::F4E2M1FN, DType::F6E3M2FN, DType::F16, (64, 64), one, s, K, K);
-    let f8 = MmaF8F6F4Op::new(DType::F8E5M2, DType::F8E4M3FN, DType::F32, (128, 128), one, s, MN, K);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
+    let tf32 = MmaTF32Op::new((128, 128), one, s, K_Major, K_Major);
+    let i8 = MmaI8Op::new(DType::U8, (128, 128), one, s, K_Major, MN_Major);
+    let f4 = MmaF8F6F4Op::new(DType::F4E2M1FN, DType::F6E3M2FN, DType::F16, (64, 64), one, s, K_Major, K_Major);
+    let f8 = MmaF8F6F4Op::new(DType::F8E5M2, DType::F8E4M3FN, DType::F32, (128, 128), one, s, MN_Major, K_Major);
     let cases: Vec<(Kernel, u32, &str)> = vec![
         (
             tile_kernel::<f32, f32, f32>(

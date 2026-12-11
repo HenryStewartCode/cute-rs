@@ -114,7 +114,7 @@ fn fill_from_warp_0(warp_idx: Int32, staging_smem: &Tensor<f32>) {
 /// The kernel of `variant`, built for `arch`.
 pub fn build(variant: Variant, arch: Arch) -> Kernel {
     Kernel::builder(variant.name()).block_dim([64, 1, 1]).target(arch).build(move || {
-        let res = param_tensor::<f32>("res", Layout::col_major(ITEMS));
+        let res = global_parameter_tensor::<f32>("res", Layout::col_major(ITEMS));
         let warp_idx = make_warp_uniform(warp_idx());
         let items = ITEMS as i32;
         if variant == Variant::Synced {
@@ -133,7 +133,8 @@ pub fn build(variant: Variant, arch: Arch) -> Kernel {
             return;
         }
         let stages = variant.stages();
-        let staging = variant.has_staging_output().then(|| param_tensor::<f32>("staging", Layout::col_major(stages)));
+        let staging =
+            variant.has_staging_output().then(|| global_parameter_tensor::<f32>("staging", Layout::col_major(stages)));
         let storage = SharedStorage::allocate_aligned(64, stages);
         // Warp 0 and warp 1, as 32 threads each.
         let producer_group = CooperativeGroup::new(Agent::Thread, 32);

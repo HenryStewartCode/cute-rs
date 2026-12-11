@@ -12,7 +12,7 @@
 
 use cute_rs::nvgpu::tcgen05;
 use cute_rs::nvgpu::warpgroup;
-use cute_rs::nvgpu::{OperandMajorMode, warp};
+use cute_rs::nvgpu::{MN_Major_Or_K_Major, warp};
 use cute_rs::tensor::Ident;
 
 use crate::ill_posed::Class;
@@ -157,26 +157,26 @@ fn boolean(s: &str) -> bool {
     }
 }
 
-fn major(s: &str) -> OperandMajorMode {
+fn major(s: &str) -> MN_Major_Or_K_Major {
     match s {
-        "K" => OperandMajorMode::K,
-        "MN" => OperandMajorMode::MN,
+        "K" => MN_Major_Or_K_Major::K_Major,
+        "MN" => MN_Major_Or_K_Major::MN_Major,
         _ => panic!("unreadable major mode {s}"),
     }
 }
 
-fn cta(s: &str) -> tcgen05::CtaGroup {
+fn cta(s: &str) -> tcgen05::MmaNumberOfBlocksInvolved {
     match s {
-        "ONE" => tcgen05::CtaGroup::ONE,
-        "TWO" => tcgen05::CtaGroup::TWO,
+        "ONE" => tcgen05::MmaNumberOfBlocksInvolved::ONE,
+        "TWO" => tcgen05::MmaNumberOfBlocksInvolved::TWO,
         _ => panic!("unreadable CTA group {s}"),
     }
 }
 
-fn umma_src(s: &str) -> tcgen05::OperandSource {
+fn umma_src(s: &str) -> tcgen05::TMEM_or_SMEM {
     match s {
-        "SMEM" => tcgen05::OperandSource::SMEM,
-        "TMEM" => tcgen05::OperandSource::TMEM,
+        "SMEM" => tcgen05::TMEM_or_SMEM::SMEM,
+        "TMEM" => tcgen05::TMEM_or_SMEM::TMEM,
         _ => panic!("unreadable operand source {s}"),
     }
 }
@@ -272,7 +272,7 @@ pub(crate) fn mma_op(s: &str) -> MmaOp {
     let (name, a) = spec(s);
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     match name {
-        "warp.MmaF16BF16Op" => cute_rs::MmaF16BF16Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
+        "warp.MmaF16BF16Op" => cute_rs::PreHopperMmaF16BF16Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
         "warp.MmaTF32Op" => cute_rs::MmaTF32Op::new(shape3(a[0])).into(),
         "warp.MmaFP8Op" => cute_rs::MmaFP8Op::new(dtype(a[0]), dtype(a[1]), shape3(a[2])).into(),
         "MmaUniversalOp" => MmaOp::UniversalFma(dtype(a[0])),
@@ -309,7 +309,7 @@ pub(crate) fn mma_op(s: &str) -> MmaOp {
             major(a[6]),
         )
         .into(),
-        "tcgen05.MmaF16BF16Op" => tcgen05::MmaF16BF16Op::new(
+        "tcgen05.MmaF16BF16Op" => tcgen05::BlackwellMmaF16BF16Op::new(
             dtype(a[0]),
             dtype(a[1]),
             shape3(a[2]),
@@ -392,7 +392,7 @@ fn mma_atom_query(q: &str, a: &[&str]) -> String {
 
 fn tiled_mma_query(q: &str, a: &[&str]) -> String {
     let tm = tiled_mma(a[0], a[1], a[2]);
-    let slice = || tm.get_slice(int(a[4]) as i64);
+    let slice = || tm.create_mma_thread_view(int(a[4]) as i64);
     match q {
         "thr_layout_vmnk" => tm.thr_layout_vmnk().to_string(),
         "tile_size" => format!("({},{},{})", tm.tile_size(0), tm.tile_size(1), tm.tile_size(2)),
@@ -403,9 +403,9 @@ fn tiled_mma_query(q: &str, a: &[&str]) -> String {
         "partition_shape_A" => tm.partition_shape_a(tuple(a[3])).to_string(),
         "partition_shape_B" => tm.partition_shape_b(tuple(a[3])).to_string(),
         "partition_shape_C" => tm.partition_shape_c(tuple(a[3])).to_string(),
-        "partition_A" => tensor_text(&slice().partition_a(&counting(a[3]))),
-        "partition_B" => tensor_text(&slice().partition_b(&counting(a[3]))),
-        "partition_C" => tensor_text(&slice().partition_c(&counting(a[3]))),
+        "partition_A" => tensor_text(&slice().create_thread_view_a(&counting(a[3]))),
+        "partition_B" => tensor_text(&slice().create_thread_view_b(&counting(a[3]))),
+        "partition_C" => tensor_text(&slice().create_thread_view_c(&counting(a[3]))),
         "fragment_A" | "fragment_B" | "fragment_C" => {
             let (ta, tb, tc) = tm.atom().dtypes();
             let t = counting(a[3]);
@@ -414,9 +414,13 @@ fn tiled_mma_query(q: &str, a: &[&str]) -> String {
             let mut out = String::new();
             Kernel::build("fragment", || {
                 out = match q {
-                    "fragment_A" => with_type!(ta, T => s.partition_fragment_a::<T, _>(&t).layout().to_string()),
-                    "fragment_B" => with_type!(tb, T => s.partition_fragment_b::<T, _>(&t).layout().to_string()),
-                    _ => with_type!(tc, T => s.partition_fragment_c::<T, _>(&t).layout().to_string()),
+                    "fragment_A" => {
+                        with_type!(ta, T => s.create_fragment_tensor_for_a::<T, _>(&t).layout().to_string())
+                    }
+                    "fragment_B" => {
+                        with_type!(tb, T => s.create_fragment_tensor_for_b::<T, _>(&t).layout().to_string())
+                    }
+                    _ => with_type!(tc, T => s.create_fragment_c::<T, _>(&t).layout().to_string()),
                 }
             });
             out
@@ -515,8 +519,12 @@ fn tiled_copy_query<T: Numeric>(tc: &TiledCopy<T>, q: &str, rest: &[&str]) -> St
         "src_tv_tiled" => tc.layout_src_tv_tiled().to_string(),
         "dst_tv_tiled" => tc.layout_dst_tv_tiled().to_string(),
         "size" => tc.size().to_string(),
-        "partition_S" => tensor_text(&tc.get_slice(int(rest[1]) as i64).partition_s(&counting(rest[0]))),
-        "partition_D" => tensor_text(&tc.get_slice(int(rest[1]) as i64).partition_d(&counting(rest[0]))),
+        "partition_S" => {
+            tensor_text(&tc.copy_thread_view(int(rest[1]) as i64).create_source_view_for_thread(&counting(rest[0])))
+        }
+        "partition_D" => tensor_text(
+            &tc.copy_thread_view(int(rest[1]) as i64).create_destination_view_for_thread(&counting(rest[0])),
+        ),
         "retile" => tc.retile(&counting(rest[0])).layout().to_string(),
         _ => panic!("unknown operation of a tiled copy: {q}"),
     }
@@ -670,7 +678,7 @@ fn tmem_lane_gap(a: &[&str]) -> Option<Class> {
         return None;
     }
     let tm = tiled_mma(a[0], a[1], a[2]);
-    let c = tm.get_slice(int(a[4]) as i64).partition_c(&counting(a[3]));
+    let c = tm.create_mma_thread_view(int(a[4]) as i64).create_thread_view_c(&counting(a[3]));
     let rest: Vec<usize> =
         (1..c.layout().rank()).flat_map(|i| c.layout().mode(i).flat_modes()).map(|(e, _)| e).collect();
     let first = rest.into_iter().find(|&e| e > 1)?;

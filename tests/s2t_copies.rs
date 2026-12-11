@@ -20,8 +20,8 @@ use cute_rs::block::block_copy;
 use cute_rs::ir::TmemCpShape;
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, Cp2x64x128b0123Op, Cp2x64x128b0213Op, Cp4x32x128bOp, Cp4x256bOp, Cp128x128bOp, Cp128x256bOp, CtaGroup,
-    Ld32x32bOp, Repetition, St32x32bOp,
+    self, Cp2x64x128b0123Op, Cp2x64x128b0213Op, Cp4x32x128bOp, Cp4x256bOp, Cp128x128bOp, Cp128x256bOp, Ld32x32bOp,
+    MmaNumberOfBlocksInvolved, Repetition, St32x32bOp,
 };
 
 /// A TMEM lane's stride in 32-bit elements.
@@ -50,7 +50,7 @@ fn lanes_of(shape: TmemCpShape, row: usize) -> Vec<usize> {
     }
 }
 
-fn op_of(shape: TmemCpShape, group: CtaGroup) -> CopyOp {
+fn op_of(shape: TmemCpShape, group: MmaNumberOfBlocksInvolved) -> CopyOp {
     use TmemCpShape::*;
     match shape {
         S128x256b => Cp128x256bOp::new(group).into(),
@@ -164,8 +164,8 @@ fn shape_kernel(shape: TmemCpShape, two: bool, fault: Fault) -> Kernel {
         let ncta = if two { 2 } else { 1 };
         let (rows, words) = geometry(shape);
         let u = words / 4;
-        let g = param_tensor::<u32>("g", Layout::col_major(ncta * rows * words));
-        let out = param_tensor::<u32>("out", Layout::col_major(ncta * 128 * words));
+        let g = global_parameter_tensor::<u32>("g", Layout::col_major(ncta * rows * words));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(ncta * 128 * words));
         let (rm, km) = tile_modes(rows, u);
         let s = make_smem_tensor_aligned::<u32>(Layout::from_modes([rm, km]), 128);
         let slot = alloc_smem::<u32>(1, 4);
@@ -173,7 +173,7 @@ fn shape_kernel(shape: TmemCpShape, two: bool, fault: Fault) -> Kernel {
         let t = thread_idx().x;
         let warp = make_warp_uniform(warp_idx());
         let rank = if two { block_idx_in_cluster() } else { Int32::from(0) };
-        let group = if two { CtaGroup::TWO } else { CtaGroup::ONE };
+        let group = if two { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
         if_(warp.eq(0), || alloc_tmem(32, &slot, two.then_some(true), Arch::Sm100a));
         for_range(0, (rows * words / 128) as i32, 1, |j| {
             let idx = j * 128 + t;
@@ -303,7 +303,7 @@ fn a_copy_inside_elect_one_is_reported() {
 
 /// The shared-memory SF layout: `(((32,4),(16,4)), KT):(((16,4),(0,1)), 512)`.
 fn sf_smem_layout() -> Layout {
-    let chunk = utils::BlockScaledBasicChunk::new(16, OperandMajorMode::K);
+    let chunk = utils::BlockScaledBasicChunk::new(16, MN_Major_Or_K_Major::K_Major);
     Layout::from_modes([chunk.layout().clone(), Layout::new(2, 512)])
 }
 
@@ -322,8 +322,8 @@ fn sf_kernel(via_block_copy: bool) -> Kernel {
         .block_dim([128, 1, 1])
         .target(Arch::Sm100a)
         .build(move || {
-            let g = param_tensor::<u8>("g", Layout::col_major(1024));
-            let out = param_tensor::<u32>("out", Layout::col_major(128 * 8));
+            let g = global_parameter_tensor::<u8>("g", Layout::col_major(1024));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(128 * 8));
             let s = make_smem_tensor_aligned::<u8>(sf_smem_layout(), 128);
             let raw = make_tensor(s.ptr(), Layout::col_major(1024));
             let slot = alloc_smem::<u32>(1, 4);
@@ -341,20 +341,21 @@ fn sf_kernel(via_block_copy: bool) -> Kernel {
             sync_threads();
             let tmem = retrieve_tmem_ptr::<u8>(16, &slot);
             let tsf = make_tensor(tmem, sf_tmem_layout());
-            let atom = make_copy_atom::<u8>(Cp4x32x128bOp::new(CtaGroup::ONE));
+            let atom = make_copy_atom::<u8>(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE));
             let tiled = tcgen05::make_s2t_copy(&atom, &tsf.with_layout(tsf.layout().filter_zeros()));
             if_(warp.eq(0), || {
                 if via_block_copy {
                     block_copy(&tiled, &s, &tsf, CopyArgs::new());
                 } else {
-                    let thr = tiled.get_slice(0);
+                    let thr = tiled.copy_thread_view(0);
                     let compact = s.with_layout(s.layout().filter_zeros());
-                    let src = thr.partition_s(&tcgen05::append_s2t_broadcast_mode(atom.op(), &compact));
+                    let src =
+                        thr.create_source_view_for_thread(&tcgen05::append_s2t_broadcast_mode(atom.op(), &compact));
                     let desc = tcgen05::get_s2t_smem_desc_tensor(&tiled, &src);
-                    let dst = thr.partition_d(&tsf.with_layout(tsf.layout().filter_zeros()));
+                    let dst = thr.create_destination_view_for_thread(&tsf.with_layout(tsf.layout().filter_zeros()));
                     copy(&tiled, &desc, &dst);
                 }
-                if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+                if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
             });
             mbarrier_wait(&mbar, 0);
             read_quadrant(&tmem32, 8, &out, Int32::from(0));
@@ -405,12 +406,12 @@ fn make_s2t_copy_partitions_the_scale_factors() {
         let s = make_smem_tensor_aligned::<u8>(sf_smem_layout(), 128);
         let slot = alloc_smem::<u32>(1, 4);
         let tsf = make_tensor(retrieve_tmem_ptr::<u8>(16, &slot), sf_tmem_layout());
-        let atom = make_copy_atom::<u8>(Cp4x32x128bOp::new(CtaGroup::ONE));
+        let atom = make_copy_atom::<u8>(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE));
         let tiled = tcgen05::make_s2t_copy(&atom, &tsf.with_layout(tsf.layout().filter_zeros()));
-        let thr = tiled.get_slice(0);
+        let thr = tiled.copy_thread_view(0);
         let compact = s.with_layout(s.layout().filter_zeros());
-        let src = thr.partition_s(&tcgen05::append_s2t_broadcast_mode(atom.op(), &compact));
-        let dst = thr.partition_d(&tsf.with_layout(tsf.layout().filter_zeros()));
+        let src = thr.create_source_view_for_thread(&tcgen05::append_s2t_broadcast_mode(atom.op(), &compact));
+        let dst = thr.create_destination_view_for_thread(&tsf.with_layout(tsf.layout().filter_zeros()));
         // One atom (32 rows x 16 bytes, broadcast 4) per K tile.
         assert_eq!(dst.layout().mode(0).size(), 2048, "{}", dst.layout());
         assert_eq!(size(&dst, &[]).as_static(), Some(4096), "{}", dst.layout());
@@ -427,9 +428,10 @@ fn a_broadcast_copy_without_its_broadcast_mode_is_refused() {
             let s = make_smem_tensor_aligned::<u8>(sf_smem_layout(), 128);
             let slot = alloc_smem::<u32>(1, 4);
             let tsf = make_tensor(retrieve_tmem_ptr::<u8>(16, &slot), sf_tmem_layout());
-            let atom = make_copy_atom::<u8>(Cp4x32x128bOp::new(CtaGroup::ONE));
+            let atom = make_copy_atom::<u8>(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE));
             let tiled = tcgen05::make_s2t_copy(&atom, &tsf.with_layout(tsf.layout().filter_zeros()));
-            let src = tiled.get_slice(0).partition_s(&s.with_layout(s.layout().filter_zeros()));
+            let src =
+                tiled.copy_thread_view(0).create_source_view_for_thread(&s.with_layout(s.layout().filter_zeros()));
             let _ = tcgen05::get_s2t_smem_desc_tensor(&tiled, &src);
         });
     });
@@ -440,21 +442,21 @@ fn a_broadcast_copy_without_its_broadcast_mode_is_refused() {
 fn broadcast_modes_are_appended() {
     let _ = Kernel::builder("s2t_bcast").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
         let s = make_smem_tensor_aligned::<u8>(Layout::new(((32, 16), 2), ((16, 1), 512)), 128);
-        let b = tcgen05::append_s2t_broadcast_mode(Cp4x32x128bOp::new(CtaGroup::ONE), &s);
+        let b = tcgen05::append_s2t_broadcast_mode(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE), &s);
         let want = Layout::from_modes([
             Layout::from_modes([Layout::new((32, 4), (16, 0)), Layout::new(16, 1)]),
             Layout::new(2, 512),
         ]);
         assert_eq!(b.layout(), &want, "{}", b.layout());
-        let b2 = tcgen05::append_s2t_broadcast_mode(Cp2x64x128b0213Op::new(CtaGroup::ONE), &s);
+        let b2 = tcgen05::append_s2t_broadcast_mode(Cp2x64x128b0213Op::new(MmaNumberOfBlocksInvolved::ONE), &s);
         assert_eq!(b2.layout().mode(0).mode(0), Layout::new((32, 2), (16, 0)));
-        let same = tcgen05::append_s2t_broadcast_mode(Cp128x128bOp::new(CtaGroup::ONE), &s);
+        let same = tcgen05::append_s2t_broadcast_mode(Cp128x128bOp::new(MmaNumberOfBlocksInvolved::ONE), &s);
         assert_eq!(same.layout(), s.layout());
     });
     let e = panic_text(|| {
         let _ = Kernel::builder("s2t_bcast_bad").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
             let s = make_smem_tensor_aligned::<u8>(Layout::new((512, 2), (1, 512)), 128);
-            let _ = tcgen05::append_s2t_broadcast_mode(Cp4x32x128bOp::new(CtaGroup::ONE), &s);
+            let _ = tcgen05::append_s2t_broadcast_mode(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE), &s);
         });
     });
     assert!(e.contains("(MN, K)"), "{e}");
@@ -474,8 +476,8 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
 
 #[test]
 fn s2t_ops_report_their_broadcast_factor() {
-    assert_eq!(Cp4x32x128bOp::new(CtaGroup::ONE).broadcast_factor(), 4);
-    assert_eq!(Cp2x64x128b0123Op::new(CtaGroup::TWO).broadcast_factor(), 2);
+    assert_eq!(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE).broadcast_factor(), 4);
+    assert_eq!(Cp2x64x128b0123Op::new(MmaNumberOfBlocksInvolved::TWO).broadcast_factor(), 2);
     assert_eq!(Cp2x64x128b0213Op::default().broadcast_factor(), 2);
     assert_eq!(Cp128x256bOp::default().broadcast_factor(), 1);
     assert_eq!(Cp4x256bOp::default().broadcast_factor(), 1);
@@ -534,7 +536,7 @@ fn s2t_mlir_text() {
 fn block_copy_loads_a_tma_tile() {
     let kernel = Kernel::builder("block_copy_tma").block_dim([128, 1, 1]).target(Arch::Sm100a).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 64), (64, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, 64), (64, 1)));
         let layout = tile_to_shape_swizzled(
             &cute_rs::warpgroup::make_smem_layout_atom::<F16>(cute_rs::warpgroup::SmemLayoutAtomKind::K_SW128),
             (64, 64),

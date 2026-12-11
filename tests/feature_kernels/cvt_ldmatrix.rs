@@ -52,10 +52,10 @@ fn int4_values(t: usize, src: &[u32]) -> Vec<i8> {
 /// are bit-exact.
 pub fn int4_fast_conversions() -> Case {
     let kernel = Kernel::builder("int4_fast_conversions").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(T));
-        let out = param_tensor::<BF16>("out", Layout::row_major((T, I4_COLS)));
-        let fp8 = param_tensor::<F8E4M3FN>("fp8", Layout::row_major((T, 32)));
-        let bytes = param_tensor::<i8>("bytes", Layout::row_major((T, 8)));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(T));
+        let out = global_parameter_tensor::<BF16>("out", Layout::row_major((T, I4_COLS)));
+        let fp8 = global_parameter_tensor::<F8E4M3FN>("fp8", Layout::row_major((T, 32)));
+        let bytes = global_parameter_tensor::<i8>("bytes", Layout::row_major((T, 8)));
         let t = thread_idx().x;
         let swept: [Int4; 8] = std::array::from_fn(|k| ((t + k as i32) & 0xf).to::<I4>());
         let input: [Int4; 8] = unpack(src.load(t));
@@ -144,7 +144,7 @@ const SHUFFLE_COLS: usize = 8 + 4 + 2 + 13 * 14 / 2;
 /// MLIR (and as PTX when the `mlir-opt` is LLVM 23).
 pub fn int4_bf16_shuffle() -> Case {
     let kernel = Kernel::builder("int4_bf16_shuffle").block_dim([T as u32, 1, 1]).build(|| {
-        let out = param_tensor::<BF16>("out", Layout::row_major((T, SHUFFLE_COLS)));
+        let out = global_parameter_tensor::<BF16>("out", Layout::row_major((T, SHUFFLE_COLS)));
         let t = thread_idx().x;
         let values: Vec<Int4> = (0..13).map(|k| ((t + k) & 0xf).to::<I4>()).collect();
         let order = shuffled(&values);
@@ -291,8 +291,8 @@ fn ldsm_expected(form: Form, image: &[u8], l: usize, v: usize) -> u8 {
 /// PTX ISA's fragment tables. Needs sm_100a or sm_120a.
 pub fn ldmatrix_b8_forms() -> Case {
     let kernel = Kernel::builder("ldmatrix_b8_forms").block_dim([T as u32, 1, 1]).build(|| {
-        let image = param_tensor::<u8>("image", Layout::col_major(16 * IMAGE_ROWS));
-        let out = param_tensor::<u8>("out", Layout::row_major((T, LDSM_COLS)));
+        let image = global_parameter_tensor::<u8>("image", Layout::col_major(16 * IMAGE_ROWS));
+        let out = global_parameter_tensor::<u8>("out", Layout::row_major((T, LDSM_COLS)));
         let t = thread_idx().x;
         let lane = t % 32;
         let mut col = 0i32;
@@ -305,7 +305,7 @@ pub fn ldmatrix_b8_forms() -> Case {
         for form in FORMS {
             let rows = form.rows();
             // (byte, row): offset 16 row + byte, the atoms' element space.
-            let smem = make_smem_tensor::<u8>(Layout::col_major((16, rows)));
+            let smem = make_shared_memory_tensor::<u8>(Layout::col_major((16, rows)));
             for i in 0..(16 * rows).div_ceil(T) {
                 let k = t + (i * T) as i32;
                 if_(k.lt((16 * rows) as i32), || smem.store((k % 16, k / 16), image.load(k)));
@@ -314,12 +314,12 @@ pub fn ldmatrix_b8_forms() -> Case {
             let atom = make_copy_atom::<u8>(form.op());
             let tiled = make_tiled_copy(&atom, atom.layout_ref_tv(), (16, rows));
             let frag = make_fragment::<u8>(form.values());
-            copy(&tiled, &tiled.get_slice(lane).partition_s(&smem), &tiled.retile(&frag));
+            copy(&tiled, &tiled.copy_thread_view(lane).create_source_view_for_thread(&smem), &tiled.retile(&frag));
             emit(&frag);
         }
         // .m8n16.x4 unpacking 4-bit rows, over two warps: warp w takes rows
         // 32 w to 32 w + 31.
-        let smem = make_smem_tensor::<u8>(Layout::col_major((16, IMAGE_ROWS)));
+        let smem = make_shared_memory_tensor::<u8>(Layout::col_major((16, IMAGE_ROWS)));
         for i in 0..16 {
             let k = t + (i * T) as i32;
             smem.store((k % 16, k / 16), image.load(k));
@@ -329,7 +329,7 @@ pub fn ldmatrix_b8_forms() -> Case {
         let tv = Layout::new(((32, 2), (4, 4)), ((4, 512), (1, 128)));
         let tiled = make_tiled_copy(&atom, &tv, (16, IMAGE_ROWS));
         let frag = make_fragment::<u8>(16);
-        copy(&tiled, &tiled.get_slice(t).partition_s(&smem), &tiled.retile(&frag));
+        copy(&tiled, &tiled.copy_thread_view(t).create_source_view_for_thread(&smem), &tiled.retile(&frag));
         emit(&frag);
     });
     fn check(args: &[KernelArg]) {

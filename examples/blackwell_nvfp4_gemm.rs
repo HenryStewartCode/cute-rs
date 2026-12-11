@@ -62,7 +62,8 @@ use cute_rs::pipeline::{
 };
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, MmaMXF4NVF4Op, OperandSource, Repetition, make_tmem_copy,
+    self, Cp4x32x128bOp, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaNumberOfBlocksInvolved, Repetition, TMEM_or_SMEM,
+    make_tmem_copy,
 };
 use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b};
 use cute_rs::utils::{
@@ -158,8 +159,8 @@ impl Nvfp4GemmConfig {
             let mma_op = MmaMXF4NVF4Op::new(
                 S::DTYPE,
                 (cfg.mma_tiler_mn.0, cfg.mma_tiler_mn.1, cfg.mma_inst_shape_k),
-                CtaGroup::ONE,
-                OperandSource::SMEM,
+                MmaNumberOfBlocksInvolved::ONE,
+                TMEM_or_SMEM::SMEM,
             );
             let tiled_mma = make_tiled_mma(mma_op, Layout::col_major((1, 1, 1)));
 
@@ -173,7 +174,7 @@ impl Nvfp4GemmConfig {
 
             // TMA load for A
             let a_smem_layout = a_smem_layout_staged.select(&[0, 1, 2]);
-            let tma_op = cpasync::CopyBulkTensorTileG2SOp { cta_group: CtaGroup::ONE };
+            let tma_op = cpasync::CopyBulkTensorTileG2SOp { cta_group: MmaNumberOfBlocksInvolved::ONE };
             let (tma_atom_a, tma_tensor_a) =
                 make_tiled_tma_atom_a(tma_op, &a_tensor, a_smem_layout.clone(), mma_tiler, &tiled_mma, None).into();
             // TMA load for B
@@ -318,17 +319,17 @@ pub fn kernel<S: Numeric>(
     //
     // Partition global tensor for TiledMMA_A/B/SFA/SFB/C
     //
-    let thr_mma = tiled_mma.get_slice(0);
+    let thr_mma = tiled_mma.create_mma_thread_view(0);
     // (MMA, MMA_M, MMA_K, RestK)
-    let t_cg_a = thr_mma.partition_a(&g_a);
+    let t_cg_a = thr_mma.create_thread_view_a(&g_a);
     // (MMA, MMA_N, MMA_K, RestK)
-    let t_cg_b = thr_mma.partition_b(&g_b);
+    let t_cg_b = thr_mma.create_thread_view_b(&g_b);
     // (MMA, MMA_M, MMA_K, RestK)
-    let t_cg_sfa = thr_mma.partition_a(&g_sfa);
+    let t_cg_sfa = thr_mma.create_thread_view_a(&g_sfa);
     // (MMA, MMA_N, MMA_K, RestK)
-    let t_cg_sfb = thr_mma.partition_b(&g_sfb);
+    let t_cg_sfb = thr_mma.create_thread_view_b(&g_sfb);
     // (MMA, MMA_M, MMA_N)
-    let t_cg_c = thr_mma.partition_c(&g_c);
+    let t_cg_c = thr_mma.create_thread_view_c(&g_c);
 
     //
     // Partition global/shared tensor for TMA load A/B/SFA/SFB
@@ -400,22 +401,22 @@ pub fn kernel<S: Numeric>(
     // Partition for S2T copy of SFA/SFB
     //
     // Make S2T CopyAtom
-    let copy_atom_s2t = make_copy_atom::<S>(Cp4x32x128bOp::new(CtaGroup::ONE));
+    let copy_atom_s2t = make_copy_atom::<S>(Cp4x32x128bOp::new(MmaNumberOfBlocksInvolved::ONE));
     let s2t = |s_sf: &Tensor<S>, t_sf: &Tensor<S>| {
         // (MMA, MMA_MN, MMA_K, STAGE)
         let t_cs_sf_compact = filter_zeros(s_sf);
         // (MMA, MMA_MN, MMA_K)
         let t_ct_sf_compact = filter_zeros(t_sf);
         let tiled_copy_s2t = tcgen05::make_s2t_copy(&copy_atom_s2t, &t_ct_sf_compact);
-        let thr_copy_s2t = tiled_copy_s2t.get_slice(0);
+        let thr_copy_s2t = tiled_copy_s2t.copy_thread_view(0);
         // ((ATOM_V, REST_V), Rest_Tiler, MMA_MN, MMA_K, STAGE)
         // (cute-rs: the broadcast mode of Cp4x32x128bOp spelt out on the SMEM side)
-        let t_cs_sf_compact_s2t_ =
-            thr_copy_s2t.partition_s(&tcgen05::append_s2t_broadcast_mode(copy_atom_s2t.op(), &t_cs_sf_compact));
+        let t_cs_sf_compact_s2t_ = thr_copy_s2t
+            .create_source_view_for_thread(&tcgen05::append_s2t_broadcast_mode(copy_atom_s2t.op(), &t_cs_sf_compact));
         // ((ATOM_V, REST_V), Rest_Tiler, MMA_MN, MMA_K, STAGE)
         let t_cs_sf_compact_s2t = tcgen05::get_s2t_smem_desc_tensor(&tiled_copy_s2t, &t_cs_sf_compact_s2t_);
         // ((ATOM_V, REST_V), Rest_Tiler, MMA_MN, MMA_K)
-        let t_ct_sf_compact_s2t = thr_copy_s2t.partition_d(&t_ct_sf_compact);
+        let t_ct_sf_compact_s2t = thr_copy_s2t.create_destination_view_for_thread(&t_ct_sf_compact);
         (tiled_copy_s2t, t_cs_sf_compact_s2t, t_ct_sf_compact_s2t)
     };
     let (tiled_copy_s2t_sfa, t_cs_sfa_compact_s2t, t_ct_sfa_compact_s2t) = s2t(&s_sfa, &t_ct_sfa);
@@ -487,11 +488,11 @@ pub fn kernel<S: Numeric>(
     //
     let copy_atom_t2r = make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X128));
     let tiled_copy_t2r = make_tmem_copy(&copy_atom_t2r, &t_ct_acc);
-    let thr_copy_t2r = tiled_copy_t2r.get_slice(tidx);
+    let thr_copy_t2r = tiled_copy_t2r.copy_thread_view(tidx);
     // (T2R_M, T2R_N, EPI_M, EPI_M)
-    let t_tr_t_acc = thr_copy_t2r.partition_s(&t_ct_acc);
+    let t_tr_t_acc = thr_copy_t2r.create_source_view_for_thread(&t_ct_acc);
     // (T2R_M, T2R_N, EPI_M, EPI_N)
-    let t_tr_g_c = thr_copy_t2r.partition_d(&t_cg_c);
+    let t_tr_g_c = thr_copy_t2r.create_destination_view_for_thread(&t_cg_c);
     // (T2R_M, T2R_N, EPI_M, EPI_N)
     let t_tr_r_acc = make_fragment::<f32>(t_tr_g_c.shape().clone());
     // (T2R_M, T2R_N, EPI_M, EPI_N)

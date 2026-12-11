@@ -14,13 +14,13 @@ use blackwell_mixed_input_gemm::{
     MIXED_M_MAJOR_SCALE, MixedInputGemm, run, run_with,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, OperandSource, Repetition, St16x256bOp, St32x32bOp};
+use cute_rs::tcgen05::{MmaNumberOfBlocksInvolved, Repetition, St16x256bOp, St32x32bOp, TMEM_or_SMEM};
 use cute_rs::utils::LayoutEnum;
 use cute_rs::utils::mixed_input_helpers::{self, *};
 use cute_rs::utils::sm100::{Sm100TmaLoadOp, make_trivial_tiled_mma};
 
-const K: OperandMajorMode = OperandMajorMode::K;
-const MN: OperandMajorMode = OperandMajorMode::MN;
+const K: MN_Major_Or_K_Major = MN_Major_Or_K_Major::K_Major;
+const MN: MN_Major_Or_K_Major = MN_Major_Or_K_Major::MN_Major;
 
 fn panic_text(f: impl FnOnce()) -> String {
     let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map(|_| ()).unwrap_err();
@@ -33,8 +33,8 @@ fn panic_text(f: impl FnOnce()) -> String {
 
 #[test]
 fn transform_source_mode_and_tma_kind_selectors() {
-    assert_eq!(get_transform_a_source(K), OperandSource::TMEM);
-    assert_eq!(get_transform_a_source(MN), OperandSource::SMEM);
+    assert_eq!(get_transform_a_source(K), TMEM_or_SMEM::TMEM);
+    assert_eq!(get_transform_a_source(MN), TMEM_or_SMEM::SMEM);
     assert_eq!(TransformMode::from_granularity(0, 0), TransformMode::ConvertOnly);
     assert_eq!(TransformMode::from_granularity(1, 128), TransformMode::ConvertScale);
     // 2-CTA only for B; multicast as asked.
@@ -43,7 +43,8 @@ fn transform_source_mode_and_tma_kind_selectors() {
             for is_b in [false, true] {
                 let op = get_tma_atom_kind(mcast, use_2cta, is_b);
                 assert_eq!(op.is_multicast(), mcast, "{op:?}");
-                let want = if use_2cta && is_b { CtaGroup::TWO } else { CtaGroup::ONE };
+                let want =
+                    if use_2cta && is_b { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
                 assert_eq!(op.cta_group(), want, "mcast {mcast} 2cta {use_2cta} b {is_b}");
             }
         }
@@ -58,25 +59,25 @@ fn copy_atom_a_transform_selection() {
     let shape = |m: usize| Shape::from(((m, 16), 1, 4));
     let st16: CopyOp = St16x256bOp::new(Repetition::X1).into();
     let st32: CopyOp = St32x32bOp::new(Repetition::X8).into();
-    assert_eq!(select_copy_op_a_transform(false, OperandSource::TMEM, &shape(64)), st16);
-    assert_eq!(select_copy_op_a_transform(true, OperandSource::TMEM, &shape(64)), st32);
-    assert_eq!(select_copy_op_a_transform(false, OperandSource::TMEM, &shape(128)), st32);
-    assert_eq!(select_copy_op_a_transform(true, OperandSource::TMEM, &shape(128)), st32);
+    assert_eq!(select_copy_op_a_transform(false, TMEM_or_SMEM::TMEM, &shape(64)), st16);
+    assert_eq!(select_copy_op_a_transform(true, TMEM_or_SMEM::TMEM, &shape(64)), st32);
+    assert_eq!(select_copy_op_a_transform(false, TMEM_or_SMEM::TMEM, &shape(128)), st32);
+    assert_eq!(select_copy_op_a_transform(true, TMEM_or_SMEM::TMEM, &shape(128)), st32);
     for m in [64, 128] {
-        assert_eq!(select_copy_op_a_transform(false, OperandSource::SMEM, &shape(m)), CopyOp::Universal { bits: 32 });
+        assert_eq!(select_copy_op_a_transform(false, TMEM_or_SMEM::SMEM, &shape(m)), CopyOp::Universal { bits: 32 });
     }
     // The typed atoms: the MMA's type into TMEM, A's into shared memory.
-    match get_copy_atom_a_transform::<BF16, I4>(false, OperandSource::TMEM, &shape(128)) {
+    match get_copy_atom_a_transform::<BF16, I4>(false, TMEM_or_SMEM::TMEM, &shape(128)) {
         TransformCopyAtom::Tmem(a) => assert_eq!(a.op(), st32),
         other => panic!("{other:?}"),
     }
-    match get_copy_atom_a_transform::<BF16, I4>(false, OperandSource::SMEM, &shape(128)) {
+    match get_copy_atom_a_transform::<BF16, I4>(false, TMEM_or_SMEM::SMEM, &shape(128)) {
         TransformCopyAtom::Smem(a) => assert_eq!(a.op(), CopyOp::Universal { bits: 32 }),
         other => panic!("{other:?}"),
     }
     // The shape must be A's partition shape.
     let e = panic_text(|| {
-        select_copy_op_a_transform(false, OperandSource::TMEM, &Shape::from(128));
+        select_copy_op_a_transform(false, TMEM_or_SMEM::TMEM, &Shape::from(128));
     });
     assert!(e.contains("partition shape"), "{e}");
 }
@@ -196,9 +197,9 @@ fn scale_layouts_and_smem_layouts() {
         K,
         K,
         DType::F32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 64),
-        OperandSource::TMEM,
+        TMEM_or_SMEM::TMEM,
     );
     let (a, at, b) = compute_smem_layout(&mma, (128, 64, 64), DType::I4, DType::BF16, 3, 2);
     assert_eq!(a.outer().shape().mode(3).size(), 3);
@@ -231,8 +232,8 @@ fn sweep() -> Vec<i8> {
 /// 16 `D` of `dst`.
 fn cvt_kernel<D: Numeric>(name: &str, cvt: impl Fn(&Tensor<I4>) -> TensorSsa<D> + 'static) -> Kernel {
     Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).target(Arch::Sm100a).build(move || {
-        let src = param_tensor::<I4>("src", Layout::row_major((THREADS, PER)));
-        let dst = param_tensor::<D>("dst", Layout::row_major((THREADS, PER)));
+        let src = global_parameter_tensor::<I4>("src", Layout::row_major((THREADS, PER)));
+        let dst = global_parameter_tensor::<D>("dst", Layout::row_major((THREADS, PER)));
         let t = thread_idx().x;
         let frag = make_fragment::<I4>(PER);
         autovec_copy(&src.slice((t, ..)), &frag);
@@ -425,7 +426,7 @@ fn mixed_input_gemm_in_mlir_and_ptx_for_sm100a() {
             "tcgen05.ld.sync.aligned".to_string(),
             "fma.rn.bf16x2".to_string(),
         ];
-        if cfg.a_major == OperandMajorMode::K {
+        if cfg.a_major == MN_Major_Or_K_Major::K_Major {
             wanted.push("tcgen05.st.sync.aligned.32x32b.x8".to_string());
             wanted.push("tcgen05.wait::st".to_string());
         } else {
@@ -490,14 +491,14 @@ fn epilog_gmem_copy_and_partition_shapes() {
             K,
             K,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64),
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
-        let thr = mma.get_slice(0);
+        let thr = mma.create_mma_thread_view(0);
         // ((bM, bN), 1, 1, RestM, RestN)
-        let t_cg_c_tma = thr.partition_c(&local_tile(&tma_tensor_c, (128, 64), (.., ..)));
-        let t_cg_c = thr.partition_c(&local_tile(&c, (128, 64), (.., ..)));
+        let t_cg_c_tma = thr.create_thread_view_c(&local_tile(&tma_tensor_c, (128, 64), (.., ..)));
+        let t_cg_c = thr.create_thread_view_c(&local_tile(&c, (128, 64), (.., ..)));
         let t2r = make_tiled_copy_tv(
             &make_copy_atom::<f32>(CopyOp::Universal { bits: 32 }),
             &Layout::row_major((64, 2)),

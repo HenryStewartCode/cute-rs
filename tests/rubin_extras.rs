@@ -18,8 +18,9 @@
 
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CollectorOp, CtaGroup, Field, Ld32x32bOp, LdRedSPCompress32x32bOp, LdSPCompress32x32bOp, MmaFP8SparseOp,
-    OperandSource, Repetition, SM107MmaMXF4NVF4Op, SmemLayoutAtomKind, SparseMetadataFormat, St32x32bOp, TmemLoadRedOp,
+    self, CollectorOp, Field, Ld32x32bOp, LdRedSPCompress32x32bOp, LdSPCompress32x32bOp, MmaFP8SparseOp,
+    MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern, Repetition, SM107MmaMXF4NVF4Op, SparseMetadataFormat,
+    St32x32bOp, TMEM_or_SMEM, TmemLoadRedOp,
 };
 use cute_rs::utils::sm107;
 use std::cmp::Ordering;
@@ -152,10 +153,10 @@ fn sp_kernel(
     let op = op.into();
     let nm = (cols / 32).max(1);
     Kernel::builder(name).block_dim([32, 1, 1]).target(Arch::Sm107a).build(move || {
-        let input = param_tensor::<f32>("input", Layout::col_major(32 * cols));
-        let cdata = param_tensor::<f32>("cdata", Layout::col_major(32 * cols / 2));
-        let meta = param_tensor::<u32>("meta", Layout::col_major(32 * nm));
-        let red = param_tensor::<f32>("red", Layout::col_major(32));
+        let input = global_parameter_tensor::<f32>("input", Layout::col_major(32 * cols));
+        let cdata = global_parameter_tensor::<f32>("cdata", Layout::col_major(32 * cols / 2));
+        let meta = global_parameter_tensor::<u32>("meta", Layout::col_major(32 * nm));
+        let red = global_parameter_tensor::<f32>("red", Layout::col_major(32));
         let slot = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
         if_(warp_idx().eq(0), || alloc_tmem(cols.max(32) as i32, &slot, None, Arch::Sm107a));
@@ -386,7 +387,7 @@ fn rubin_resource_limits_and_arch_names() {
 
 #[test]
 fn rubin_epilogue_tile_table() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let nv = |vec| -> MmaOp {
         let sf = if vec == 16 { DType::F8E4M3FN } else { DType::F8E8M0FNU };
         MmaAtom::from(SM107MmaMXF4NVF4Op::new(sf, vec, (128, 64), one, s, CollectorOp::DISCARD, CollectorOp::DISCARD))
@@ -420,30 +421,30 @@ fn rubin_epilogue_tile_table() {
 #[test]
 fn rubin_trivial_tiled_mma_dispatch_and_collector_variants() {
     use CollectorOp::{DISCARD, FILL, LASTUSE};
-    use OperandMajorMode::K;
+    use MN_Major_Or_K_Major::K_Major;
     let e4 = DType::F8E4M3FN;
     let make = |a_c, b_c| {
         sm107::make_trivial_tiled_mma(
             e4,
             DType::F8E5M2,
-            K,
-            K,
+            K_Major,
+            K_Major,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64, 64),
             (1, 1, 1),
             None,
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
             a_c,
             b_c,
         )
     };
     let base = make(DISCARD, DISCARD);
     let b_of = |m: &TiledMma| match m.atom().op() {
-        MmaOp::Sm100(k) => k.sm107.expect("a Rubin MMA").collector_b,
+        MmaOp::Sm100_Blackwell(k) => k.sm107.expect("a Rubin MMA").collector_b,
         o => panic!("{o:?}"),
     };
-    let MmaOp::Sm100(kind) = base.atom().op() else { panic!() };
+    let MmaOp::Sm100_Blackwell(kind) = base.atom().op() else { panic!() };
     assert_eq!(kind.shape_mnk(), (128, 64, 64));
     assert_eq!(b_of(&base), DISCARD);
     let keep = base.with_bkeep(None);
@@ -457,31 +458,31 @@ fn rubin_trivial_tiled_mma_dispatch_and_collector_variants() {
     let f16 = sm107::make_trivial_tiled_mma(
         DType::F16,
         DType::F16,
-        K,
-        K,
+        K_Major,
+        K_Major,
         DType::F32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 64, 16),
         (1, 1, 1),
         None,
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
         DISCARD,
         DISCARD,
     );
-    let MmaOp::Sm100(k) = f16.atom().op() else { panic!() };
+    let MmaOp::Sm100_Blackwell(k) = f16.atom().op() else { panic!() };
     assert_eq!(k.shape_mnk(), (128, 64, 16));
     let e = panic_text(|| {
         sm107::make_trivial_tiled_mma(
             DType::F16,
             DType::F16,
-            K,
-            K,
+            K_Major,
+            K_Major,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64, 16),
             (1, 1, 1),
             None,
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
             DISCARD,
             FILL,
         );
@@ -495,14 +496,14 @@ fn rubin_trivial_tiled_mma_dispatch_and_collector_variants() {
         sm107::make_trivial_tiled_mma(
             DType::I8,
             DType::I8,
-            K,
-            K,
+            K_Major,
+            K_Major,
             DType::I32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64, 32),
             (1, 1, 1),
             None,
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
             DISCARD,
             DISCARD,
         );
@@ -512,38 +513,38 @@ fn rubin_trivial_tiled_mma_dispatch_and_collector_variants() {
     let nv = sm107::make_blockscaled_trivial_tiled_mma(
         DType::F4E2M1FN,
         DType::F4E2M1FN,
-        K,
-        K,
+        K_Major,
+        K_Major,
         DType::F8E4M3FN,
         16,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 64, 128),
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
         DISCARD,
         FILL,
         (1, 1, 1),
         None,
     );
-    let MmaOp::Sm100(k) = nv.atom().op() else { panic!() };
+    let MmaOp::Sm100_Blackwell(k) = nv.atom().op() else { panic!() };
     assert_eq!((k.shape_mnk(), k.scale.unwrap().vec), ((128, 64, 128), 16));
     assert_eq!(b_of(&nv), FILL);
     assert_eq!(b_of(&nv.with_breuse(None)), LASTUSE);
     let mx = sm107::make_blockscaled_trivial_tiled_mma(
         e4,
         DType::F4E2M1FN,
-        K,
-        K,
+        K_Major,
+        K_Major,
         DType::F8E8M0FNU,
         32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 64, 64),
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
         DISCARD,
         DISCARD,
         (1, 1, 1),
         None,
     );
-    let MmaOp::Sm100(k) = mx.atom().op() else { panic!() };
+    let MmaOp::Sm100_Blackwell(k) = mx.atom().op() else { panic!() };
     assert_eq!(k.shape_mnk(), (128, 64, 64));
 }
 
@@ -562,14 +563,14 @@ fn rubin_sparse_metadata_layouts() {
     let mma = sm107::make_trivial_tiled_mma(
         DType::F16,
         DType::F16,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         DType::F32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 64, 16),
         (1, 1, 1),
         None,
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
         CollectorOp::DISCARD,
         CollectorOp::DISCARD,
     );
@@ -592,19 +593,19 @@ fn round_trip_kernel() -> Kernel {
         e4,
         DType::F32,
         (M, N),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         SparseMetadataFormat::Tid,
     )
     .into();
     let kb = atom.shape_mnk()[2];
     let e_ty = cute_rs::utils::sm100::make_sparse_e_dtype(e4);
     Kernel::builder("rubin_round_trip").block_dim([128, 1, 1]).target(Arch::Sm107a).build(move || {
-        let ga = param_tensor::<f32>("a", Layout::new((M, K), (K, 1)));
-        let gb = param_tensor::<u8>("b", Layout::new((N, K), (K, 1)));
-        let gc = param_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
+        let ga = global_parameter_tensor::<f32>("a", Layout::new((M, K), (K, 1)));
+        let gb = global_parameter_tensor::<u8>("b", Layout::new((N, K), (K, 1)));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
         let sa_layout = cute_rs::utils::sm100::make_sparse_smem_layout_a(&mma, (M, N, K), e4, 1, 2);
         let sb_layout = cute_rs::utils::sm100::make_smem_layout_b(&mma, (M, N, K), e4, 1, None);
@@ -672,7 +673,7 @@ fn round_trip_kernel() -> Kernel {
                 gemm(&mma, &acc, (&aj, &ej), &bj, &acc);
                 mma.set(Field::ACCUMULATE, true);
             }
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         let row = (warp % 4) * 32 + lane_idx();
@@ -734,7 +735,7 @@ fn compress_then_sparse_mma_round_trips_in_the_simulator() {
 
 // ---- A Rubin tiled MMA with B reuse running a GEMM tile ------------------------------------
 
-fn operand_layout(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<F8E4M3FN>(kind);
     tile_to_shape_swizzled(&atom, (mn, k))
 }
@@ -746,14 +747,14 @@ fn breuse_kernel(name: &'static str, reuse: bool) -> Kernel {
         let base = sm107::make_trivial_tiled_mma(
             DType::F8E4M3FN,
             DType::F8E4M3FN,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64, 64),
             (1, 1, 1),
             None,
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
             CollectorOp::DISCARD,
             CollectorOp::DISCARD,
         );
@@ -762,13 +763,19 @@ fn breuse_kernel(name: &'static str, reuse: bool) -> Kernel {
         } else {
             [base.clone(), base.clone()]
         };
-        let ga = param_tensor::<u8>("a", Layout::new((256, 64), (64, 1)));
-        let gb = param_tensor::<u8>("b", Layout::new((64, 64), (64, 1)));
-        let gc = param_tensor::<f32>("c", Layout::new((128, 128), (128, 1)));
+        let ga = global_parameter_tensor::<u8>("a", Layout::new((256, 64), (64, 1)));
+        let gb = global_parameter_tensor::<u8>("b", Layout::new((64, 64), (64, 1)));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((128, 128), (128, 1)));
         let sas: Vec<_> = (0..2)
-            .map(|_| make_smem_tensor_aligned::<F8E4M3FN>(operand_layout(SmemLayoutAtomKind::K_SW64, 128, 64), 1024))
+            .map(|_| {
+                make_smem_tensor_aligned::<F8E4M3FN>(
+                    operand_layout(MmaSharedMemoryLayoutPattern::K_SW64, 128, 64),
+                    1024,
+                )
+            })
             .collect();
-        let sb = make_smem_tensor_aligned::<F8E4M3FN>(operand_layout(SmemLayoutAtomKind::K_SW64, 64, 64), 1024);
+        let sb =
+            make_smem_tensor_aligned::<F8E4M3FN>(operand_layout(MmaSharedMemoryLayoutPattern::K_SW64, 64, 64), 1024);
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
@@ -796,7 +803,7 @@ fn breuse_kernel(name: &'static str, reuse: bool) -> Kernel {
                 let acc = make_tensor(tmem.clone() + (64 * i) as i32, layout);
                 gemm(mma, &acc, &fa, &fb, &acc);
             }
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         let row = (warp % 4) * 32 + lane_idx();

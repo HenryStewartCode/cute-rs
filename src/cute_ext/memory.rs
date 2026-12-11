@@ -10,10 +10,10 @@ use crate::arch::{
 use crate::atom::copy::AsCopyAtom;
 use crate::builder;
 use crate::control::if_;
-use crate::layout::{Inner, Layout};
+use crate::layout::{Layout, LayoutOrSwizzle};
 use crate::memory::compute_tmem_cols_from_layout;
 use crate::tensor::{
-    AddressSpace, Ptr, SmemLayout, Tensor, alloc_smem, make_fragment, make_fragment_with_layout,
+    AddressSpace, Ptr, SmemLayout, Tensor, alloc_smem, make_fragment, make_register_fragment_with_layout,
     make_smem_tensor_aligned, make_tensor, recast_ptr,
 };
 use crate::value::{Boolean, Numeric};
@@ -66,7 +66,7 @@ pub fn allocate_with<T: Numeric>(
     let c = layout.into_composed();
     match space {
         AddressSpace::Smem => {
-            if let Inner::Swizzle(sw) = &c.inner
+            if let LayoutOrSwizzle::Swizzle(sw) = &c.second_transformation_layout_or_swizzle
                 && !sw.is_identity()
             {
                 let period_bytes = sw.period() * T::DTYPE.storage_bits() / 8;
@@ -78,7 +78,7 @@ pub fn allocate_with<T: Numeric>(
             }
             make_smem_tensor_aligned::<T>(c, alignment)
         }
-        AddressSpace::Rmem => make_fragment_with_layout::<T>(plain_layout(c, "register")),
+        AddressSpace::Rmem => make_register_fragment_with_layout::<T>(plain_layout(c, "register")),
         AddressSpace::Tmem => allocate_tmem::<T>(plain_layout(c, "tensor-memory"), alignment, is2cta),
         other => panic!(
             "experimental::allocate: buffers are allocated in shared memory, registers or tensor memory, not {other} \
@@ -90,7 +90,7 @@ pub fn allocate_with<T: Numeric>(
 #[track_caller]
 fn plain_layout(c: crate::layout::ComposedLayout, what: &str) -> Layout {
     assert!(c.is_normal(), "experimental::allocate: a {what} buffer takes a plain layout, not the composed layout {c}");
-    c.outer
+    c.first_layout
 }
 
 /// The pooled TMEM allocation of a kernel being built: the shared-memory

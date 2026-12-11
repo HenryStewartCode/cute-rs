@@ -21,7 +21,7 @@ use crate::arch::{LoadOptions, StoreOptions};
 use crate::builder::{self, LocationScope};
 use crate::ir::{DType, MemAttrs, MemoryScope, Op, ValueId};
 use crate::layout::{Coord, IndexExpr, Tree};
-use crate::tensor::{Engine, Ptr, Tensor, index_operand};
+use crate::tensor::{Ptr, Tensor, TensorStorageKind, index_operand};
 use crate::tensor_ssa::{SELECT_TREE_MAX, TensorSsa, select_tree};
 use crate::value::{Integer, IntoValue, Numeric, Value, select};
 use crate::vector::Vector;
@@ -101,7 +101,7 @@ impl<T: Numeric> Tensor<T> {
     pub fn load_ssa_masked(&self, mask: &TensorSsa<bool>, pass_thru: Option<&TensorSsa<T>>) -> TensorSsa<T> {
         let _at = LocationScope::new();
         let what = "Tensor::load_ssa_masked";
-        if let Engine::ArithTuple(_) = self.engine {
+        if let TensorStorageKind::CoordinateOriginOffset(_) = self.tensor_storage_kind {
             panic!("{what}: {self:?} is a coordinate tensor, which holds coordinates, not values");
         }
         let shape = crate::tensor_ssa::SsaShape::ssa_shape(self);
@@ -124,7 +124,7 @@ impl<T: Numeric> Tensor<T> {
         }
         refuse_sub_byte::<T>(what);
         // A tensor in another CTA's shared memory keeps its peer.
-        let Engine::Memory { buffer, peer, .. } = self.engine else { unreachable!() };
+        let TensorStorageKind::Memory { buffer, peer, .. } = self.tensor_storage_kind else { unreachable!() };
         let attrs = MemAttrs { peer, ..MemAttrs::default() };
         let values = (0..n)
             .map(|i| {
@@ -151,7 +151,7 @@ impl<T: Numeric> Tensor<T> {
     pub fn store_ssa_masked<U: Numeric>(&self, data: &TensorSsa<U>, mask: &TensorSsa<bool>) {
         let _at = LocationScope::new();
         let what = "Tensor::store_ssa_masked";
-        if let Engine::ArithTuple(_) = self.engine {
+        if let TensorStorageKind::CoordinateOriginOffset(_) = self.tensor_storage_kind {
             panic!("{what}: {self:?} is a coordinate tensor, which is read-only");
         }
         let shape = crate::tensor_ssa::SsaShape::ssa_shape(self);
@@ -168,7 +168,7 @@ impl<T: Numeric> Tensor<T> {
             return;
         }
         refuse_sub_byte::<T>(what);
-        let Engine::Memory { buffer, peer, .. } = self.engine else { unreachable!() };
+        let TensorStorageKind::Memory { buffer, peer, .. } = self.tensor_storage_kind else { unreachable!() };
         let attrs = MemAttrs { peer, ..MemAttrs::default() };
         for (i, v) in values.into_iter().enumerate() {
             let flag = mask.values()[i];

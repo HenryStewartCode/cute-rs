@@ -46,7 +46,7 @@ fn every_mlir_opt() -> Vec<PathBuf> {
 /// kernel initializes, takes as an integer and stores.
 fn kernel_with_buffer_after_64k() -> Kernel {
     Kernel::builder("mbarrier_after_64k").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((1,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((1,)));
         let big = alloc_smem::<f32>(16384, 16);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;

@@ -17,8 +17,8 @@ use super::*;
 pub fn dynamic_layouts() -> Case {
     const COLS: usize = 19;
     let kernel = Kernel::builder("dynamic_layouts").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x = (xs.load(t) % 1024u32 + t.to::<u32>()).to::<i32>();
         let (m, n) = (x % 13 + 1, x / 13 % 11 + 1);
@@ -130,8 +130,8 @@ pub fn dynamic_layouts() -> Case {
 pub fn basis_layouts() -> Case {
     const COLS: usize = 9;
     let kernel = Kernel::builder("basis_layouts").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x = (xs.load(t) % 1024u32 + t.to::<u32>()).to::<i32>();
         let mut values: Vec<IndexExpr> = Vec::new();
@@ -214,9 +214,9 @@ macro_rules! math_case {
         pub fn $name() -> Case {
             const OPS: usize = 26;
             let kernel = Kernel::builder(concat!("math_", stringify!($t))).block_dim([T as u32, 1, 1]).build(|| {
-                let xs = param_tensor::<$t>("xs", Layout::col_major(T));
-                let ys = param_tensor::<$t>("ys", Layout::col_major(T));
-                let out = param_tensor::<$t>("out", Layout::row_major((T, OPS)));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(T));
+                let ys = global_parameter_tensor::<$t>("ys", Layout::col_major(T));
+                let out = global_parameter_tensor::<$t>("out", Layout::row_major((T, OPS)));
                 let t = thread_idx().x;
                 let (x, y) = (xs.load(t), ys.load(t));
                 let eighth = x * 0.125;
@@ -316,10 +316,10 @@ math_case!(math_f64, f64, 53, -1022);
 pub fn math_half() -> Case {
     const OPS: usize = 8;
     let kernel = Kernel::builder("math_half").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<F16>("xs", Layout::col_major(T));
-        let ys = param_tensor::<BF16>("ys", Layout::col_major(T));
-        let out = param_tensor::<F16>("out", Layout::row_major((T, OPS / 2)));
-        let outb = param_tensor::<BF16>("outb", Layout::row_major((T, OPS / 2)));
+        let xs = global_parameter_tensor::<F16>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<BF16>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<F16>("out", Layout::row_major((T, OPS / 2)));
+        let outb = global_parameter_tensor::<BF16>("outb", Layout::row_major((T, OPS / 2)));
         let t = thread_idx().x;
         let (x, y) = (xs.load(t), ys.load(t));
         // Precise mode only: the GPU test compares these bit for bit (fast
@@ -376,8 +376,8 @@ carry_struct! {
 pub fn vars() -> Case {
     const COLS: usize = 23;
     let kernel = Kernel::builder("vars").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x = xs.load(t);
         let n = t % 7;
@@ -611,8 +611,8 @@ pub fn vars() -> Case {
 pub fn loop_hints() -> Case {
     const COLS: usize = 6;
     let kernel = Kernel::builder("loop_hints").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x = xs.load(t);
         // Trip counts 0 to 12, so a loop unrolled 4 times needs its remainder.
@@ -674,8 +674,8 @@ carry_struct!(Span { 1, 0 });
 pub fn carry_structs() -> Case {
     const COLS: usize = 14;
     let kernel = Kernel::builder("carry_structs").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x = xs.load(t) & 255;
         let n = t % 5;
@@ -785,8 +785,8 @@ pub fn carry_structs() -> Case {
 pub fn merged_facts() -> Case {
     const COLS: usize = 13;
     let kernel = Kernel::builder("merged_facts").block_dim([T as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(1024));
-        let out = param_tensor::<f32>("out", Layout::row_major((T, COLS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(1024));
+        let out = global_parameter_tensor::<f32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
         let columns = x.compose(Layout::new((4, 1020), (1, 1)));
@@ -859,7 +859,7 @@ pub fn dynamic_tiles() -> Case {
     let kernel = Kernel::builder("dynamic_tiles").block_dim([TILE_THREADS as u32, 1, 1]).build(|| {
         let m = param_extent("m", 1);
         let n = param_extent("n", 4);
-        let x = param_tensor::<i32>("x", Layout::row_major((m, n)));
+        let x = global_parameter_tensor::<i32>("x", Layout::row_major((m, n)));
         let y = make_tensor(&param_ptr::<i32>("y"), Layout::row_major((m, n)));
         let (bid, tid) = (block_idx().x, thread_idx().x);
         // This block's rows: (TILE_M, TILE_N, ceil_div(n, TILE_N)).
@@ -867,14 +867,14 @@ pub fn dynamic_tiles() -> Case {
         let band_y = local_tile(&y, (TILE_M, TILE_N), (bid, ..));
         let atom = make_copy_atom::<i32>(CopyOp::Universal { bits: 128 });
         let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((8, 2)), &Layout::row_major((1, 4)));
-        let thr = tiled.get_slice(tid);
+        let thr = tiled.copy_thread_view(tid);
         // The band's partition keeps the rest mode: (CPY, 1, 1, tiles).
-        let t_x = thr.partition_s(&band_x);
+        let t_x = thr.create_source_view_for_thread(&band_x);
         // Each of this thread's values' coordinates in a tile.
-        let coords = thr.partition_s(&make_identity_tensor((TILE_M, TILE_N)));
+        let coords = thr.create_source_view_for_thread(&make_identity_tensor((TILE_M, TILE_N)));
         let leaf = |c: &Coord, i: usize| Int32::from(c.mode(i).as_leaf().expect("a coordinate per mode").clone());
         for_range(0, size(&band_x, &[2]), 1, |j| {
-            let t_y = thr.partition_d(&band_y.slice((.., .., j)));
+            let t_y = thr.create_destination_view_for_thread(&band_y.slice((.., .., j)));
             let (row0, col0) = (bid * TILE_M as i32, j * TILE_N as i32);
             let pred = make_predicate(&coords, |c| (leaf(c, 0) + row0).lt(m) & (leaf(c, 1) + col0).lt(n));
             let frag = make_fragment_like::<i32, _>(&t_y);
@@ -961,14 +961,14 @@ pub fn assume_vector_copy() -> Case {
         let y = make_tensor(&param_ptr::<f32>("y"), layout).slice((.., 1));
         let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(ASSUME_THREADS), &Layout::col_major(4));
-        let thr = tiled.get_slice(thread_idx().x);
-        let t_x = thr.partition_s(&x);
+        let thr = tiled.copy_thread_view(thread_idx().x);
+        let t_x = thr.create_source_view_for_thread(&x);
         let frag = make_fragment_like::<f32, _>(&t_x);
         copy(&tiled, &t_x, &frag);
         for i in 0..frag.size() {
             frag.store(i, frag.load(i) * 2.0);
         }
-        copy(&tiled, &frag, &thr.partition_d(&y));
+        copy(&tiled, &frag, &thr.create_destination_view_for_thread(&y));
     });
     fn check(args: &[KernelArg]) {
         let KernelArg::ScalarI32(n) = args[0] else { panic!("assume_vector_copy takes n first") };
@@ -991,7 +991,7 @@ pub fn int64_strides() -> Case {
         let layout = Layout::new((16, 4), (IndexExpr::from(s), 1));
         let x = make_tensor(&param_ptr::<i32>("x"), layout.clone());
         let z = make_tensor(&param_ptr::<i32>("z"), layout);
-        let y = param_tensor::<i32>("y", Layout::col_major(T));
+        let y = global_parameter_tensor::<i32>("y", Layout::col_major(T));
         let t = thread_idx().x;
         let (r, c) = (t % 16, t / 16);
         let v = x.load((r, c));
@@ -1027,9 +1027,9 @@ pub fn fast_divmod_operands(t: usize, x: i32, d: i32) -> (i32, i32) {
 /// and `%` operators and the divisor read back.
 pub fn fast_divmod() -> Case {
     let kernel = Kernel::builder("fast_divmod").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let ds = param_tensor::<i32>("ds", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, FAST_DIVMOD_COLUMNS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let ds = global_parameter_tensor::<i32>("ds", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, FAST_DIVMOD_COLUMNS)));
         let t = thread_idx().x;
         let n = select(t.eq(5), i32::MAX, xs.load(t) & 0x7fff_ffff);
         let raw = ds.load(t) & 0x7fff_ffff;

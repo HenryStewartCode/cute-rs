@@ -89,33 +89,36 @@ fn gemm_body(a: &Tensor<F16>, b: &Tensor<F16>, c: &Tensor<f32>, k_tiles: Option<
 
     let atom = Layout::row_major((8, 32));
     let sw = make_swizzle(2, 3, 3);
-    let s_a = make_smem_tensor::<F16>(make_composed_layout(sw, 0, tile_to_shape(&atom, (BM, BK, STAGES))));
-    let s_b = make_smem_tensor::<F16>(make_composed_layout(sw, 0, tile_to_shape(&atom, (BN, BK, STAGES))));
+    let s_a = make_shared_memory_tensor::<F16>(make_composed_layout(sw, 0, tile_to_shape(&atom, (BM, BK, STAGES))));
+    let s_b = make_shared_memory_tensor::<F16>(make_composed_layout(sw, 0, tile_to_shape(&atom, (BN, BK, STAGES))));
 
     let g2s_atom = make_copy_atom::<F16>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
     let g2s = make_tiled_copy_tv(&g2s_atom, &Layout::row_major((32, 4)), &Layout::row_major((1, 8)));
-    let thr_g2s = g2s.get_slice(tid);
-    let t_a_g = thr_g2s.partition_s(&g_a);
-    let t_a_s = thr_g2s.partition_d(&s_a);
-    let t_b_g = thr_g2s.partition_s(&g_b);
-    let t_b_s = thr_g2s.partition_d(&s_b);
+    let thr_g2s = g2s.copy_thread_view(tid);
+    let t_a_g = thr_g2s.create_source_view_for_thread(&g_a);
+    let t_a_s = thr_g2s.create_destination_view_for_thread(&s_a);
+    let t_b_g = thr_g2s.create_source_view_for_thread(&g_b);
+    let t_b_s = thr_g2s.create_destination_view_for_thread(&s_b);
 
-    let mma = make_tiled_mma(make_mma_atom(MmaOp::Sm80(MmaKind::M16N8K16F32F16)), Layout::col_major((2, 2, 1)));
-    let thr_mma = mma.get_slice(tid);
-    let r_a = thr_mma.partition_fragment_a::<F16, _>(&s_a.slice((.., .., 0)));
-    let r_b = thr_mma.partition_fragment_b::<F16, _>(&s_b.slice((.., .., 0)));
-    let t_c_g = thr_mma.partition_c(&g_c);
-    let acc = thr_mma.partition_fragment_c::<f32, _>(&g_c);
+    let mma = make_tiled_mma(
+        make_mma_atom(MmaOp::Sm80_Pre_Hopper(PreHopperMmaKind::M16N8K16F32F16)),
+        Layout::col_major((2, 2, 1)),
+    );
+    let thr_mma = mma.create_mma_thread_view(tid);
+    let r_a = thr_mma.create_fragment_tensor_for_a::<F16, _>(&s_a.slice((.., .., 0)));
+    let r_b = thr_mma.create_fragment_tensor_for_b::<F16, _>(&s_b.slice((.., .., 0)));
+    let t_c_g = thr_mma.create_thread_view_c(&g_c);
+    let acc = thr_mma.create_fragment_c::<f32, _>(&g_c);
     acc.fill(0.0);
 
     let s2r_a = make_tiled_copy_a(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false }), &mma);
     let s2r_b = make_tiled_copy_b(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 2, trans: false }), &mma);
-    let thr_s2r_a = s2r_a.get_slice(tid);
-    let thr_s2r_b = s2r_b.get_slice(tid);
-    let t_a_s_view = thr_s2r_a.partition_s(&s_a);
-    let t_b_s_view = thr_s2r_b.partition_s(&s_b);
-    let r_a_view = thr_s2r_a.retile_d(&r_a);
-    let r_b_view = thr_s2r_b.retile_d(&r_b);
+    let thr_s2r_a = s2r_a.copy_thread_view(tid);
+    let thr_s2r_b = s2r_b.copy_thread_view(tid);
+    let t_a_s_view = thr_s2r_a.create_source_view_for_thread(&s_a);
+    let t_b_s_view = thr_s2r_b.create_source_view_for_thread(&s_b);
+    let r_a_view = thr_s2r_a.retile_destination(&r_a);
+    let r_b_view = thr_s2r_b.retile_destination(&r_b);
     let k_blocks = r_a.shape().mode(2).size();
 
     // Prologue: the number of K tiles is a runtime value here.

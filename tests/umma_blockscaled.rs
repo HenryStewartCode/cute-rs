@@ -23,8 +23,9 @@
 use cute_rs::block::block_copy;
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, Cp2x64x128b0123Op, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
-    OperandSource, Repetition, SM103MmaMXF4NVF4Op, SM103MmaMXF4Op, SmemLayoutAtomKind,
+    self, Cp2x64x128b0123Op, Cp4x32x128bOp, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
+    MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern, Repetition, SM103MmaMXF4NVF4Op, SM103MmaMXF4Op,
+    TMEM_or_SMEM,
 };
 use cute_rs::utils::sm100::{make_blockscaled_trivial_tiled_mma, sm103_make_blockscaled_trivial_tiled_mma};
 
@@ -49,8 +50,8 @@ struct Case {
     n: usize,
     k: usize,
     pair: bool,
-    a_kind: SmemLayoutAtomKind,
-    b_kind: SmemLayoutAtomKind,
+    a_kind: MmaSharedMemoryLayoutPattern,
+    b_kind: MmaSharedMemoryLayoutPattern,
     a_fmt: Fmt,
     b_fmt: Fmt,
     /// Whether FP4 is packed two per byte (mxf4, mxf4nvf4) rather than the padded image.
@@ -111,9 +112,9 @@ fn image(fmt: Fmt, packed: bool, v: &[f32], k: usize) -> Vec<u8> {
         .collect()
 }
 
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<T>(kind);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -138,7 +139,7 @@ fn fill(g: &Tensor<u8>, s: &Tensor<u8>, row0: Int32, mn: usize, kb: usize, mn_ma
 /// The shared-memory scale factors: `kt` blocks of 128 rows by 4 factors (CUTLASS's
 /// BlockScaledBasicChunk), `(((32,4),(vec,4)), KT):(((16,4),(0,1)), 512)`.
 fn sf_smem_layout(vec: usize, kt: usize) -> Layout {
-    let chunk = utils::BlockScaledBasicChunk::new(vec, OperandMajorMode::K);
+    let chunk = utils::BlockScaledBasicChunk::new(vec, MN_Major_Or_K_Major::K_Major);
     Layout::from_modes([chunk.layout().clone(), Layout::new(kt, 512)])
 }
 
@@ -173,21 +174,25 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
     let (kab, kbb) = (row_bytes(a_fmt, packed, k), row_bytes(b_fmt, packed, k));
     let nsf = kb / vec;
     let kt = k / vec / 4;
-    let group = if pair { CtaGroup::TWO } else { CtaGroup::ONE };
+    let group = if pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     Kernel::builder(name).block_dim([128, 1, 1]).target(target).build(move || {
-        let a_mn = a_kind.major_mode() == OperandMajorMode::MN;
-        let b_mn = b_kind.major_mode() == OperandMajorMode::MN;
-        let ga =
-            param_tensor::<u8>("a", if a_mn { Layout::new((kab, m), (m, 1)) } else { Layout::new((m, kab), (kab, 1)) });
-        let gb =
-            param_tensor::<u8>("b", if b_mn { Layout::new((kbb, n), (n, 1)) } else { Layout::new((n, kbb), (kbb, 1)) });
+        let a_mn = a_kind.major_mode() == MN_Major_Or_K_Major::MN_Major;
+        let b_mn = b_kind.major_mode() == MN_Major_Or_K_Major::MN_Major;
+        let ga = global_parameter_tensor::<u8>(
+            "a",
+            if a_mn { Layout::new((kab, m), (m, 1)) } else { Layout::new((m, kab), (kab, 1)) },
+        );
+        let gb = global_parameter_tensor::<u8>(
+            "b",
+            if b_mn { Layout::new((kbb, n), (n, 1)) } else { Layout::new((n, kbb), (kbb, 1)) },
+        );
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
         let (sfa_l, sfb_l) =
             if lib_sf { lib_sf_layouts(&mma, c) } else { (sf_smem_layout(vec, kt), sf_smem_layout(vec, kt)) };
         let (sfa_bytes, sfb_bytes) = (sfa_l.filter_zeros().cosize(), sfb_l.filter_zeros().cosize());
-        let gsfa = param_tensor::<u8>("sfa", Layout::col_major(v * sfa_bytes));
-        let gsfb = param_tensor::<u8>("sfb", Layout::col_major(sfb_bytes));
-        let gc = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let gsfa = global_parameter_tensor::<u8>("sfa", Layout::col_major(v * sfa_bytes));
+        let gsfb = global_parameter_tensor::<u8>("sfb", Layout::col_major(sfb_bytes));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let sa = make_smem_tensor_aligned::<TA>(operand_layout::<TA>(a_kind, ma, k), 1024);
         let sb = make_smem_tensor_aligned::<TB>(operand_layout::<TB>(b_kind, nb, k), 1024);
         let ssfa = make_smem_tensor_aligned::<u8>(sfa_l.clone(), 128);
@@ -253,10 +258,10 @@ fn bs_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
                     let s = s.recast::<S>();
                     let (sc, tc) = (s.with_layout(s.layout().filter_zeros()), t.with_layout(t.layout().filter_zeros()));
                     let tiled = tcgen05::make_s2t_copy(&atom, &tc);
-                    let thr = tiled.get_slice(0);
-                    let src = thr.partition_s(&tcgen05::append_s2t_broadcast_mode(atom.op(), &sc));
+                    let thr = tiled.copy_thread_view(0);
+                    let src = thr.create_source_view_for_thread(&tcgen05::append_s2t_broadcast_mode(atom.op(), &sc));
                     let src = tcgen05::get_s2t_smem_desc_tensor(&tiled, &src);
-                    copy(&tiled, &src, &thr.partition_d(&tc));
+                    copy(&tiled, &src, &thr.create_destination_view_for_thread(&tc));
                 };
                 s2t(&ssfa, &t_sfa, make_copy_atom::<S>(Cp4x32x128bOp::new(group)));
                 if pair && m == 128 {
@@ -426,8 +431,8 @@ fn run_on(kernel: &Kernel, atom: &MmaAtom, c: Case, launch: &dyn Fn(LaunchConfig
     };
     let a_img = image(a_fmt, packed, &av, k);
     let b_img = image(b_fmt, packed, &bv, k);
-    let a_img = if a_kind.major_mode() == OperandMajorMode::MN { transpose(a_img, m, k) } else { a_img };
-    let b_img = if b_kind.major_mode() == OperandMajorMode::MN { transpose(b_img, n, k) } else { b_img };
+    let a_img = if a_kind.major_mode() == MN_Major_Or_K_Major::MN_Major { transpose(a_img, m, k) } else { a_img };
+    let b_img = if b_kind.major_mode() == MN_Major_Or_K_Major::MN_Major { transpose(b_img, n, k) } else { b_img };
     // SFA: each CTA's rows in its 128-row block; SFB: all N rows (at most 128).
     let v = if pair { 2 } else { 1 };
     let ma = m / v;
@@ -486,7 +491,7 @@ fn run_on(kernel: &Kernel, atom: &MmaAtom, c: Case, launch: &dyn Fn(LaunchConfig
     }
 }
 
-use SmemLayoutAtomKind::{K_INTER, K_SW128, MN_SW128};
+use MmaSharedMemoryLayoutPattern::{K_NO_SW_INTERLEAVED, K_SW128, MN_SW128};
 
 fn case(m: usize, n: usize, k: usize, fmts: (Fmt, Fmt), packed: bool, vec: usize) -> Case {
     Case {
@@ -509,20 +514,20 @@ fn case(m: usize, n: usize, k: usize, fmts: (Fmt, Fmt), packed: bool, vec: usize
 
 #[test]
 fn mxf8f6f4_tiles_match_the_rust_reference() {
-    use OperandMajorMode::{K, MN};
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     // E2M1 (padded) x E4M3, M = 128, N = 64; one factor per MMA, so the ID walks bytes 0 to 3.
-    let op = MmaMXF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, (128, 64), one, s, K, K);
+    let op = MmaMXF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, (128, 64), one, s, K_Major, K_Major);
     run::<u8, F8E4M3FN, F8E8M0FNU>("bs_mxf8f6f4_e2m1_e4m3", op, case(128, 64, 128, (Fmt::E2M1, Fmt::E4M3), false, 32));
     // E5M2 with an MN-major B, through the SFA/SFB fields, N = 128.
-    let op = MmaMXF8F6F4Op::new(DType::F8E5M2, DType::F8E5M2, (128, 128), one, s, K, MN);
+    let op = MmaMXF8F6F4Op::new(DType::F8E5M2, DType::F8E5M2, (128, 128), one, s, K_Major, MN_Major);
     let c = Case { b_kind: MN_SW128, fields: true, ..case(128, 128, 128, (Fmt::E5M2, Fmt::E5M2), false, 32) };
     run::<F8E5M2, F8E5M2, F8E8M0FNU>("bs_mxf8f6f4_e5m2_mn", op, c);
 }
 
 #[test]
 fn mxf4_and_nvf4_tiles_match_the_rust_reference() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let fp4 = (Fmt::E2M1, Fmt::E2M1);
     run::<F4E2M1FN, F4E2M1FN, F8E8M0FNU>(
         "bs_mxf4",
@@ -531,17 +536,17 @@ fn mxf4_and_nvf4_tiles_match_the_rust_reference() {
     );
     let c = Case { sf_e4m3: true, ..case(128, 64, 256, fp4, true, 16) };
     run::<F4E2M1FN, F4E2M1FN, F8E4M3FN>("bs_nvf4_ue4m3", MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 64), one, s), c);
-    let c = Case { a_kind: K_INTER, ..case(128, 128, 128, fp4, true, 16) };
+    let c = Case { a_kind: K_NO_SW_INTERLEAVED, ..case(128, 128, 128, fp4, true, 16) };
     run::<F4E2M1FN, F4E2M1FN, F8E8M0FNU>("bs_nvf4_ue8m0", MmaMXF4NVF4Op::new(DType::F8E8M0FNU, (128, 128), one, s), c);
 }
 
 #[test]
 fn pair_tiles_match_the_rust_reference() {
-    use OperandMajorMode::K;
-    let (two, s) = (CtaGroup::TWO, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::K_Major;
+    let (two, s) = (MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM);
     // M = 256 (Layout A): each CTA its half of A and B, SFA of its rows and all of SFB in its
     // own TMEM. A B200 gives the same.
-    let op = MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F4E2M1FN, (256, 128), two, s, K, K);
+    let op = MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F4E2M1FN, (256, 128), two, s, K_Major, K_Major);
     let c = Case { pair: true, ..case(256, 128, 128, (Fmt::E4M3, Fmt::E2M1), false, 32) };
     run::<F8E4M3FN, u8, F8E8M0FNU>("bs_pair_mxf8f6f4", op, c);
 }
@@ -553,7 +558,7 @@ fn pair_tiles_match_the_rust_reference() {
 /// 2026-11-25 for this kernel, and what the simulator now gives (`run`'s reference).
 #[test]
 fn a_pairs_m128_mma_reads_b_factors_per_half_of_n() {
-    let (two, s) = (CtaGroup::TWO, OperandSource::SMEM);
+    let (two, s) = (MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM);
     let c = Case { pair: true, sf_e4m3: true, ..case(128, 128, 256, (Fmt::E2M1, Fmt::E2M1), true, 16) };
     run::<F4E2M1FN, F4E2M1FN, F8E4M3FN>("bs_pair_nvf4", MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 128), two, s), c);
 }
@@ -565,8 +570,8 @@ fn a_pairs_m128_mma_reads_b_factors_per_half_of_n() {
 /// differ between the two halves of N give the reference. Simulated only: the B200 cases are
 /// `pair_m128_library_scale_factors_on_a_b200`.
 fn library_sf_cases() -> Vec<(&'static str, MmaAtom, Case, [DType; 3])> {
-    use OperandMajorMode::K;
-    let (one, two, s) = (CtaGroup::ONE, CtaGroup::TWO, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::K_Major;
+    let (one, two, s) = (MmaNumberOfBlocksInvolved::ONE, MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM);
     let fp4 = (Fmt::E2M1, Fmt::E2M1);
     let lib = |c: Case| Case { lib_sf: true, ..c };
     let nvf4 = |m, n, g| MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), g, s).into();
@@ -578,7 +583,7 @@ fn library_sf_cases() -> Vec<(&'static str, MmaAtom, Case, [DType; 3])> {
         ("lib_pair_m128_nvf4_n64", nvf4(128, 64, two), pair_nvf4(64), f4),
         (
             "lib_pair_m128_mxf8f6f4",
-            MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (128, 128), two, s, K, K).into(),
+            MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (128, 128), two, s, K_Major, K_Major).into(),
             lib(Case { pair: true, ..case(128, 128, 256, (Fmt::E4M3, Fmt::E4M3), false, 32) }),
             [DType::F8E4M3FN, DType::F8E4M3FN, DType::F8E8M0FNU],
         ),
@@ -658,9 +663,14 @@ fn pair_m128_library_scale_factors_on_a_b200() {
 /// columns), on non-swizzled operands (whose 48-byte K steps stay canonical).
 #[test]
 fn sm103_k96_tiles_match_the_rust_reference() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let fp4 = (Fmt::E2M1, Fmt::E2M1);
-    let base = Case { a_kind: K_INTER, b_kind: K_INTER, target: Arch::Sm103a, ..case(128, 64, 384, fp4, true, 32) };
+    let base = Case {
+        a_kind: K_NO_SW_INTERLEAVED,
+        b_kind: K_NO_SW_INTERLEAVED,
+        target: Arch::Sm103a,
+        ..case(128, 64, 384, fp4, true, 32)
+    };
     run::<F4E2M1FN, F4E2M1FN, F8E8M0FNU>("bs_k96_mxf4", SM103MmaMXF4Op::new((128, 64), one, s), base);
     let c = Case { n: 128, k: 192, vec: 16, sf_e4m3: true, ..base };
     run::<F4E2M1FN, F4E2M1FN, F8E4M3FN>("bs_k96_nvf4", SM103MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 128), one, s), c);
@@ -668,7 +678,7 @@ fn sm103_k96_tiles_match_the_rust_reference() {
 
 #[test]
 fn a_copy_from_another_warp_not_ordered_before_the_mma_is_reported() {
-    let op = MmaMXF4Op::new((128, 64), CtaGroup::ONE, OperandSource::SMEM);
+    let op = MmaMXF4Op::new((128, 64), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let c = case(128, 64, 128, (Fmt::E2M1, Fmt::E2M1), true, 32);
     let kernel = bs_kernel::<F4E2M1FN, F4E2M1FN, F8E8M0FNU>("bs_unordered_cp", op, c, Fault::OtherWarpCopies);
     let mut args = vec![
@@ -691,8 +701,8 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
 // Tests the deprecated names, which still have to work.
 #[allow(deprecated)]
 fn illegal_block_scaled_operations_panic_when_built() {
-    use OperandMajorMode::{K, MN};
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     // M = 64 on one CTA.
     let e = panic_text(|| {
         MmaMXF4Op::new((64, 64), one, s);
@@ -700,7 +710,7 @@ fn illegal_block_scaled_operations_panic_when_built() {
     assert!(e.contains("M is 64") && e.contains("M = 128"), "{e}");
     // An MN-major FP4 operand.
     let e = panic_text(|| {
-        MmaMXF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, (128, 64), one, s, MN, K);
+        MmaMXF8F6F4Op::new(DType::F4E2M1FN, DType::F8E4M3FN, (128, 64), one, s, MN_Major, K_Major);
     });
     assert!(e.contains("MN-major") && e.contains("K-major"), "{e}");
     // A scale type NVF4 does not take, a wrong K, and the FP8-only alias.
@@ -713,10 +723,10 @@ fn illegal_block_scaled_operations_panic_when_built() {
     });
     assert!(e.contains("K = 96"), "{e}");
     let e = panic_text(|| {
-        tcgen05::MmaMXF8Op::new(DType::F4E2M1FN, (128, 64), one, s, K, K);
+        tcgen05::MmaMXF8Op::new(DType::F4E2M1FN, (128, 64), one, s, K_Major, K_Major);
     });
     assert!(e.contains("MmaMXF8Op"), "{e}");
-    let mxf8 = tcgen05::MmaMXF8Op::new(DType::F8E4M3FN, (128, 64), one, s, K, K);
+    let mxf8 = tcgen05::MmaMXF8Op::new(DType::F8E4M3FN, (128, 64), one, s, K_Major, K_Major);
     assert_eq!((mxf8.sf_dtype(), mxf8.sf_vec_size()), (DType::F8E8M0FNU, 32));
     // disable_output_lane on a block-scaled MMA.
     let e = panic_text(|| {
@@ -744,19 +754,29 @@ fn illegal_block_scaled_operations_panic_when_built() {
 
 #[test]
 fn the_dispatchers_pick_the_block_scaled_operations() {
-    use OperandMajorMode::{K, MN};
-    let (one, two, s) = (CtaGroup::ONE, CtaGroup::TWO, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
+    let (one, two, s) = (MmaNumberOfBlocksInvolved::ONE, MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM);
     let kind = |t: &TiledMma| match t.atom().op() {
-        cute_rs::MmaOp::Sm100(k) => k,
+        cute_rs::MmaOp::Sm100_Blackwell(k) => k,
         other => panic!("{other:?}"),
     };
     let fp4 = DType::F4E2M1FN;
-    let mxf4 = make_blockscaled_trivial_tiled_mma(fp4, fp4, K, K, DType::F8E8M0FNU, 32, one, (128, 128), s);
+    let mxf4 = make_blockscaled_trivial_tiled_mma(fp4, fp4, K_Major, K_Major, DType::F8E8M0FNU, 32, one, (128, 128), s);
     assert_eq!(kind(&mxf4), MmaMXF4Op::new((128, 128, 64), one, s).kind());
-    let nvf4 = make_blockscaled_trivial_tiled_mma(fp4, fp4, K, K, DType::F8E4M3FN, 16, two, (256, 64), s);
+    let nvf4 = make_blockscaled_trivial_tiled_mma(fp4, fp4, K_Major, K_Major, DType::F8E4M3FN, 16, two, (256, 64), s);
     assert_eq!(kind(&nvf4), MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 64, 64), two, s).kind());
-    let f8 = make_blockscaled_trivial_tiled_mma(DType::F8E4M3FN, fp4, MN, K, DType::F8E8M0FNU, 32, one, (128, 64), s);
-    let want = MmaMXF8F6F4Op::new(DType::F8E4M3FN, fp4, (128, 64, 32), one, s, MN, K).kind();
+    let f8 = make_blockscaled_trivial_tiled_mma(
+        DType::F8E4M3FN,
+        fp4,
+        MN_Major,
+        K_Major,
+        DType::F8E8M0FNU,
+        32,
+        one,
+        (128, 64),
+        s,
+    );
+    let want = MmaMXF8F6F4Op::new(DType::F8E4M3FN, fp4, (128, 64, 32), one, s, MN_Major, K_Major).kind();
     assert_eq!(kind(&f8), want);
     assert_eq!(f8.atom().shape_mnk(), [128, 64, 32]);
     let k96 = sm103_make_blockscaled_trivial_tiled_mma(DType::F8E8M0FNU, 32, one, (128, 256), s);
@@ -765,19 +785,39 @@ fn the_dispatchers_pick_the_block_scaled_operations() {
     assert_eq!(kind(&k96).k(), 96);
     // Refusals: another vector size, a mismatched scale type and size, other types.
     let e = panic_text(|| {
-        make_blockscaled_trivial_tiled_mma(fp4, fp4, K, K, DType::F8E8M0FNU, 64, one, (128, 128), s);
+        make_blockscaled_trivial_tiled_mma(fp4, fp4, K_Major, K_Major, DType::F8E8M0FNU, 64, one, (128, 128), s);
     });
     assert!(e.contains("ValueError") && e.contains("64"), "{e}");
     let e = panic_text(|| {
-        make_blockscaled_trivial_tiled_mma(fp4, fp4, K, K, DType::F8E4M3FN, 32, one, (128, 128), s);
+        make_blockscaled_trivial_tiled_mma(fp4, fp4, K_Major, K_Major, DType::F8E4M3FN, 32, one, (128, 128), s);
     });
     assert!(e.contains("ValueError") && e.contains("Float8E8M0FNU"), "{e}");
     let e = panic_text(|| {
-        make_blockscaled_trivial_tiled_mma(DType::F8E5M2, fp4, K, K, DType::F8E8M0FNU, 16, one, (128, 128), s);
+        make_blockscaled_trivial_tiled_mma(
+            DType::F8E5M2,
+            fp4,
+            K_Major,
+            K_Major,
+            DType::F8E8M0FNU,
+            16,
+            one,
+            (128, 128),
+            s,
+        );
     });
     assert!(e.contains("ValueError") && e.contains("16"), "{e}");
     let e = panic_text(|| {
-        make_blockscaled_trivial_tiled_mma(DType::F16, DType::F16, K, K, DType::F8E8M0FNU, 32, one, (128, 128), s);
+        make_blockscaled_trivial_tiled_mma(
+            DType::F16,
+            DType::F16,
+            K_Major,
+            K_Major,
+            DType::F8E8M0FNU,
+            32,
+            one,
+            (128, 128),
+            s,
+        );
     });
     assert!(e.contains("TypeError"), "{e}");
     let e = panic_text(|| {
@@ -788,7 +828,7 @@ fn the_dispatchers_pick_the_block_scaled_operations() {
 
 /// A small kernel of each op for the target checks and the PTX.
 fn ptx_kernel(name: &str, which: usize, target: Arch) -> Kernel {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let fp4 = (Fmt::E2M1, Fmt::E2M1);
     match which {
         0 => bs_kernel::<u8, F8E4M3FN, F8E8M0FNU>(
@@ -799,8 +839,8 @@ fn ptx_kernel(name: &str, which: usize, target: Arch) -> Kernel {
                 (128, 64),
                 one,
                 s,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
             ),
             Case { target, ..case(128, 64, 128, (Fmt::E2M1, Fmt::E4M3), false, 32) },
             Fault::None,
@@ -820,7 +860,12 @@ fn ptx_kernel(name: &str, which: usize, target: Arch) -> Kernel {
         _ => bs_kernel::<F4E2M1FN, F4E2M1FN, F8E4M3FN>(
             name,
             SM103MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 64), one, s),
-            Case { a_kind: K_INTER, b_kind: K_INTER, target, ..case(128, 64, 192, fp4, true, 16) },
+            Case {
+                a_kind: K_NO_SW_INTERLEAVED,
+                b_kind: K_NO_SW_INTERLEAVED,
+                target,
+                ..case(128, 64, 192, fp4, true, 16)
+            },
             Fault::None,
         ),
     }
@@ -828,11 +873,11 @@ fn ptx_kernel(name: &str, which: usize, target: Arch) -> Kernel {
 
 /// Two K = 96 NVF4 MMAs on non-swizzled shared tiles and fixed TMEM addresses (no allocation).
 fn k96_mma_only(name: &str) -> Kernel {
-    let op = SM103MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 64), CtaGroup::ONE, OperandSource::SMEM);
+    let op = SM103MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 64), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm103a).build(move || {
         let mut mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
-        let sa = make_smem_tensor_aligned::<F4E2M1FN>(operand_layout::<F4E2M1FN>(K_INTER, 128, 192), 1024);
-        let sb = make_smem_tensor_aligned::<F4E2M1FN>(operand_layout::<F4E2M1FN>(K_INTER, 64, 192), 1024);
+        let sa = make_smem_tensor_aligned::<F4E2M1FN>(operand_layout::<F4E2M1FN>(K_NO_SW_INTERLEAVED, 128, 192), 1024);
+        let sb = make_smem_tensor_aligned::<F4E2M1FN>(operand_layout::<F4E2M1FN>(K_NO_SW_INTERLEAVED, 64, 192), 1024);
         let fa = mma.make_fragment_a(&tiled_divide(&sa, (128, 96)));
         let fb = mma.make_fragment_b(&tiled_divide(&sb, (64, 96)));
         let acc_ptr = make_ptr::<f32>(Int32::from(0), AddressSpace::Tmem, Some(16));
@@ -932,7 +977,7 @@ fn sf_at(l: &Layout, mn: usize, k: usize, rest_mn: usize, rest_k: usize) -> usiz
 
 #[test]
 fn sm100_scale_factor_smem_and_tmem_layouts() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     // nvfp4_gemm_0's tile: 128x256x256, MMAs of 128x256x64, 16-element vectors.
     let mma = make_tiled_mma(MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, 256, 64), one, s), Layout::col_major((1, 1, 1)));
     let tiler = (128, 256, 256);
@@ -984,8 +1029,8 @@ fn sm100_scale_factor_smem_and_tmem_layouts() {
             (128, 128),
             one,
             s,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
         ),
         Layout::col_major((1, 1, 1)),
     );
@@ -1010,7 +1055,7 @@ fn sm100_scale_factor_smem_and_tmem_layouts() {
     }
     // A pair's M = 256: each CTA all of N, laid out as for one CTA.
     let pair = make_tiled_mma(
-        MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 256, 64), CtaGroup::TWO, s),
+        MmaMXF4NVF4Op::new(DType::F8E4M3FN, (256, 256, 64), MmaNumberOfBlocksInvolved::TWO, s),
         Layout::col_major((1, 1, 1)),
     );
     let sfb = utils::make_smem_layout_sfb(&pair, (256, 256, 256), 16, 1).select(&[0, 1, 2]);
@@ -1027,10 +1072,11 @@ fn sm100_scale_factor_smem_and_tmem_layouts() {
 /// bytes from (lanes 0 to 31 in the first 512 bytes of 1024, 64 to 95 in the second).
 #[test]
 fn pair_m128_sfb_layouts_put_each_half_of_n_where_it_is_read() {
-    use OperandMajorMode::K;
-    let (two, s) = (CtaGroup::TWO, OperandSource::SMEM);
+    use MN_Major_Or_K_Major::K_Major;
+    let (two, s) = (MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM);
     let nvf4 = |n| MmaAtom::from(MmaMXF4NVF4Op::new(DType::F8E4M3FN, (128, n), two, s));
-    let mxf8 = MmaAtom::from(MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (128, 128), two, s, K, K));
+    let mxf8 =
+        MmaAtom::from(MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (128, 128), two, s, K_Major, K_Major));
     for (atom, n, k, vec) in
         [(nvf4(128), 128, 256, 16), (nvf4(64), 64, 256, 16), (nvf4(256), 256, 128, 16), (mxf8, 128, 256, 32)]
     {
@@ -1072,21 +1118,29 @@ fn pair_m128_sfb_layouts_put_each_half_of_n_where_it_is_read() {
 /// 32-element vectors), MXF4 and MXF8F6F4, and tile K of one to eight MMAs.
 #[test]
 fn library_scale_factor_layouts_put_every_k_block_at_an_even_column() {
-    use OperandMajorMode::K;
-    let s = OperandSource::SMEM;
+    use MN_Major_Or_K_Major::K_Major;
+    let s = TMEM_or_SMEM::SMEM;
     let quiet =
         |f: &dyn Fn() -> Option<MmaAtom>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let (mut checked, mut odd) = (0, Vec::new());
-    for (g, ms) in [(CtaGroup::ONE, [128, 128]), (CtaGroup::TWO, [128, 256])] {
+    for (g, ms) in [(MmaNumberOfBlocksInvolved::ONE, [128, 128]), (MmaNumberOfBlocksInvolved::TWO, [128, 256])] {
         for m in ms {
             for n in (8..=256).step_by(8) {
                 let atoms: [(&dyn Fn() -> Option<MmaAtom>, usize); 4] = [
                     (&|| Some(MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), g, s).into()), 16),
                     (&|| Some(MmaMXF4NVF4Op::new(DType::F8E8M0FNU, (m, n), g, s).into()), 32),
                     (&|| Some(MmaMXF4Op::new((m, n), g, s).into()), 32),
-                    (&|| Some(MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (m, n), g, s, K, K).into()), 32),
+                    (
+                        &|| {
+                            Some(
+                                MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, (m, n), g, s, K_Major, K_Major)
+                                    .into(),
+                            )
+                        },
+                        32,
+                    ),
                 ];
                 for (make, vec) in atoms {
                     let Some(atom) = quiet(make) else { continue };

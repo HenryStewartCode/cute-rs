@@ -35,7 +35,7 @@ use crate::layout::{IndexExpr, IntTuple, Layout, SliceCoord, Tree};
 use crate::numeric::{F4E2M1FN, F6E2M3FN, F6E3M2FN, F8E4M3FN, F8E5M2, F8E8M0FNU, I4};
 use crate::params::HostTensor;
 use crate::sim::LaunchConfig;
-use crate::tensor::{local_tile, param_tensor};
+use crate::tensor::{global_parameter_tensor, local_tile};
 use crate::value::{BF16, F16, Numeric};
 
 /// Why a conversion was refused or failed.
@@ -180,8 +180,8 @@ fn build_kernel<S: Numeric, D: Numeric>(key: &Key, lead: usize, epc: usize) -> K
     let tile: Vec<usize> = (0..key.shape.len()).map(|i| if i == lead { epc } else { 1 }).collect();
     let grid: Vec<usize> = (0..key.shape.len()).map(|i| key.shape[i] / tile[i]).collect();
     Kernel::builder(&name).block_dim([block as u32, 1, 1]).build(move || {
-        let src = param_tensor::<S>("src", src_layout.clone());
-        let dst = param_tensor::<D>("dst", dst_layout.clone());
+        let src = global_parameter_tensor::<S>("src", src_layout.clone());
+        let dst = global_parameter_tensor::<D>("dst", dst_layout.clone());
         let t = block_idx().x * block as i32 + thread_idx().x;
         let body = || {
             let mut coords = Vec::with_capacity(grid.len());

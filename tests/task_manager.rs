@@ -125,8 +125,8 @@ const PDL_N: usize = 64;
 fn pdl_kernel(primary: bool, launch_first: bool) -> Kernel {
     let name = if primary { "ts_pdl_primary" } else { "ts_pdl_dependent" };
     Kernel::builder(name).block_dim([PDL_N as u32, 1, 1]).target(Arch::Sm90a).build(move || {
-        let src = param_tensor::<f32>("src", Layout::col_major(PDL_N));
-        let dst = param_tensor::<f32>("dst", Layout::col_major(PDL_N));
+        let src = global_parameter_tensor::<f32>("src", Layout::col_major(PDL_N));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::col_major(PDL_N));
         let v = TaskLocalVariable::<Float32>::new("v", || Float32::constant(0.0), "the element");
         let input = MemoryResource::new("input").work(Work::consumer("load").returns(&v).run({
             let v = v.clone();

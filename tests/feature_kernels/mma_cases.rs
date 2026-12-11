@@ -4,9 +4,9 @@
 
 use super::*;
 /// The `mma.sync` kind of an SM80 MMA operation.
-fn sm80_kind(op: impl Into<MmaOp>) -> MmaKind {
+fn sm80_kind(op: impl Into<MmaOp>) -> PreHopperMmaKind {
     match op.into() {
-        MmaOp::Sm80(kind) => kind,
+        MmaOp::Sm80_Pre_Hopper(kind) => kind,
         other => panic!("{other:?} is not an mma.sync"),
     }
 }
@@ -16,14 +16,14 @@ fn mma_kernel<TA: Numeric, TC: Numeric>(name: &'static str, op: MmaOp, zero: TC)
     let (m, n, k_atom) = sm80_kind(op).shape_mnk();
     let k = k_atom * K_TILES;
     Kernel::builder(name).block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<TA>("a", Layout::col_major((m, k)));
-        let b = param_tensor::<TA>("b", Layout::col_major((n, k)));
-        let c = param_tensor::<TC>("c", Layout::col_major((m, n)));
+        let a = global_parameter_tensor::<TA>("a", Layout::col_major((m, k)));
+        let b = global_parameter_tensor::<TA>("b", Layout::col_major((n, k)));
+        let c = global_parameter_tensor::<TC>("c", Layout::col_major((m, n)));
         let mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
-        let thr = mma.get_slice(lane_idx());
-        let (ta, tb, tc) = (thr.partition_a(&a), thr.partition_b(&b), thr.partition_c(&c));
-        let (fa, fb) = (thr.partition_fragment_a::<TA, _>(&a), thr.partition_fragment_b::<TA, _>(&b));
-        let acc = thr.partition_fragment_c::<TC, _>(&c);
+        let thr = mma.create_mma_thread_view(lane_idx());
+        let (ta, tb, tc) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b), thr.create_thread_view_c(&c));
+        let (fa, fb) = (thr.create_fragment_tensor_for_a::<TA, _>(&a), thr.create_fragment_tensor_for_b::<TA, _>(&b));
+        let acc = thr.create_fragment_c::<TC, _>(&c);
         for i in 0..fa.size() {
             fa.store(i, ta.load(i));
         }
@@ -68,20 +68,20 @@ macro_rules! mma_case {
     };
 }
 
-mma_case!(mma_k8, MmaKind::M16N8K8F32F16, F16, f32, 0.0f32, (|x: F16| x.to_f32() as f64, |x: f32| x as f64));
+mma_case!(mma_k8, PreHopperMmaKind::M16N8K8F32F16, F16, f32, 0.0f32, (|x: F16| x.to_f32() as f64, |x: f32| x as f64));
 mma_case!(
     mma_f16_accumulate,
-    MmaKind::M16N8K16F16F16,
+    PreHopperMmaKind::M16N8K16F16F16,
     F16,
     F16,
     F16::ZERO,
     (|x: F16| x.to_f32() as f64, |x: F16| x.to_f32() as f64)
 );
-mma_case!(mma_tf32, MmaKind::M16N8K4Tf32, f32, f32, 0.0f32, (|x: f32| x as f64, |x: f32| x as f64));
-mma_case!(mma_f64, MmaKind::M8N8K4F64, f64, f64, 0.0f64, (|x: f64| x, |x: f64| x));
+mma_case!(mma_tf32, PreHopperMmaKind::M16N8K4Tf32, f32, f32, 0.0f32, (|x: f32| x as f64, |x: f32| x as f64));
+mma_case!(mma_f64, PreHopperMmaKind::M8N8K4F64, f64, f64, 0.0f64, (|x: f64| x, |x: f64| x));
 mma_case!(
     mma_bf16,
-    MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 16)),
+    PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 16)),
     BF16,
     f32,
     0.0f32,
@@ -89,7 +89,7 @@ mma_case!(
 );
 mma_case!(
     mma_bf16_k8,
-    MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)),
+    PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)),
     BF16,
     f32,
     0.0f32,
@@ -97,7 +97,7 @@ mma_case!(
 );
 mma_case!(
     mma_f16_accumulate_k8,
-    MmaF16BF16Op::new(DType::F16, DType::F16, (16, 8, 8)),
+    PreHopperMmaF16BF16Op::new(DType::F16, DType::F16, (16, 8, 8)),
     F16,
     F16,
     F16::ZERO,
@@ -198,18 +198,18 @@ fn sparse_mma_kernel<TA: Numeric, TC: Numeric>(name: &'static str, op: MmaF16BF1
     let (m, n, k_atom) = op.shape_mnk();
     let k = k_atom * K_TILES;
     Kernel::builder(name).block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<TA>("a", Layout::col_major((m, k / 2)));
-        let b = param_tensor::<TA>("b", Layout::col_major((n, k)));
-        let c = param_tensor::<TC>("c", Layout::col_major((m, n)));
-        let meta = param_tensor::<u32>("meta", Layout::col_major((32, K_TILES)));
+        let a = global_parameter_tensor::<TA>("a", Layout::col_major((m, k / 2)));
+        let b = global_parameter_tensor::<TA>("b", Layout::col_major((n, k)));
+        let c = global_parameter_tensor::<TC>("c", Layout::col_major((m, n)));
+        let meta = global_parameter_tensor::<u32>("meta", Layout::col_major((32, K_TILES)));
         let mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
         let lane = lane_idx();
-        let thr = mma.get_slice(lane);
-        let (ta, tb, tc) = (thr.partition_a(&a), thr.partition_b(&b), thr.partition_c(&c));
-        let (fa, fb) = (thr.partition_fragment_a::<TA, _>(&a), thr.partition_fragment_b::<TA, _>(&b));
+        let thr = mma.create_mma_thread_view(lane);
+        let (ta, tb, tc) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b), thr.create_thread_view_c(&c));
+        let (fa, fb) = (thr.create_fragment_tensor_for_a::<TA, _>(&a), thr.create_fragment_tensor_for_b::<TA, _>(&b));
         let fe = thr.partition_fragment_e(&a);
         assert_eq!(fe.size(), K_TILES);
-        let acc = thr.partition_fragment_c::<TC, _>(&c);
+        let acc = thr.create_fragment_c::<TC, _>(&c);
         for i in 0..fa.size() {
             fa.store(i, ta.load(i));
         }
@@ -359,40 +359,49 @@ pub fn ldmatrix_8x16x8b_fp8() -> Case {
     const N: usize = 8;
     const K: usize = 64;
     let kernel = Kernel::builder("ldmatrix_8x16x8b_fp8").block_dim([64, 1, 1]).build(|| {
-        let a = param_tensor::<F8E4M3FN>("a", Layout::row_major((M, K)));
-        let b = param_tensor::<F8E4M3FN>("b", Layout::row_major((N, K)));
-        let c = param_tensor::<f32>("c", Layout::row_major((M, N)));
-        let frag_a = param_tensor::<F8E4M3FN>("frag_a", Layout::row_major((64, 32)));
+        let a = global_parameter_tensor::<F8E4M3FN>("a", Layout::row_major((M, K)));
+        let b = global_parameter_tensor::<F8E4M3FN>("b", Layout::row_major((N, K)));
+        let c = global_parameter_tensor::<f32>("c", Layout::row_major((M, N)));
+        let frag_a = global_parameter_tensor::<F8E4M3FN>("frag_a", Layout::row_major((64, 32)));
         let t = thread_idx().x;
         let (sa, sb) = (
-            make_smem_tensor::<F8E4M3FN>(Layout::row_major((M, K))),
-            make_smem_tensor::<F8E4M3FN>(Layout::row_major((N, K))),
+            make_shared_memory_tensor::<F8E4M3FN>(Layout::row_major((M, K))),
+            make_shared_memory_tensor::<F8E4M3FN>(Layout::row_major((N, K))),
         );
         let bytes16 = make_copy_atom::<F8E4M3FN>(CopyOp::Universal { bits: 128 });
         let g2s = make_tiled_copy_tv(&bytes16, &Layout::row_major((16, 4)), &Layout::row_major((1, 16)));
-        let (gs, ss) = (g2s.get_slice(t).partition_s(&a), g2s.get_slice(t).partition_d(&sa));
+        let (gs, ss) = (
+            g2s.copy_thread_view(t).create_source_view_for_thread(&a),
+            g2s.copy_thread_view(t).create_destination_view_for_thread(&sa),
+        );
         copy(&g2s, &gs, &ss);
         let bytes8 = make_copy_atom::<F8E4M3FN>(CopyOp::Universal { bits: 64 });
         let g2s_b = make_tiled_copy_tv(&bytes8, &Layout::row_major((8, 8)), &Layout::row_major((1, 8)));
-        copy(&g2s_b, &g2s_b.get_slice(t).partition_s(&b), &g2s_b.get_slice(t).partition_d(&sb));
+        copy(
+            &g2s_b,
+            &g2s_b.copy_thread_view(t).create_source_view_for_thread(&b),
+            &g2s_b.copy_thread_view(t).create_destination_view_for_thread(&sb),
+        );
         sync_threads();
         let mma = make_tiled_mma(MmaFP8Op::new(DType::F8E4M3FN, DType::F32, (16, 8, 32)), Layout::col_major((2, 1, 1)));
         let ldsm_a =
             make_tiled_copy_a(&make_copy_atom::<F8E4M3FN>(CopyOp::LdMatrix8x16x8b { num: 4, unpack_bits: None }), &mma);
         let ldsm_b =
             make_tiled_copy_b(&make_copy_atom::<F8E4M3FN>(CopyOp::LdMatrix8x16x8b { num: 2, unpack_bits: None }), &mma);
-        let thr_mma = mma.get_slice(t);
-        let (fa, fb) =
-            (thr_mma.partition_fragment_a::<F8E4M3FN, _>(&sa), thr_mma.partition_fragment_b::<F8E4M3FN, _>(&sb));
-        copy(&ldsm_a, &ldsm_a.get_slice(t).partition_s(&sa), &ldsm_a.retile(&fa));
-        copy(&ldsm_b, &ldsm_b.get_slice(t).partition_s(&sb), &ldsm_b.retile(&fb));
+        let thr_mma = mma.create_mma_thread_view(t);
+        let (fa, fb) = (
+            thr_mma.create_fragment_tensor_for_a::<F8E4M3FN, _>(&sa),
+            thr_mma.create_fragment_tensor_for_b::<F8E4M3FN, _>(&sb),
+        );
+        copy(&ldsm_a, &ldsm_a.copy_thread_view(t).create_source_view_for_thread(&sa), &ldsm_a.retile(&fa));
+        copy(&ldsm_b, &ldsm_b.copy_thread_view(t).create_source_view_for_thread(&sb), &ldsm_b.retile(&fb));
         for v in 0..fa.size() {
             frag_a.store((t, v), fa.load(v));
         }
-        let acc = thr_mma.partition_fragment_c::<f32, _>(&c);
+        let acc = thr_mma.create_fragment_c::<f32, _>(&c);
         acc.fill(0.0);
         gemm(&mma, &acc, &fa, &fb, &acc);
-        let tc = thr_mma.partition_c(&c);
+        let tc = thr_mma.create_thread_view_c(&c);
         for i in 0..acc.size() {
             tc.store(i, acc.load(i));
         }
@@ -442,10 +451,10 @@ pub fn ldmatrix_8x16x8b_fp8() -> Case {
 /// be the input.
 pub fn tiled_copy_tv_ldmatrix() -> Case {
     let kernel = Kernel::builder("tiled_copy_tv_ldmatrix").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<F16>("a", Layout::row_major((32, 8)));
-        let out = param_tensor::<F16>("out", Layout::row_major((32, 8)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((32, 8)));
+        let out = global_parameter_tensor::<F16>("out", Layout::row_major((32, 8)));
         let t = thread_idx().x;
-        let s = make_smem_tensor::<F16>(Layout::row_major((32, 8)));
+        let s = make_shared_memory_tensor::<F16>(Layout::row_major((32, 8)));
         for j in 0..8 {
             s.store((t, j), a.load((t, j)));
         }
@@ -454,7 +463,7 @@ pub fn tiled_copy_tv_ldmatrix() -> Case {
         let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((8, 4)), &Layout::row_major((4, 2)));
         assert_eq!((tiled.size(), tiled.tile_shape()), (32, IntTuple::from((32, 8))));
         let frag = make_fragment::<F16>((2, 4));
-        copy(&tiled, &tiled.get_slice(t).partition_s(&s), &tiled.retile(&frag));
+        copy(&tiled, &tiled.copy_thread_view(t).create_source_view_for_thread(&s), &tiled.retile(&frag));
         // Thread `4 * tm + tk` owns rows `4 * tm + i` and columns `2 * tk + j`.
         let (tm, tk) = (t / 4, t % 4);
         for i in 0..4 {
@@ -485,28 +494,32 @@ pub fn mma_tiled_copies() -> Case {
     const N: usize = 16;
     const K: usize = 16;
     let kernel = Kernel::builder("mma_tiled_copies").block_dim([128, 1, 1]).build(|| {
-        let a = param_tensor::<F16>("a", Layout::row_major((M, K)));
-        let b = param_tensor::<F16>("b", Layout::row_major((N, K)));
-        let c = param_tensor::<f32>("c", Layout::row_major((M, N)));
-        let rows = param_tensor::<F16>("rows", Layout::row_major((128, 8)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((M, K)));
+        let b = global_parameter_tensor::<F16>("b", Layout::row_major((N, K)));
+        let c = global_parameter_tensor::<f32>("c", Layout::row_major((M, N)));
+        let rows = global_parameter_tensor::<F16>("rows", Layout::row_major((128, 8)));
         let t = thread_idx().x;
-        let mma = make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)));
+        let mma = make_tiled_mma(
+            PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)),
+            Layout::col_major((2, 2, 1)),
+        );
         let ldsm_a = make_tiled_copy_a(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false }), &mma);
         let ldsm_b = make_tiled_copy_b(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 2, trans: false }), &mma);
         let pairs = make_copy_atom::<F16>(CopyOp::Universal { bits: 32 });
         let g2r_a = make_tiled_copy_d(&pairs, &ldsm_a);
         let g2r_b = make_tiled_copy_d(&pairs, &ldsm_b);
-        let thr_mma = mma.get_slice(t);
-        let (fa, fb) = (thr_mma.partition_fragment_a::<F16, _>(&a), thr_mma.partition_fragment_b::<F16, _>(&b));
-        copy(&g2r_a, &g2r_a.get_slice(t).partition_s(&a), &g2r_a.retile(&fa));
-        copy(&g2r_b, &g2r_b.get_slice(t).partition_s(&b), &g2r_b.retile(&fb));
-        let acc = thr_mma.partition_fragment_c::<f32, _>(&c);
+        let thr_mma = mma.create_mma_thread_view(t);
+        let (fa, fb) =
+            (thr_mma.create_fragment_tensor_for_a::<F16, _>(&a), thr_mma.create_fragment_tensor_for_b::<F16, _>(&b));
+        copy(&g2r_a, &g2r_a.copy_thread_view(t).create_source_view_for_thread(&a), &g2r_a.retile(&fa));
+        copy(&g2r_b, &g2r_b.copy_thread_view(t).create_source_view_for_thread(&b), &g2r_b.retile(&fb));
+        let acc = thr_mma.create_fragment_c::<f32, _>(&c);
         acc.fill(0.0);
         gemm(&mma, &acc, &fa, &fb, &acc);
         let r2g = make_tiled_copy_c_atom(&make_copy_atom::<f32>(CopyOp::Universal { bits: 64 }), &mma);
-        copy(&r2g, &r2g.retile(&acc), &r2g.get_slice(t).partition_d(&c));
+        copy(&r2g, &r2g.retile(&acc), &r2g.copy_thread_view(t).create_destination_view_for_thread(&c));
         let s_copy = make_tiled_copy_s(&make_copy_atom::<F16>(CopyOp::Universal { bits: 128 }), &ldsm_a);
-        let src = s_copy.get_slice(t).partition_s(&a);
+        let src = s_copy.copy_thread_view(t).create_source_view_for_thread(&a);
         let row = make_fragment_like::<F16, F16>(&src);
         copy(&s_copy, &src, &row);
         for v in 0..8 {

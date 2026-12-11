@@ -67,10 +67,10 @@ macro_rules! shuffle_case {
     ($name:ident, $t:ty, $special:expr) => {
         pub fn $name() -> Case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([T as u32, 1, 1]).build(|| {
-                let xs = param_tensor::<$t>("xs", Layout::col_major(T));
-                let bs = param_tensor::<i32>("bs", Layout::col_major(T));
-                let out = param_tensor::<$t>("out", Layout::row_major((T, SHUFFLE_COLUMNS)));
-                let bools = param_tensor::<u32>("bools", Layout::col_major(T));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(T));
+                let bs = global_parameter_tensor::<i32>("bs", Layout::col_major(T));
+                let out = global_parameter_tensor::<$t>("out", Layout::row_major((T, SHUFFLE_COLUMNS)));
+                let bools = global_parameter_tensor::<u32>("bools", Layout::col_major(T));
                 let t = thread_idx().x;
                 let lane = lane_idx();
                 let special: $t = $special;
@@ -203,20 +203,20 @@ pub fn reduction_nan_lane(warp: usize) -> usize {
 pub fn warp_reductions() -> Case {
     const N: usize = GROUPS.len();
     let kernel = Kernel::builder("warp_reductions").block_dim([T as u32, 1, 1]).build(|| {
-        let xi = param_tensor::<i32>("xi", Layout::col_major(T));
-        let xf = param_tensor::<f32>("xf", Layout::col_major(T));
-        let xh = param_tensor::<F16>("xh", Layout::col_major(T));
-        let xd = param_tensor::<f64>("xd", Layout::col_major(T));
-        let xb = param_tensor::<u8>("xb", Layout::col_major(T));
-        let xl = param_tensor::<i64>("xl", Layout::col_major(T));
-        let oi = param_tensor::<i32>("oi", Layout::row_major((T, 2 * N + 3)));
-        let of = param_tensor::<f32>("of", Layout::row_major((T, 2 * N + 2)));
-        let oh = param_tensor::<F16>("oh", Layout::row_major((T, 2 * N + 1)));
-        let od = param_tensor::<f64>("od", Layout::row_major((T, 2 * N + 1)));
-        let ob = param_tensor::<u8>("ob", Layout::row_major((T, 2 * N)));
-        let ol = param_tensor::<i64>("ol", Layout::row_major((T, 2 * N)));
-        let xg = param_tensor::<BF16>("xg", Layout::col_major(T));
-        let og = param_tensor::<BF16>("og", Layout::row_major((T, 2 * N + 1)));
+        let xi = global_parameter_tensor::<i32>("xi", Layout::col_major(T));
+        let xf = global_parameter_tensor::<f32>("xf", Layout::col_major(T));
+        let xh = global_parameter_tensor::<F16>("xh", Layout::col_major(T));
+        let xd = global_parameter_tensor::<f64>("xd", Layout::col_major(T));
+        let xb = global_parameter_tensor::<u8>("xb", Layout::col_major(T));
+        let xl = global_parameter_tensor::<i64>("xl", Layout::col_major(T));
+        let oi = global_parameter_tensor::<i32>("oi", Layout::row_major((T, 2 * N + 3)));
+        let of = global_parameter_tensor::<f32>("of", Layout::row_major((T, 2 * N + 2)));
+        let oh = global_parameter_tensor::<F16>("oh", Layout::row_major((T, 2 * N + 1)));
+        let od = global_parameter_tensor::<f64>("od", Layout::row_major((T, 2 * N + 1)));
+        let ob = global_parameter_tensor::<u8>("ob", Layout::row_major((T, 2 * N)));
+        let ol = global_parameter_tensor::<i64>("ol", Layout::row_major((T, 2 * N)));
+        let xg = global_parameter_tensor::<BF16>("xg", Layout::col_major(T));
+        let og = global_parameter_tensor::<BF16>("og", Layout::row_major((T, 2 * N + 1)));
         let t = thread_idx().x;
         let i = xi.load(t) * SPREAD as i32;
         let (f, h, d, b, l) = (xf.load(t), xh.load(t), xd.load(t), xb.load(t), xl.load(t));
@@ -399,10 +399,10 @@ pub fn redux_int() -> Case {
     const K: usize = REDUX_INT_KINDS.len();
     let thirds = (0..32).filter(|l| l % 3 != 0).fold(0u32, |m, l| m | 1 << l);
     let kernel = Kernel::builder("redux_int").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let us = param_tensor::<u32>("us", Layout::col_major(T));
-        let oi = param_tensor::<i32>("oi", Layout::row_major((T, K + 2)));
-        let ou = param_tensor::<u32>("ou", Layout::row_major((T, K + 2)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let us = global_parameter_tensor::<u32>("us", Layout::col_major(T));
+        let oi = global_parameter_tensor::<i32>("oi", Layout::row_major((T, K + 2)));
+        let ou = global_parameter_tensor::<u32>("ou", Layout::row_major((T, K + 2)));
         let t = thread_idx().x;
         let lane = lane_idx();
         let (x, u) = (xs.load(t) * SPREAD as i32, us.load(t) * SPREAD as u32);
@@ -465,9 +465,9 @@ pub fn redux_int() -> Case {
 pub fn warp_match() -> Case {
     const COLS: usize = 11;
     let kernel = Kernel::builder("warp_match").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ls = param_tensor::<u64>("ls", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ls = global_parameter_tensor::<u64>("ls", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let lane = lane_idx();
         let x = xs.load(t);
@@ -541,9 +541,9 @@ pub fn warp_match() -> Case {
 /// half's values.
 pub fn warp_barriers() -> Case {
     let kernel = Kernel::builder("warp_barriers").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, 3)));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, 3)));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(T));
         let t = thread_idx().x;
         let lane = lane_idx();
         smem.store(t, xs.load(t));
@@ -695,10 +695,10 @@ pub fn redux_f32_ref(is_max: bool, abs: bool, nan: bool, values: &[u32]) -> u32 
 pub fn shuffle_operands() -> Case {
     const KINDS: [ShuffleKind; 4] = [ShuffleKind::Idx, ShuffleKind::Up, ShuffleKind::Down, ShuffleKind::Bfly];
     let kernel = Kernel::builder("shuffle_operands").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let bs = param_tensor::<i32>("bs", Layout::col_major(T));
-        let cs = param_tensor::<i32>("cs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, KINDS.len())));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let bs = global_parameter_tensor::<i32>("bs", Layout::col_major(T));
+        let cs = global_parameter_tensor::<i32>("cs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, KINDS.len())));
         let t = thread_idx().x;
         let (x, b, c) = (xs.load(t), bs.load(t), cs.load(t));
         for (j, kind) in KINDS.into_iter().enumerate() {
@@ -726,9 +726,9 @@ pub fn shuffle_operands() -> Case {
 pub fn warp_partitions() -> Case {
     const COLS: usize = REDUX_INT_KINDS.len() + 3;
     let kernel = Kernel::builder("warp_partitions").block_dim([T as u32, 1, 1]).build(|| {
-        let gs = param_tensor::<u32>("gs", Layout::col_major(T));
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let gs = global_parameter_tensor::<u32>("gs", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let group = gs.load(t) >> 3u32 & 3u32;
         let x = xs.load(t) * SPREAD as u32;
@@ -871,9 +871,9 @@ const SHORT_COLUMNS: usize = 18;
 /// would read the next block's threads.
 pub fn short_warps() -> Case {
     let kernel = Kernel::builder("short_warps").block_dim([SHORT_BLOCK as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(2 * SHORT_BLOCK));
-        let out = param_tensor::<u32>("out", Layout::row_major((2 * SHORT_BLOCK, SHORT_COLUMNS)));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(SHORT_BLOCK));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(2 * SHORT_BLOCK));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((2 * SHORT_BLOCK, SHORT_COLUMNS)));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(SHORT_BLOCK));
         let t = thread_idx().x;
         let g = block_idx().x * SHORT_BLOCK as i32 + t;
         let lane = lane_idx();

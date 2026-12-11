@@ -5,10 +5,10 @@ use super::*;
 fn tf32_fragments_need_a_tf32_mma() {
     let msg = build_panic(|| {
         Kernel::build("tf32_on_f16_mma", || {
-            let a = param_tensor::<F16>("a", Layout::col_major((16, 8)));
-            let mma = make_tiled_mma(MmaKind::M16N8K8F32F16, Layout::col_major((1, 1, 1)));
-            let thr = mma.get_slice(lane_idx());
-            let _ = thr.partition_fragment_a::<TF32, _>(&a);
+            let a = global_parameter_tensor::<F16>("a", Layout::col_major((16, 8)));
+            let mma = make_tiled_mma(PreHopperMmaKind::M16N8K8F32F16, Layout::col_major((1, 1, 1)));
+            let thr = mma.create_mma_thread_view(lane_idx());
+            let _ = thr.create_fragment_tensor_for_a::<TF32, _>(&a);
         });
     });
     assert!(msg.contains("fragments of") && msg.contains("hold f16, not tf32"), "{msg}");
@@ -18,7 +18,7 @@ fn tf32_fragments_need_a_tf32_mma() {
 fn tf32_values_have_no_tf32_arithmetic_type() {
     // TFloat32 arithmetic is computed in Float32: the result is a Float32.
     let kernel = Kernel::build("tf32_sum", || {
-        let out = param_tensor::<f32>("out", Layout::col_major(1));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(1));
         let x: TFloat32 = Float32::constant(1.0).to();
         let y: Float32 = x + x;
         out.store(0, y);
@@ -37,8 +37,8 @@ fn conversions_into_storage_only_fp8_formats_are_refused() {
     ] {
         let got = build_panic(|| {
             Kernel::build("into_storage_fp8", || {
-                let x = param_tensor::<f32>("x", Layout::col_major(32));
-                let out = param_tensor::<u8>("out", Layout::col_major(32));
+                let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+                let out = global_parameter_tensor::<u8>("out", Layout::col_major(32));
                 let t = thread_idx().x;
                 let v = x.load(t);
                 let byte: Uint8 = match name {
@@ -53,8 +53,8 @@ fn conversions_into_storage_only_fp8_formats_are_refused() {
     }
     // Reading them is fine.
     Kernel::build("from_storage_fp8", || {
-        let x = param_tensor::<F8E4M3B11FNUZ>("x", Layout::col_major(32));
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<F8E4M3B11FNUZ>("x", Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         out.store(t, x.load(t).to::<f32>());
     });
@@ -63,8 +63,8 @@ fn conversions_into_storage_only_fp8_formats_are_refused() {
 #[test]
 fn ue8m0_conversions_need_sm100a() {
     let kernel = Kernel::build("ue8m0_on_sm90", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
-        let out = param_tensor::<F8E8M0FNU>("out", Layout::col_major(64));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
+        let out = global_parameter_tensor::<F8E8M0FNU>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let [a, b] = cvt_f32x2_to_ue8m0x2([x.load(2 * t), x.load(2 * t + 1)], true);
         out.store(2 * t, a);
@@ -75,8 +75,8 @@ fn ue8m0_conversions_need_sm100a() {
     assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm100a).unwrap(), 86);
     // FP8 conversions need sm_89.
     let fp8 = Kernel::build("fp8_on_sm80", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
-        let out = param_tensor::<F8E4M3FN>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+        let out = global_parameter_tensor::<F8E4M3FN>("out", Layout::col_major(32));
         let t = thread_idx().x;
         out.store(t, x.load(t).to::<F8E4M3FN>());
     });
@@ -99,7 +99,7 @@ fn int128_values_are_refused_where_there_is_no_lowering() {
     );
     let shuffle_msg = build_panic(|| {
         Kernel::build("shuffle_i128", || {
-            let out = param_tensor::<i128>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<i128>("out", Layout::col_major(32));
             let t = thread_idx().x;
             out.store(t, shuffle_sync(t.to::<i128>(), 0));
         });
@@ -107,7 +107,7 @@ fn int128_values_are_refused_where_there_is_no_lowering() {
     assert!(shuffle_msg.contains("128-bit"), "{shuffle_msg}");
     let ptx_msg = build_panic(|| {
         Kernel::build("inline_ptx_i128", || {
-            let out = param_tensor::<i32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
             let t = thread_idx().x;
             let y: Int32 = InlinePtx::new("mov.b32 {$w0}, {$r0};").write::<i32>().read(t.to::<i128>()).emit();
             out.store(t, y);
@@ -116,7 +116,7 @@ fn int128_values_are_refused_where_there_is_no_lowering() {
     assert!(ptx_msg.contains("cannot take a 128-bit value"), "{ptx_msg}");
     let float_msg = build_panic(|| {
         Kernel::build("i128_to_f32", || {
-            let out = param_tensor::<f32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
             let t = thread_idx().x;
             out.store(t, t.to::<i128>().to::<f32>());
         });
@@ -130,7 +130,7 @@ fn int128_values_are_refused_where_there_is_no_lowering() {
 fn int4_scalar_access_is_refused() {
     let msg = build_panic(|| {
         Kernel::build("store_i4", || {
-            let out = param_tensor::<I4>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<I4>("out", Layout::col_major(32));
             let t = thread_idx().x;
             out.store(t, t.to::<I4>());
         });
@@ -138,15 +138,15 @@ fn int4_scalar_access_is_refused() {
     assert!(msg.contains("a store of one Int4 element") && msg.contains("element by element"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("load_i4_ptr", || {
-            let src = param_tensor::<I4>("src", Layout::col_major(32));
-            let out = param_tensor::<i32>("out", Layout::col_major(32));
+            let src = global_parameter_tensor::<I4>("src", Layout::col_major(32));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
             out.store(0, src.ptr().load().to::<i32>());
         });
     });
     assert!(msg.contains("a load of one Int4 element"), "{msg}");
     let popc = build_panic(|| {
         Kernel::build("popc_i4", || {
-            let out = param_tensor::<i32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
             let t = thread_idx().x;
             out.store(t, t.to::<I4>().popc().to::<i32>());
         });
@@ -158,8 +158,8 @@ fn int4_scalar_access_is_refused() {
 fn int128_arithmetic_breaks_a_carry_chain() {
     let msg = build_panic(|| {
         Kernel::build("carry_around_i128", || {
-            let out = param_tensor::<u32>("out", Layout::col_major(32));
-            let wide = param_tensor::<i128>("wide", Layout::col_major(32));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+            let wide = global_parameter_tensor::<i128>("wide", Layout::col_major(32));
             let t = thread_idx().x.to::<u32>();
             let lo = add_cc(t, 1u32);
             wide.store(0, wide.load(1) + wide.load(2));
@@ -175,14 +175,14 @@ fn int128_arithmetic_breaks_a_carry_chain() {
 #[test]
 fn fp8_and_sparse_mma_constructors() {
     let fp8 = |ab, acc, shape| MmaFP8Op::new(ab, acc, shape).kind();
-    assert_eq!(fp8(DType::F8E4M3FN, DType::F32, (16, 8, 32)), MmaKind::M16N8K32F32E4M3);
-    assert_eq!(fp8(DType::F8E5M2, DType::F16, (16, 8, 16)), MmaKind::M16N8K16F16E5M2);
-    assert_eq!(MmaKind::M16N8K16F16E5M2.ptx(), "mma.sync.aligned.m16n8k16.row.col.f16.e5m2.e5m2.f16");
+    assert_eq!(fp8(DType::F8E4M3FN, DType::F32, (16, 8, 32)), PreHopperMmaKind::M16N8K32F32E4M3);
+    assert_eq!(fp8(DType::F8E5M2, DType::F16, (16, 8, 16)), PreHopperMmaKind::M16N8K16F16E5M2);
+    assert_eq!(PreHopperMmaKind::M16N8K16F16E5M2.ptx(), "mma.sync.aligned.m16n8k16.row.col.f16.e5m2.e5m2.f16");
     let sp = |ab, acc, shape| MmaF16BF16SparseOp::new(ab, acc, shape, SparseMetadataFormat::Tid).kind();
-    assert_eq!(sp(DType::BF16, DType::F32, (16, 8, 32)), MmaKind::SpM16N8K32F32BF16);
-    assert_eq!(sp(DType::F16, DType::F16, (16, 8, 16)), MmaKind::SpM16N8K16F16F16);
+    assert_eq!(sp(DType::BF16, DType::F32, (16, 8, 32)), PreHopperMmaKind::SpM16N8K32F32BF16);
+    assert_eq!(sp(DType::F16, DType::F16, (16, 8, 16)), PreHopperMmaKind::SpM16N8K16F16F16);
     assert_eq!(
-        MmaKind::SpM16N8K32F32BF16.ptx(),
+        PreHopperMmaKind::SpM16N8K32F32BF16.ptx(),
         "mma.sp::ordered_metadata.sync.aligned.m16n8k32.row.col.f32.bf16.bf16.f32"
     );
     for (f, want) in [
@@ -273,7 +273,7 @@ fn ldmatrix_8x16x8b_misuse() {
     assert!(msg.contains("1, 2 or 4 matrices, not 3"), "{msg}");
     let msg = build_panic(|| {
         Kernel::builder("m_major_fp8_a").block_dim([32, 1, 1]).build(|| {
-            let sa = make_smem_tensor::<F8E4M3FN>(Layout::col_major((16, 32)));
+            let sa = make_shared_memory_tensor::<F8E4M3FN>(Layout::col_major((16, 32)));
             let mma =
                 make_tiled_mma(MmaFP8Op::new(DType::F8E4M3FN, DType::F32, (16, 8, 32)), Layout::col_major((1, 1, 1)));
             let ldsm = make_tiled_copy_a(
@@ -281,8 +281,8 @@ fn ldmatrix_8x16x8b_misuse() {
                 &mma,
             );
             let t = thread_idx().x;
-            let fa = mma.get_slice(t).partition_fragment_a::<F8E4M3FN, _>(&sa);
-            copy(&ldsm, &ldsm.get_slice(t).partition_s(&sa), &ldsm.retile(&fa));
+            let fa = mma.create_mma_thread_view(t).create_fragment_tensor_for_a::<F8E4M3FN, _>(&sa);
+            copy(&ldsm, &ldsm.copy_thread_view(t).create_source_view_for_thread(&sa), &ldsm.retile(&fa));
         });
     });
     assert!(msg.contains("contiguous source elements"), "{msg}");
@@ -294,7 +294,7 @@ fn ldmatrix_8x16x8b_misuse() {
 #[test]
 fn invalid_sparse_metadata() {
     let kernel = Kernel::builder("bad_sparse_metadata").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(128));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(128));
         let op = MmaF16BF16SparseOp::new(DType::F16, DType::F32, (16, 8, 16), SparseMetadataFormat::Tid);
         let mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
         let (a, b, c) =
@@ -323,7 +323,7 @@ fn invalid_sparse_metadata() {
 fn sub_byte_tensor_misuse() {
     let msg = build_panic(|| {
         Kernel::build("odd_int4_smem", || {
-            let _ = make_smem_tensor::<I4>(Layout::col_major(15));
+            let _ = make_shared_memory_tensor::<I4>(Layout::col_major(15));
         });
     });
     assert!(msg.contains("15 Int4 values is 60 bits, not a whole number of bytes"), "{msg}");
@@ -331,14 +331,14 @@ fn sub_byte_tensor_misuse() {
     assert!(msg.contains("multiple of 32 bits"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("int4_vector_of_16_bits", || {
-            let src = param_tensor::<I4>("src", Layout::col_major(64));
+            let src = global_parameter_tensor::<I4>("src", Layout::col_major(64));
             let _: [Int4; 4] = load_vector(&src.ptr(), LoadOptions::default());
         });
     });
     assert!(msg.contains("4 Int4 values is 16 bits"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("int4_autovec_strided", || {
-            let src = param_tensor::<I4>("src", Layout::new(8, 2));
+            let src = global_parameter_tensor::<I4>("src", Layout::new(8, 2));
             let frag = make_fragment::<I4>(8);
             autovec_copy(&src, &frag);
         });
@@ -346,7 +346,7 @@ fn sub_byte_tensor_misuse() {
     assert!(msg.contains("whole 32-bit words"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("recast_uneven", || {
-            let src = param_tensor::<I4>("src", Layout::row_major((4, 3)));
+            let src = global_parameter_tensor::<I4>("src", Layout::row_major((4, 3)));
             let _ = recast_tensor::<u8, _>(&src);
         });
     });
@@ -355,8 +355,8 @@ fn sub_byte_tensor_misuse() {
     // Warp 0 and warp 1 each store a word of eight Int4 values to the same
     // shared word, meaning to change one nibble each.
     let kernel = Kernel::builder("nibble_race").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<I4>("out", Layout::col_major(8));
-        let s = make_smem_tensor::<I4>(Layout::col_major(8));
+        let out = global_parameter_tensor::<I4>("out", Layout::col_major(8));
+        let s = make_shared_memory_tensor::<I4>(Layout::col_major(8));
         let t = thread_idx().x;
         for (thread, nibble, value) in [(0, 0, 3), (32, 1, 5)] {
             if_(t.eq(thread), || {
@@ -386,8 +386,8 @@ fn sub_byte_tensor_misuse() {
 fn fp4_fp6_misuse() {
     let msg = build_panic(|| {
         Kernel::build("to_fp4", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32));
-            let out = param_tensor::<F4E2M1FN>("out", Layout::col_major(8));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+            let out = global_parameter_tensor::<F4E2M1FN>("out", Layout::col_major(8));
             let frag = make_fragment::<F4E2M1FN>(8);
             frag.fill(x.load(0).to::<F4E2M1FN>());
             autovec_copy(&frag, &out);
@@ -396,8 +396,8 @@ fn fp4_fp6_misuse() {
     assert!(msg.contains("to() destination") && msg.contains("cvt_f32x2_to_f4e2m1x2"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("to_fp6", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32));
-            let out = param_tensor::<F6E3M2FN>("out", Layout::col_major(16));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+            let out = global_parameter_tensor::<F6E3M2FN>("out", Layout::col_major(16));
             let frag = make_fragment::<F6E3M2FN>(16);
             frag.fill(x.load(0).to::<F6E3M2FN>());
             autovec_copy(&frag, &out);
@@ -406,15 +406,15 @@ fn fp4_fp6_misuse() {
     assert!(msg.contains("Float6E3M2FN") && msg.contains("cvt_f32x2_to_f6x2"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("view_to_f32", || {
-            let x = param_tensor::<F4E2M1FNx2>("x", Layout::col_major(32));
-            let out = param_tensor::<f32>("out", Layout::col_major(32));
+            let x = global_parameter_tensor::<F4E2M1FNx2>("x", Layout::col_major(32));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
             out.store(0, x.load(0).to::<f32>());
         });
     });
     assert!(msg.contains("packed view") && msg.contains("Float4E2M1FN"), "{msg}");
     let kernel = Kernel::build("fp4_cvt", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
-        let out = param_tensor::<F16>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+        let out = global_parameter_tensor::<F16>("out", Layout::col_major(32));
         let [a, b] = cvt_f32x2_to_f4e2m1x2([x.load(0), x.load(1)], false);
         let (lo, _): (Float16, Float16) = cvt_f4e2m1x2_to_f16x2([a, b]);
         out.store(0, lo);
@@ -426,7 +426,7 @@ fn fp4_fp6_misuse() {
     assert_eq!(cute_rs::validate::check_target(kernel.ir(), Arch::Sm120a).unwrap(), 87);
     let msg = build_panic(|| {
         Kernel::build("fp6_by_eights", || {
-            let src = param_tensor::<F6E2M3FN>("src", Layout::col_major(64));
+            let src = global_parameter_tensor::<F6E2M3FN>("src", Layout::col_major(64));
             let frag = make_fragment::<F6E2M3FN>(8);
             copy(&make_copy_atom::<F6E2M3FN>(CopyOp::Universal { bits: 48 }), &local_tile(&src, 8, 0), &frag);
         });
@@ -434,7 +434,7 @@ fn fp4_fp6_misuse() {
     assert!(msg.contains("multiple of 32 bits"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("fp6_misaligned", || {
-            let src = param_tensor::<F6E2M3FN>("src", Layout::col_major(64));
+            let src = global_parameter_tensor::<F6E2M3FN>("src", Layout::col_major(64));
             let _: [Float6E2M3FN; 16] = load_vector(&src.ptr().offset(8usize), LoadOptions::default());
         });
     });
@@ -449,7 +449,11 @@ fn fp4_fp6_misuse() {
 fn tensor_metadata_and_autovec_misuse() {
     let msg = build_panic(|| {
         Kernel::build("swizzled_stride", || {
-            let s = make_smem_tensor::<f32>(make_composed_layout(make_swizzle(3, 2, 3), 0, Layout::row_major((8, 32))));
+            let s = make_shared_memory_tensor::<f32>(make_composed_layout(
+                make_swizzle(3, 2, 3),
+                0,
+                Layout::row_major((8, 32)),
+            ));
             let _ = s.stride();
         });
     });
@@ -461,7 +465,7 @@ fn tensor_metadata_and_autovec_misuse() {
     assert!(msg.contains("Tensor::memspace: tensor (4,8):(1@0,1@1) is a coordinate tensor"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("autovec_sizes", || {
-            let x = param_tensor::<f32>("x", Layout::row_major((4, 8)));
+            let x = global_parameter_tensor::<f32>("x", Layout::row_major((4, 8)));
             autovec_copy(&x, &make_fragment::<f32>((4, 4)));
         });
     });
@@ -474,8 +478,8 @@ fn tensor_metadata_and_autovec_misuse() {
     );
     let msg = build_panic(|| {
         Kernel::build("autovec_evict_smem", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32));
-            let s = make_smem_tensor::<f32>(Layout::col_major(32));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+            let s = make_shared_memory_tensor::<f32>(Layout::col_major(32));
             let opts = AutovecOptions { l1c_evict_priority: CacheEvictionPriority::EvictFirst };
             autovec_copy_with(&x, &s, opts);
         });
@@ -494,7 +498,7 @@ fn tensor_metadata_and_autovec_misuse() {
 fn wide_vector_misuse() {
     let msg = build_panic(|| {
         Kernel::build("wide_smem", || {
-            let s = make_smem_tensor::<f32>(Layout::col_major(64));
+            let s = make_shared_memory_tensor::<f32>(Layout::col_major(64));
             let _: [Float32; 8] = load_vector(&s.ptr(), LoadOptions::default());
         });
     });
@@ -508,7 +512,7 @@ fn wide_vector_misuse() {
     assert!(msg.contains("vector access of 16 x f16 is not a power-of-two width of at most 16 bytes"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("wide_16", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(64));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
             let _: [Float32; 8] = load_vector(&x.ptr(), LoadOptions::default());
         });
     });
@@ -547,7 +551,7 @@ enum BulkBug {
 /// a bulk copy, as [`BulkBug`] says, wrongly.
 fn bulk_store_bug(bug: BulkBug) -> Kernel {
     Kernel::builder("bulk_store_bug").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
         let n = param_scalar::<i32>("n");
         let smem = alloc_smem::<f32>(64, 128);
         let t = thread_idx().x;
@@ -631,7 +635,7 @@ fn bulk_store_misuse_in_the_simulator() {
 fn bulk_store_misuse_when_built() {
     let msg = build_panic(|| {
         Kernel::build("bulk_size", || {
-            let out = param_tensor::<f32>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
             let smem = alloc_smem::<f32>(64, 128);
             cp_async_bulk_global_shared_cta(&out.ptr(), &smem, 24);
         });
@@ -642,7 +646,7 @@ fn bulk_store_misuse_when_built() {
     );
     let msg = build_panic(|| {
         Kernel::build("bulk_offset", || {
-            let out = param_tensor::<f32>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
             let smem = alloc_smem::<f32>(64, 128);
             cp_async_bulk_global_shared_cta(&out.ptr().offset(2), &smem, 32);
         });
@@ -650,8 +654,8 @@ fn bulk_store_misuse_when_built() {
     assert!(msg.contains("the destination is at byte 8 of its buffer, which is not 16-byte aligned"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("bulk_atom_size", || {
-            let out = param_tensor::<f32>("out", Layout::col_major(6));
-            let smem = make_smem_tensor::<f32>(Layout::col_major(6));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(6));
+            let smem = make_shared_memory_tensor::<f32>(Layout::col_major(6));
             copy(&make_copy_atom::<f32>(cpasync::CopyBulkS2GOp), &smem, &out);
         });
     });
@@ -678,8 +682,8 @@ fn bulk_store_misuse_when_built() {
 fn bulk_load_over_generic_writes_needs_a_proxy_fence() {
     let kernel = |fenced: bool| {
         Kernel::builder("bulk_load_overwrite").block_dim([32, 1, 1]).build(move || {
-            let src = param_tensor::<f32>("src", Layout::col_major(32));
-            let out = param_tensor::<f32>("out", Layout::col_major(32));
+            let src = global_parameter_tensor::<f32>("src", Layout::col_major(32));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
             let (stage, bar) = (alloc_smem::<f32>(32, 128), alloc_smem::<u64>(1, 8));
             let t = thread_idx().x;
             make_tensor(&stage, Layout::col_major(32)).store(t, 0.0f32);
@@ -733,13 +737,13 @@ fn ldmatrix_b8_misuse() {
         build_panic(|| drop(make_copy_atom::<F16>(CopyOp::LdMatrix16x8x8b { num: 2, trans: true, unpack_bits: None })));
     assert!(msg.contains("8-bit elements"), "{msg}");
     let kernel = Kernel::builder("ldmatrix_m16n16_on_sm90").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u8>("out", Layout::row_major((32, 8)));
-        let smem = make_smem_tensor::<u8>(Layout::col_major((16, 16)));
+        let out = global_parameter_tensor::<u8>("out", Layout::row_major((32, 8)));
+        let smem = make_shared_memory_tensor::<u8>(Layout::col_major((16, 16)));
         let atom = make_copy_atom::<u8>(CopyOp::LdMatrix16x16x8b { num: 1, trans: true, unpack_bits: None });
         let tiled = make_tiled_copy(&atom, atom.layout_ref_tv(), (16, 16));
         let t = thread_idx().x;
         let frag = make_fragment::<u8>(8);
-        copy(&tiled, &tiled.get_slice(t).partition_s(&smem), &tiled.retile(&frag));
+        copy(&tiled, &tiled.copy_thread_view(t).create_source_view_for_thread(&smem), &tiled.retile(&frag));
         for v in 0..8 {
             out.store((t, v), frag.load(v));
         }
@@ -811,7 +815,7 @@ fn build_time_targets() {
     use cute_rs::validate::check_target;
     let fp4 = |arch: Arch| {
         Kernel::builder("fp4_pair").block_dim([32, 1, 1]).target(arch).build(|| {
-            let out = param_tensor::<F4E2M1FN>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<F4E2M1FN>("out", Layout::col_major(64));
             assert_eq!(target_arch(), Some(arch));
             let t = thread_idx().x;
             let x = t.to::<f32>();
@@ -883,7 +887,7 @@ fn ptx_ceiling_of_the_toolchain() {
     let Some(max) = tc.targets().map(|s| s.max_ptx) else { return };
     let line = line!() + 4;
     let kernel = Kernel::build("s2f6", || {
-        let out = param_tensor::<BF16>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<BF16>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let v = cvt_i8_bf16_intrinsic_with(&[t.to::<i8>(), (t + 1).to::<i8>()], 2, I8ToBf16Path::S2f6x2);
         out.store(2 * t, v[0]);

@@ -70,7 +70,7 @@ fn the_logger() {
     log::log_to_file(Some(&path)).unwrap();
     log::set_level(Level::Info);
     let kernel = Kernel::builder("logged_kernel").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(32));
         a.store(thread_idx().x, 1.0f32);
     });
     kernel.compile_ptx(&toolchain, Arch::Sm80).unwrap();

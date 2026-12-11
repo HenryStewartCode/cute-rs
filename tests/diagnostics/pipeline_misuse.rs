@@ -99,7 +99,7 @@ fn pipeline_without_a_target_needs_sm90() {
 #[test]
 fn waiting_before_the_pipeline_init_is_reported() {
     let kernel = Kernel::builder("no_init_sync").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         let hold = cute_rs::pipeline::NamedBarrier::new(1, 64);
         if_(warp_idx().eq(0), || hold.arrive_and_wait());
         let full = array(PipelineOp::AsyncThread);

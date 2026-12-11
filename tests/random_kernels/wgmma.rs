@@ -148,7 +148,7 @@ fn atoms(ty: DType, rows: usize, k: usize, mn_major: bool) -> Vec<SmemLayoutAtom
 
 fn operand_layout(ty: DType, kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
     let atom = warpgroup::make_smem_layout_atom_dtype(kind, ty);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -179,8 +179,8 @@ fn build<TA: Numeric, TB: Numeric, TC: Numeric>(name: &str, s: Shape) -> Kernel 
     Kernel::builder(name).block_dim([128, 1, 1]).build(move || {
         let a = param_tensor_aligned::<TA>("a", Layout::new((64, k), (k, 1)), 16);
         let b = param_tensor_aligned::<TB>("b", Layout::new((n, k), (k, 1)), 16);
-        let c = param_tensor::<TC>("c", Layout::new((64, n), (n, 1)));
-        let d = param_tensor::<TC>("d", Layout::new((64, n), (n, 1)));
+        let c = global_parameter_tensor::<TC>("c", Layout::new((64, n), (n, 1)));
+        let d = global_parameter_tensor::<TC>("d", Layout::new((64, n), (n, 1)));
         let source = if a_regs { OperandSource::RMEM } else { OperandSource::SMEM };
         let mut mma = make_trivial_tiled_mma(
             TA::DTYPE,
@@ -201,23 +201,23 @@ fn build<TA: Numeric, TB: Numeric, TC: Numeric>(name: &str, s: Shape) -> Kernel 
         fill(&sb, &b, n, k);
         fence_view_async_shared();
         sync_threads();
-        let thr = mma.get_slice(thread_idx().x);
-        let tcrb = mma.make_fragment_b(&thr.partition_b(&sb));
-        let tcgc = thr.partition_c(&c);
-        let tcgd = thr.partition_c(&d);
+        let thr = mma.create_mma_thread_view(thread_idx().x);
+        let tcrb = mma.make_fragment_b(&thr.create_thread_view_b(&sb));
+        let tcgc = thr.create_thread_view_c(&c);
+        let tcgd = thr.create_thread_view_c(&d);
         let acc = mma.make_fragment_c::<TC>(&tcgc);
         for i in 0..acc.size() {
             acc.store(i, tcgc.load(i));
         }
         let fa = if a_regs {
-            let fa = thr.partition_fragment_a::<TA, _>(&a);
-            let ga = thr.partition_a(&a);
+            let fa = thr.create_fragment_tensor_for_a::<TA, _>(&a);
+            let ga = thr.create_thread_view_a(&a);
             for i in 0..fa.size() {
                 fa.store(i, ga.load(i));
             }
             fa
         } else {
-            mma.make_fragment_a(&thr.partition_a(&sa))
+            mma.make_fragment_a(&thr.create_thread_view_a(&sa))
         };
         mma.set(MmaField::ACCUMULATE, accumulate);
         warpgroup::fence();

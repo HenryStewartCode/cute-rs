@@ -55,7 +55,7 @@ fn round_trip_kernel() -> Kernel {
     Kernel::builder("cute_ext_tma_round_trip").block_dim([128, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((RT_ROWS, RT_COLS), (RT_COLS, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((RT_ROWS, RT_COLS), (RT_COLS, 1)), 16);
-        let tiles = param_tensor::<F16>("tiles", Layout::new((128, 256), (256, 1)));
+        let tiles = global_parameter_tensor::<F16>("tiles", Layout::new((128, 256), (256, 1)));
         let layout = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64));
         let s = experimental::allocate::<F16>(AddressSpace::Smem, layout, 1024);
         let (bx, by) = (block_idx().x, block_idx().y);
@@ -103,7 +103,7 @@ fn round_trip_with_ragged_edges() {
 fn multicast_kernel() -> Kernel {
     Kernel::builder("cute_ext_tma_multicast").block_dim([128, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 64), (64, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((2, 64, 64), (4096, 64, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((2, 64, 64), (4096, 64, 1)));
         let layout = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64));
         let s = experimental::allocate::<F16>(AddressSpace::Smem, layout, 1024);
         let mbar = alloc_smem::<u64>(1, 8);
@@ -260,8 +260,8 @@ const GROUPS: [(usize, usize, usize); 2] = [(40, 64, 0), (72, 48, 40 * 64)];
 fn ptr_array_kernel() -> Kernel {
     Kernel::builder("cute_ext_tma_ptr_array").block_dim([128, 1, 1]).build(|| {
         let data = param_ptr_aligned::<F16>("data", 16);
-        let meta = param_tensor::<i32>("meta", Layout::new((2, 3), (3, 1)));
-        let out = param_tensor::<F16>("out", Layout::new((2, 2, 32, 32), (2048, 1024, 32, 1)));
+        let meta = global_parameter_tensor::<i32>("meta", Layout::new((2, 3), (3, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((2, 2, 32, 32), (2048, 1024, 32, 1)));
         let g = block_idx().x;
         let (rows, cols, off) = (meta.load((g, 0)), meta.load((g, 1)), meta.load((g, 2)));
         let address = data.toint_i64() + off.to::<i64>() * 2;
@@ -336,8 +336,8 @@ fn ptr_array_descriptors_in_the_workspace() {
 /// the sum of its two elements to the CTA's slot, then thread 0 sums the slot.
 fn scratch_kernel() -> Kernel {
     Kernel::builder("cute_ext_workspace_scratch").block_dim([128, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(4 * 256));
-        let out = param_tensor::<f32>("out", Layout::col_major(4));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(4 * 256));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(4));
         let slot = experimental::device_workspace_cta_slot(128 * 4, 16);
         let scratch = make_tensor(recast_ptr::<f32, u8>(&slot, None), Layout::col_major(128));
         let (b, t) = (block_idx().x, thread_idx().x);

@@ -42,7 +42,7 @@ fn expect_panic(f: impl FnOnce(), want: &[&str]) {
 /// an output; `body` gets the buffer, the thread and the CTA rank.
 fn pair(name: &str, body: impl FnOnce(&Tensor<i32>, &Tensor<i32>, Int32, Int32) + 'static) -> Kernel {
     Kernel::builder(name).block_dim([128, 1, 1]).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(256));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(256));
         let buf = make_smem_tensor_aligned::<i32>(Layout::col_major(128), 16);
         body(&buf, &out, thread_idx().x, block_idx_in_cluster());
     })
@@ -138,21 +138,21 @@ fn build_time_diagnostics() {
     let build = |f: fn()| move || drop(Kernel::builder("k").block_dim([128, 1, 1]).build(f));
     expect_panic(
         build(|| {
-            let g = param_tensor::<i32>("g", Layout::col_major(4));
+            let g = global_parameter_tensor::<i32>("g", Layout::col_major(4));
             let _ = map_dsmem_ptr(&g.ptr(), 1);
         }),
         &["map_dsmem_ptr: smem_ptr is a gmem pointer"],
     );
     expect_panic(
         build(|| {
-            let s = make_smem_tensor::<i32>(Layout::col_major(4));
+            let s = make_shared_memory_tensor::<i32>(Layout::col_major(4));
             let _ = map_dsmem_ptr(&map_dsmem_ptr(&s.ptr(), 1), 0);
         }),
         &["smem_ptr is a dsmem pointer"],
     );
     expect_panic(
         build(|| {
-            let s = make_smem_tensor::<i32>(Layout::col_major(4));
+            let s = make_shared_memory_tensor::<i32>(Layout::col_major(4));
             let p = map_dsmem_ptr(&s.ptr(), 1);
             let _ = load(&p, LoadOptions { ss: Some(SharedSpace::Cta), ..Default::default() });
         }),
@@ -169,7 +169,7 @@ fn build_time_diagnostics() {
     );
     expect_panic(
         build(|| {
-            let g = param_tensor::<i32>("g", Layout::col_major(4));
+            let g = global_parameter_tensor::<i32>("g", Layout::col_major(4));
             let s = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
             let d = make_tensor(map_dsmem_ptr(&s.ptr(), 1), Layout::col_major(4));
             copy(&make_copy_atom::<i32>(CopyOp::CpAsync { bytes: 16, bypass_l1: false }), &g, &d);
@@ -203,7 +203,7 @@ fn build_time_diagnostics() {
     expect_panic(|| drop(make_copy_atom::<i32>(CopyOp::DsmemStore { bits: 96 })), &["num_bits_per_copy 96"]);
     // A masked load or store of a DSMEM tensor reaches the peer.
     let k = Kernel::builder("k").block_dim([32, 1, 1]).build(|| {
-        let s = make_smem_tensor::<i32>(Layout::col_major(8));
+        let s = make_shared_memory_tensor::<i32>(Layout::col_major(8));
         let d = make_tensor(map_dsmem_ptr(&s.ptr(), 1), Layout::col_major(8));
         let mask = TensorSsa::new(8, (0..8).map(Int32::constant).collect()).lt(thread_idx().x);
         let v = d.load_ssa_masked(&mask, None);
@@ -216,7 +216,7 @@ fn build_time_diagnostics() {
     // The integer address of a DSMEM pointer is not modelled yet.
     expect_panic(
         build(|| {
-            let s = make_smem_tensor::<i32>(Layout::col_major(4));
+            let s = make_shared_memory_tensor::<i32>(Layout::col_major(4));
             let _ = map_dsmem_ptr(&s.ptr(), 1).toint();
         }),
         &["toint of the pointer", "another CTA's shared memory"],

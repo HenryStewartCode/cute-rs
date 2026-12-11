@@ -53,10 +53,10 @@ pub fn build(n_elements: usize, tma_for_b: bool) -> Kernel {
     let num_iters = (n_elements / TILE_M) as i64;
     let name = if tma_for_b { "ts_merge_copy_tma" } else { "ts_merge_copy" };
     Kernel::builder(name).block_dim([256, 1, 1]).target(Arch::Sm90a).build(move || {
-        let ga = param_tensor::<F16>("a", Layout::col_major(n_elements));
+        let ga = global_parameter_tensor::<F16>("a", Layout::col_major(n_elements));
         let gb = param_tensor_aligned::<F16>("b", Layout::new((1usize, n_elements), (n_elements, 1usize)), 16);
-        let gda = param_tensor::<F16>("da", Layout::col_major(n_elements));
-        let gdb = param_tensor::<F16>("db", Layout::col_major(n_elements));
+        let gda = global_parameter_tensor::<F16>("da", Layout::col_major(n_elements));
+        let gdb = global_parameter_tensor::<F16>("db", Layout::col_major(n_elements));
         let tile_b = Layout::new((1usize, TILE_N), (TILE_N, 1usize));
         let tma = tma_for_b.then(|| {
             let g2s = cpasync::CopyBulkTensorTileG2SOp::default();

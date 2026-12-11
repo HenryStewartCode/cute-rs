@@ -136,7 +136,7 @@ impl MmaAtom {
             field.is_boolean(),
             "cute: set({field}): the pointer and tensor fields of tcgen05 and block-scaled MMAs are not supported"
         );
-        if let crate::atom::mma::MmaOp::Sm100(kind) = self.op()
+        if let crate::atom::mma::MmaOp::Sm100_Blackwell(kind) = self.op()
             && matches!(field, MmaField::NEGATE_A | MmaField::NEGATE_B)
         {
             assert!(
@@ -157,7 +157,9 @@ impl MmaAtom {
     pub fn set_disable_output_lane<I: IntoValue<i32> + Copy>(&mut self, mask: &[I]) {
         let field = MmaField::DISABLE_OUTPUT_LANE;
         self.admit(field, "set");
-        let crate::atom::mma::MmaOp::Sm100(kind) = self.op() else { unreachable!("only tcgen05 MMAs take {field}") };
+        let crate::atom::mma::MmaOp::Sm100_Blackwell(kind) = self.op() else {
+            unreachable!("only tcgen05 MMAs take {field}")
+        };
         assert!(
             mask.len() == kind.disable_lane_words(),
             "cute: set({field}) on {}: the mask has {} words; it takes {} Int32 words (4 for CtaGroup.ONE, 8 for \
@@ -220,26 +222,26 @@ impl MmaAtom {
 impl TiledMma {
     /// The runtime fields the tiled atom takes.
     pub fn fields(&self) -> &'static [MmaField] {
-        self.atom.fields()
+        self.mma_atom.fields()
     }
 
     /// [`MmaAtom::set`] on the tiled atom (CuTe DSL's `tiled_mma.set(field,
     /// value)`).
     #[track_caller]
     pub fn set(&mut self, field: MmaField, value: impl IntoValue<bool>) {
-        self.atom.set(field, value)
+        self.mma_atom.set(field, value)
     }
 
     /// [`MmaAtom::get`] on the tiled atom.
     #[track_caller]
     pub fn get(&self, field: MmaField) -> Boolean {
-        self.atom.get(field)
+        self.mma_atom.get(field)
     }
 
     /// [`MmaAtom::set_disable_output_lane`] on the tiled atom.
     #[track_caller]
     pub fn set_disable_output_lane<I: IntoValue<i32> + Copy>(&mut self, mask: &[I]) {
-        self.atom.set_disable_output_lane(mask)
+        self.mma_atom.set_disable_output_lane(mask)
     }
 
     /// [`MmaAtom::with_`] on the tiled atom.
@@ -252,14 +254,14 @@ impl TiledMma {
 
     /// [`MmaAtom::field_values`] of the tiled atom.
     pub fn field_values(&self) -> Vec<(MmaField, Option<Boolean>)> {
-        self.atom.field_values()
+        self.mma_atom.field_values()
     }
 
     /// Make the tiled atom take `fields` (see
     /// [`MmaAtom::__admit_fields_for_tests`]). Not part of the API.
     #[doc(hidden)]
     pub fn __admit_fields_for_tests(mut self, fields: &'static [MmaField]) -> TiledMma {
-        self.atom = self.atom.__admit_fields_for_tests(fields);
+        self.mma_atom = self.mma_atom.__admit_fields_for_tests(fields);
         self
     }
 }
@@ -317,16 +319,16 @@ impl Carry for MmaAtom {
 impl Carry for TiledMma {
     #[track_caller]
     fn flatten(&self, out: &mut Vec<ValueId>) {
-        self.atom.flatten(out)
+        self.mma_atom.flatten(out)
     }
 
     fn rebuild(&self, values: &mut dyn Iterator<Item = ValueId>) -> Self {
         let mut out = self.clone();
-        out.atom = self.atom.rebuild(values);
+        out.mma_atom = self.mma_atom.rebuild(values);
         out
     }
 
     fn structure_mismatch(&self, other: &Self) -> Option<String> {
-        self.atom.structure_mismatch(&other.atom)
+        self.mma_atom.structure_mismatch(&other.mma_atom)
     }
 }

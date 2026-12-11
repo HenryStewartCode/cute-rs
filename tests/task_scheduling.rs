@@ -562,7 +562,7 @@ fn sim_clc_work_queue() {
     let params = ClcDynamicPersistentTileSchedulerParams::new((4, 3, 1), [1, 1, 1], Default::default());
     let grid = params.get_grid_shape();
     let kernel = Kernel::builder("ts_clc_queue").block_dim([64, 1, 1]).target(Arch::Sm100a).build(move || {
-        let hits = param_tensor::<i32>("hits", Layout::col_major(NTILES));
+        let hits = global_parameter_tensor::<i32>("hits", Layout::col_major(NTILES));
         let response = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
         let cfg = PipelineConfig::create_clc_fetch_async_pipeline_cfg(
             1,

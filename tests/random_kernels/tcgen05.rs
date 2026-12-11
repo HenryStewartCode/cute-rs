@@ -17,8 +17,8 @@
 
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
-    MmaTF32Op, OperandSource, Repetition, SmemLayoutAtomKind, St32x32bOp,
+    self, BlackwellMmaF16BF16Op, Field, Ld32x32bOp, MmaF8F6F4Op, MmaI8Op, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op,
+    MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern, MmaTF32Op, Repetition, St32x32bOp, TMEM_or_SMEM,
 };
 
 use super::rng::Rng;
@@ -78,10 +78,14 @@ pub fn mem_type(ty: DType) -> DType {
     if ty == DType::TF32 { DType::F32 } else { ty }
 }
 
-fn atoms(ty: DType, rows: usize, k: usize, mn_major: bool) -> Vec<SmemLayoutAtomKind> {
-    use SmemLayoutAtomKind::*;
+fn atoms(ty: DType, rows: usize, k: usize, mn_major: bool) -> Vec<MmaSharedMemoryLayoutPattern> {
+    use MmaSharedMemoryLayoutPattern::*;
     let bytes = ty.bytes();
-    let list = if mn_major { [MN_INTER, MN_SW32, MN_SW64, MN_SW128] } else { [K_INTER, K_SW32, K_SW64, K_SW128] };
+    let list = if mn_major {
+        [MN_NO_SW_INTERLEAVED, MN_SW32, MN_SW64, MN_SW128]
+    } else {
+        [K_NO_SW_INTERLEAVED, K_SW32, K_SW64, K_SW128]
+    };
     let (contiguous, other) = if mn_major { (rows, k) } else { (k, rows) };
     list.into_iter()
         .zip([16, 32, 64, 128])
@@ -90,9 +94,9 @@ fn atoms(ty: DType, rows: usize, k: usize, mn_major: bool) -> Vec<SmemLayoutAtom
         .collect()
 }
 
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<T>(kind);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -114,8 +118,8 @@ struct Shape {
     n: usize,
     k: usize,
     accumulate: bool,
-    a_atom: SmemLayoutAtomKind,
-    b_atom: SmemLayoutAtomKind,
+    a_atom: MmaSharedMemoryLayoutPattern,
+    b_atom: MmaSharedMemoryLayoutPattern,
 }
 
 const LANE: i32 = 1 << 16;
@@ -127,8 +131,8 @@ fn build<TA: Numeric, TB: Numeric, TC: Numeric>(name: &str, op: MmaAtom, s: Shap
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         let a = param_tensor_aligned::<TA>("a", Layout::new((m, k), (k, 1)), 16);
         let b = param_tensor_aligned::<TB>("b", Layout::new((n, k), (k, 1)), 16);
-        let c = param_tensor::<u32>("c", Layout::new((m, n), (n, 1)));
-        let d = param_tensor::<u32>("d", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<u32>("c", Layout::new((m, n), (n, 1)));
+        let d = global_parameter_tensor::<u32>("d", Layout::new((m, n), (n, 1)));
         let mma = make_tiled_mma(op.clone(), Layout::col_major((1, 1, 1)));
         let sa = make_smem_tensor_aligned::<TA>(operand_layout::<TA>(a_atom, m, k), 1024);
         let sb = make_smem_tensor_aligned::<TB>(operand_layout::<TB>(b_atom, n, k), 1024);
@@ -162,8 +166,9 @@ fn build<TA: Numeric, TB: Numeric, TC: Numeric>(name: &str, op: MmaAtom, s: Shap
         }
         fence_view_async_tmem_store();
         sync_threads();
-        let thr = mma.get_slice(0);
-        let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
+        let thr = mma.create_mma_thread_view(0);
+        let (fa, fb) =
+            (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
         let tmem = retrieve_tmem_ptr::<TC>(16, &slot);
         let acc = make_tensor(tmem.clone(), mma.make_fragment_c::<TC>(&mma.partition_shape_c((m, n))).layout().clone());
         if_(warp_idx().eq(0), || {
@@ -173,7 +178,7 @@ fn build<TA: Numeric, TB: Numeric, TC: Numeric>(name: &str, op: MmaAtom, s: Shap
                 gemm(&mma, &acc, &fa.slice((.., .., j)), &fb.slice((.., .., j)), &acc);
                 mma.set(Field::ACCUMULATE, true);
             }
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         for j in 0..n / 8 {
@@ -198,10 +203,18 @@ fn build<TA: Numeric, TB: Numeric, TC: Numeric>(name: &str, op: MmaAtom, s: Shap
 }
 
 /// The MMA atom of a kind, shape and major modes.
-fn atom(ta: DType, tb: DType, tc: DType, m: usize, n: usize, am: OperandMajorMode, bm: OperandMajorMode) -> MmaAtom {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+fn atom(
+    ta: DType,
+    tb: DType,
+    tc: DType,
+    m: usize,
+    n: usize,
+    am: MN_Major_Or_K_Major,
+    bm: MN_Major_Or_K_Major,
+) -> MmaAtom {
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     match ta {
-        DType::F16 | DType::BF16 => MmaF16BF16Op::new(ta, tc, (m, n), one, s, am, bm).into(),
+        DType::F16 | DType::BF16 => BlackwellMmaF16BF16Op::new(ta, tc, (m, n), one, s, am, bm).into(),
         DType::TF32 => MmaTF32Op::new((m, n), one, s, am, bm).into(),
         DType::I8 | DType::U8 => MmaI8Op::new(ta, (m, n), one, s, am, bm).into(),
         _ => MmaF8F6F4Op::new(ta, tb, tc, (m, n), one, s, am, bm).into(),
@@ -298,7 +311,7 @@ fn kernel(name: &str, (ta, tb, tc): (DType, DType, DType), s: Shape) -> Kernel {
 /// `(128, 16)` (32-bit words), row-major.
 pub fn one_instruction(ab: (DType, DType), acc: DType) -> (Kernel, LaunchConfig, usize) {
     let k = if ab.0 == DType::TF32 { 8 } else { 256 / ab.0.bits() };
-    let atom = SmemLayoutAtomKind::K_INTER;
+    let atom = MmaSharedMemoryLayoutPattern::K_NO_SW_INTERLEAVED;
     let shape = Shape { m: 128, n: 16, k, accumulate: true, a_atom: atom, b_atom: atom };
     (kernel("recorded_tcgen05", (ab.0, ab.1, acc), shape), LaunchConfig::new([1, 1, 1], [128, 1, 1]), k)
 }
@@ -469,16 +482,20 @@ struct ExtShape {
     n: usize,
     k: usize,
     accumulate: bool,
-    a_atom: SmemLayoutAtomKind,
-    b_atom: SmemLayoutAtomKind,
+    a_atom: MmaSharedMemoryLayoutPattern,
+    b_atom: MmaSharedMemoryLayoutPattern,
     ext: Ext,
 }
 
 /// The shared-memory layout atoms of an operand of `rows` rows and `k` elements of `bits`
 /// bits each in memory (the padded image: 8).
-fn atoms_bits(bits: usize, rows: usize, k: usize, mn_major: bool) -> Vec<SmemLayoutAtomKind> {
-    use SmemLayoutAtomKind::*;
-    let list = if mn_major { [MN_INTER, MN_SW32, MN_SW64, MN_SW128] } else { [K_INTER, K_SW32, K_SW64, K_SW128] };
+fn atoms_bits(bits: usize, rows: usize, k: usize, mn_major: bool) -> Vec<MmaSharedMemoryLayoutPattern> {
+    use MmaSharedMemoryLayoutPattern::*;
+    let list = if mn_major {
+        [MN_NO_SW_INTERLEAVED, MN_SW32, MN_SW64, MN_SW128]
+    } else {
+        [K_NO_SW_INTERLEAVED, K_SW32, K_SW64, K_SW128]
+    };
     let (contiguous, other) = if mn_major { (rows, k) } else { (k, rows) };
     list.into_iter()
         .zip([16, 32, 64, 128])
@@ -524,7 +541,7 @@ fn build_ext<TA: Numeric, TB: Numeric, TC: Numeric, S: Numeric>(
     let pair = ext.pair;
     let v = if pair { 2 } else { 1 };
     let (ma, nb) = (m / v, n / v);
-    let group = if pair { CtaGroup::TWO } else { CtaGroup::ONE };
+    let group = if pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     let packed = ext.packed();
     let (ea, eb) = (encoding(ta, packed), encoding(tb, packed));
     let nsf = ext.scale.map_or(0, |(_, vec)| kb / vec);
@@ -532,7 +549,7 @@ fn build_ext<TA: Numeric, TB: Numeric, TC: Numeric, S: Numeric>(
     let a_words = k * ta.bits() / 32;
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         // The arguments: A, B, C, D, then SFA and SFB.
-        let ga_words = ext.a_tmem.then(|| param_tensor::<u32>("a", Layout::new((m, a_words), (a_words, 1))));
+        let ga_words = ext.a_tmem.then(|| global_parameter_tensor::<u32>("a", Layout::new((m, a_words), (a_words, 1))));
         let ga_packed = (!ext.a_tmem && ea == Enc::Packed)
             .then(|| param_tensor_aligned::<u8>("a", Layout::new((m, k / 2), (k / 2, 1)), 16));
         let ga = (!ext.a_tmem && ea != Enc::Packed)
@@ -540,12 +557,12 @@ fn build_ext<TA: Numeric, TB: Numeric, TC: Numeric, S: Numeric>(
         let gb_packed =
             (eb == Enc::Packed).then(|| param_tensor_aligned::<u8>("b", Layout::new((n, k / 2), (k / 2, 1)), 16));
         let gb = (eb != Enc::Packed).then(|| param_tensor_aligned::<TB>("b", Layout::new((n, k), (k, 1)), 16));
-        let c = param_tensor::<u32>("c", Layout::new((m, n), (n, 1)));
-        let d = param_tensor::<u32>("d", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<u32>("c", Layout::new((m, n), (n, 1)));
+        let d = global_parameter_tensor::<u32>("d", Layout::new((m, n), (n, 1)));
         let sf = ext.scale.map(|_| {
             (
-                param_tensor::<u8>("sfa", Layout::new((m, s_row), (s_row, 1))),
-                param_tensor::<u8>("sfb", Layout::new((n, s_row), (s_row, 1))),
+                global_parameter_tensor::<u8>("sfa", Layout::new((m, s_row), (s_row, 1))),
+                global_parameter_tensor::<u8>("sfb", Layout::new((n, s_row), (s_row, 1))),
             )
         });
         let mut mma = make_tiled_mma(op.clone(), Layout::col_major((1, 1, 1)));
@@ -708,13 +725,13 @@ fn build_ext<TA: Numeric, TB: Numeric, TC: Numeric, S: Numeric>(
 /// The MMA atom of an extended-family kernel.
 fn ext_atom(ta: DType, tb: DType, tc: DType, s: &ExtShape) -> MmaAtom {
     let ext = s.ext;
-    let group = if ext.pair { CtaGroup::TWO } else { CtaGroup::ONE };
-    let src = if ext.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM };
+    let group = if ext.pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
+    let src = if ext.a_tmem { TMEM_or_SMEM::TMEM } else { TMEM_or_SMEM::SMEM };
     let (am, bm) = (s.a_atom.major_mode(), s.b_atom.major_mode());
-    let am = if ext.a_tmem { OperandMajorMode::K } else { am };
+    let am = if ext.a_tmem { MN_Major_Or_K_Major::K_Major } else { am };
     let mn = (s.m, s.n);
     match ext.kind {
-        "f16" => MmaF16BF16Op::new(ta, tc, mn, group, src, am, bm).into(),
+        "f16" => BlackwellMmaF16BF16Op::new(ta, tc, mn, group, src, am, bm).into(),
         "tf32" => MmaTF32Op::new(mn, group, src, am, bm).into(),
         "i8" => MmaI8Op::new(ta, mn, group, src, am, bm).into(),
         "f8f6f4" => MmaF8F6F4Op::new(ta, tb, tc, mn, group, src, am, bm).into(),
@@ -893,7 +910,7 @@ pub fn generate_ext(name: &str, rng: &mut Rng) -> (Kernel, LaunchConfig, Vec<Ker
         if list.is_empty() { None } else { Some(rng.pick(&list)) }
     };
     let a_atom = if a_tmem {
-        SmemLayoutAtomKind::K_INTER
+        MmaSharedMemoryLayoutPattern::K_NO_SW_INTERLEAVED
     } else {
         pick_atom(rng, ta, m / v, a_mn).or_else(|| pick_atom(rng, ta, m / v, false)).unwrap()
     };
@@ -910,8 +927,8 @@ pub fn generate_ext(name: &str, rng: &mut Rng) -> (Kernel, LaunchConfig, Vec<Ker
         kind,
         a_tmem,
         pair,
-        a_mn: a_atom.major_mode() == OperandMajorMode::MN,
-        b_mn: b_atom.major_mode() == OperandMajorMode::MN,
+        a_mn: a_atom.major_mode() == MN_Major_Or_K_Major::MN_Major,
+        b_mn: b_atom.major_mode() == MN_Major_Or_K_Major::MN_Major,
         scale,
     };
     let shape = ExtShape { m, n, k, accumulate, a_atom, b_atom, ext };

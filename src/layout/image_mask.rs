@@ -137,7 +137,7 @@ pub fn create_tma_multicast_mask(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kernel, KernelArg, LaunchConfig, if_, param_tensor, thread_idx};
+    use crate::{Kernel, KernelArg, LaunchConfig, global_parameter_tensor, if_, thread_idx};
 
     #[test]
     fn mask_has_a_bit_for_every_offset_reached_even_when_offsets_coincide() {
@@ -151,7 +151,7 @@ mod tests {
             ("(2,3):(1,2)", (1, 0), 1),
         ];
         let kernel = Kernel::builder("image_mask_bits").block_dim([32, 1, 1]).build(move || {
-            let out = param_tensor::<i16>("out", Layout::col_major(cases.len()));
+            let out = global_parameter_tensor::<i16>("out", Layout::col_major(cases.len()));
             if_(thread_idx().x.eq(0), || {
                 for (i, (lay, coord, mode)) in cases.iter().enumerate() {
                     let lay: Layout = lay.parse().unwrap();

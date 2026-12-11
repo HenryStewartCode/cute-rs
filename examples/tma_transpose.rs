@@ -46,7 +46,7 @@
 //!
 //! Run with `cargo run --release --example tma_transpose`.
 
-use cute_rs::OperandMajorMode;
+use cute_rs::MN_Major_Or_K_Major;
 use cute_rs::cpasync;
 use cute_rs::pipeline::NamedBarrier;
 use cute_rs::prelude::*;
@@ -59,13 +59,13 @@ use cute_rs::warpgroup::make_smem_layout_atom_dtype;
 /// fits the major extent, tiled to `(M, N, num_stages)` with the major mode
 /// contiguous.
 pub fn make_smem_layout(
-    leading_mode: OperandMajorMode,
+    leading_mode: MN_Major_Or_K_Major,
     smem_tile_shape: (usize, usize),
     dtype: DType,
     num_stages: usize,
 ) -> ComposedLayout {
     let (m, n) = smem_tile_shape;
-    let is_k_major = leading_mode == OperandMajorMode::K;
+    let is_k_major = leading_mode == MN_Major_Or_K_Major::K_Major;
     let (layout, major) = if is_k_major { (LayoutEnum::ROW_MAJOR, n) } else { (LayoutEnum::COL_MAJOR, m) };
     let atom = make_smem_layout_atom_dtype(get_smem_layout_atom(layout, dtype, major), dtype);
     let order: &[usize] = if is_k_major { &[0, 1, 2] } else { &[1, 0, 2] };
@@ -298,17 +298,17 @@ impl Sm100MatrixTransposeKernelV1 {
             // mapping, the transpose comes from the tensor views (sA vs sB), not from which
             // threads copy what.
             let tiled_copy = make_tiled_copy_tv(&atom, &thread_layout, &value_layout);
-            let thr_copy = tiled_copy.get_slice(trans_tid);
+            let thr_copy = tiled_copy.copy_thread_view(trans_tid);
 
             // Partition sA (source) for reading
-            let t_c_s_a = thr_copy.partition_s(&s_a);
+            let t_c_s_a = thr_copy.create_source_view_for_thread(&s_a);
             // make_fragment_like(tCsA) gives a register fragment with the same per-thread
             // shape as tCsA, so it matches the tiled copy's view without a retile.
             let t_c_r_a: Tensor<F16> = make_fragment_like(&t_c_s_a);
             copy(&tiled_copy, &t_c_s_a, &t_c_r_a);
 
             // Partition sB for writing
-            let t_c_s_b = thr_copy.partition_d(&s_b);
+            let t_c_s_b = thr_copy.create_destination_view_for_thread(&s_b);
 
             // Write from register to sB
             copy(&tiled_copy, &t_c_r_a, &t_c_s_b);

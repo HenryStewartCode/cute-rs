@@ -36,8 +36,8 @@ pub use parse::ParseLayoutError;
 pub use recast::{Recast, recast_layout};
 pub use shape_arith::{EqualOperand, ShapeTiler, ceil_div, equal, round_up, shape_div};
 pub use swizzle::{
-    ComposedLayout, Inner, Swizzle, SwizzlePortion, get_nonswizzle_portion, get_swizzle_portion, make_composed_layout,
-    make_swizzle, tile_to_shape_swizzled, tile_to_shape_swizzled_ordered,
+    ComposedLayout, LayoutOrSwizzle, Swizzle, SwizzlePortion, get_nonswizzle_portion, get_swizzle_portion,
+    make_composed_layout, make_swizzle, tile_to_shape_swizzled, tile_to_shape_swizzled_ordered,
 };
 pub(crate) use tree::tree_from_tuple;
 pub use tree::{HasShape, IntTuple, StaticLeaf, Tree};

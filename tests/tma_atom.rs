@@ -336,7 +336,10 @@ fn multicast_splits_the_box() {
             assert_eq!(ti.num_multicast(), n);
             assert_eq!(ti.spec().box_dims, vec![64, 128 / n as u32]);
             assert_eq!(info.atom.num_val_src(), 8192);
-            assert_eq!(info.atom.op(), CopyOp::TmaLoad { multicast: true, cta_group: cpasync::CtaGroup::ONE });
+            assert_eq!(
+                info.atom.op(),
+                CopyOp::TmaLoad { multicast: true, cta_group: cpasync::MmaNumberOfBlocksInvolved::ONE }
+            );
             let s = make_smem_tensor_aligned::<F16>(ti.smem_layout().clone(), 1024);
             let g = local_tile(&info.tma_tensor, (128, 64), (1, 3));
             for cta in 0..n {
@@ -755,8 +758,8 @@ fn the_atom_descriptor_is_encoded_at_launch() {
     let k = Kernel::builder("tma_atom_desc").block_dim([32, 1, 1]).build(|| {
         let m = param_extent("m", 1);
         let kk = param_extent("k", 8);
-        let a = param_tensor::<F16>("a", Layout::new((m, kk), (kk, 1)));
-        let out = param_tensor::<u64>("out", Layout::col_major((16,)));
+        let a = global_parameter_tensor::<F16>("a", Layout::new((m, kk), (kk, 1)));
+        let out = global_parameter_tensor::<u64>("out", Layout::col_major((16,)));
         let info = cpasync::make_tiled_tma_atom(
             cpasync::CopyBulkTensorTileG2SOp::default(),
             &a,
@@ -854,7 +857,7 @@ fn diagnostics() {
     // A global tensor that is not on a kernel parameter.
     expect_build_panic(
         move || {
-            let s = make_smem_tensor::<F16>(Layout::new((64, 64), (64, 1)));
+            let s = make_shared_memory_tensor::<F16>(Layout::new((64, 64), (64, 1)));
             cpasync::make_tiled_tma_atom(g2s, &s, Layout::new((64, 64), (64, 1)), (64, 64), 1);
         },
         &["`smem0` is in smem memory, not global memory"],
@@ -876,7 +879,7 @@ fn diagnostics() {
     // CTA-pair loads exist on SM100 only.
     let msg = build_panic(|| {
         Kernel::builder("diag").target(Arch::Sm90a).build(|| {
-            let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: cpasync::CtaGroup::TWO };
+            let op = cpasync::CopyBulkTensorTileG2SOp { cta_group: cpasync::MmaNumberOfBlocksInvolved::TWO };
             cpasync::make_tiled_tma_atom(op, &a_kmajor(), Layout::new((64, 64), (64, 1)), (64, 64), 1);
         });
     });
@@ -890,7 +893,7 @@ fn diagnostics() {
     );
     expect_build_panic(
         move || {
-            let idx = param_tensor::<i32>("idx", Layout::new((64, 64), (0, 1)));
+            let idx = global_parameter_tensor::<i32>("idx", Layout::new((64, 64), (0, 1)));
             let opts = cpasync::TmaAtomOptions::new().gmem_coord_tensor(&idx);
             cpasync::make_tiled_tma_atom_with(g2s, &a_kmajor(), Layout::new((64, 64), (64, 1)), (64, 64), 1, &opts);
         },
@@ -919,7 +922,7 @@ fn diagnostics() {
         move || {
             let a = a_kmajor();
             let info = cpasync::make_tiled_tma_atom(g2s, &a, Layout::new((64, 64), (64, 1)), (64, 64), 1);
-            let s = make_smem_tensor::<F16>(Layout::new((64, 64), (64, 1)));
+            let s = make_shared_memory_tensor::<F16>(Layout::new((64, 64), (64, 1)));
             let g = local_tile(&a, (64, 64), (0, 0));
             copy(&info.atom, &g, &s);
         },
@@ -928,7 +931,7 @@ fn diagnostics() {
     // tma_partition: a non-TMA atom, mismatched tiles, the list form.
     expect_build_panic(
         || {
-            let s = make_smem_tensor::<F16>(Layout::new((64, 64), (64, 1)));
+            let s = make_shared_memory_tensor::<F16>(Layout::new((64, 64), (64, 1)));
             let g = make_identity_tensor((64, 64));
             let atom = make_copy_atom::<F16>(CopyOp::Universal { bits: 16 });
             cpasync::tma_partition(&atom, 0, &make_layout(1, 0), &s.group_modes(0, 2), &g.group_modes(0, 2));
@@ -938,7 +941,7 @@ fn diagnostics() {
     expect_build_panic(
         move || {
             let info = cpasync::make_tiled_tma_atom(g2s, &a_kmajor(), Layout::new((64, 64), (64, 1)), (64, 64), 1);
-            let s = make_smem_tensor::<F16>(Layout::new((64, 64), (64, 1)));
+            let s = make_shared_memory_tensor::<F16>(Layout::new((64, 64), (64, 1)));
             let g = local_tile(&info.tma_tensor, (64, 64), (0, 0));
             cpasync::tma_partition(&info.atom, 0, &make_layout(1, 0), &s.group_modes(0, 2), &g);
         },
@@ -947,8 +950,8 @@ fn diagnostics() {
     expect_build_panic(
         move || {
             let info = cpasync::make_tiled_tma_atom(g2s, &a_kmajor(), Layout::new((64, 64), (64, 1)), (64, 64), 1);
-            let s = make_smem_tensor::<F16>(Layout::new((64, 64), (64, 1)));
-            let idx = param_tensor::<i32>("idx", Layout::new((64, 64), (0, 1)));
+            let s = make_shared_memory_tensor::<F16>(Layout::new((64, 64), (64, 1)));
+            let idx = global_parameter_tensor::<i32>("idx", Layout::new((64, 64), (0, 1)));
             cpasync::tma_partition_indexed(&info.atom, 0, &make_layout(1, 0), &s, &info.tma_tensor, &idx);
         },
         &["takes a gather4/scatter4 atom"],

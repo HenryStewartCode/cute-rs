@@ -2,7 +2,7 @@
 
 use super::index::IndexExpr;
 use super::layout::{HasCosize, Layout};
-use super::swizzle::{ComposedLayout, Inner};
+use super::swizzle::{ComposedLayout, LayoutOrSwizzle};
 use crate::ir::DType;
 use crate::value::Numeric;
 
@@ -26,9 +26,9 @@ impl SizeInBytes for Layout {
 /// layout's.
 impl SizeInBytes for ComposedLayout {
     fn span(&self) -> Option<IndexExpr> {
-        Some(match &self.inner {
-            Inner::Swizzle(_) => self.outer.cosize_at(&[]),
-            Inner::Layout(l) => l.cosize_at(&[]),
+        Some(match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(_) => self.first_layout.cosize_at(&[]),
+            LayoutOrSwizzle::Layout(l) => l.cosize_at(&[]),
         })
     }
 }

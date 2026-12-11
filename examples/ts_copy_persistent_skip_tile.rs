@@ -56,8 +56,8 @@ pub fn build(rows: usize, logical_tiles: usize, overlaunch_tiles: usize) -> Kern
     let sched = params(logical_tiles + overlaunch_tiles);
     Kernel::builder("ts_copy_persistent_skip").block_dim([TILE as u32, 1, 1]).target(Arch::Sm89).build(move || {
         let (tile, ncols) = (TILE as i32, cols as i32);
-        let matrix_a = param_tensor::<F16>("matrix_a", Layout::col_major(rows * cols));
-        let matrix_b = param_tensor::<F16>("matrix_b", Layout::col_major(rows * cols));
+        let matrix_a = global_parameter_tensor::<F16>("matrix_a", Layout::col_major(rows * cols));
+        let matrix_b = global_parameter_tensor::<F16>("matrix_b", Layout::col_major(rows * cols));
 
         // Resource construction: the work queue drives which column tile
         // is copied, and skips the over-launched ones.

@@ -119,7 +119,7 @@ use crate::value::{Boolean, Int32, Int64, IntoValue, Numeric, Uint32, Value};
 pub use crate::arch::MlirOp;
 pub use crate::ir::BarrierRedKind as BarrierRedux;
 pub use crate::ir::MbarrierWaitKind as MBarrierWait;
-pub use crate::nvgpu::cpasync::CtaGroup as CTAGroup;
+pub use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved as CTAGroup;
 pub use crate::print::printf as print_runtime;
 
 // ---------------------------------------------------------------------------

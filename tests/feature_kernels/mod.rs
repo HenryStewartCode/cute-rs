@@ -273,8 +273,8 @@ pub fn inputs(kernel: &Kernel, small: bool) -> Vec<KernelArg> {
 pub fn mbarriers_sm90() -> Case {
     const N: usize = 64;
     let kernel = Kernel::builder("mbarriers_sm90").block_dim([N as u32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(48));
-        let out = param_tensor::<u32>("out", Layout::row_major((2 * N, 5)));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(48));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((2 * N, 5)));
         let t = thread_idx().x;
         let rank = block_in_cluster_idx().x;
         let row = block_idx().x * N as i32 + t;
@@ -358,8 +358,8 @@ pub fn increment_coords() -> Case {
     const SPAN: u32 = 122;
     const COLS: usize = LEAVES * (STEPS + 1) + 6;
     let kernel = Kernel::builder("increment_coords").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x = xs.load(t);
         let shape = IntTuple::from(((2, 3), 1, (4, 5)));
@@ -430,9 +430,9 @@ pub fn increment_coords() -> Case {
 pub fn fmax_fmin() -> Case {
     const COLS: usize = (MINMAX_ROUNDS + 1) * 16;
     let kernel = Kernel::builder("fmax_fmin").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<f32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<f32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let n = MINMAX_VALUES.len() as i32;
         let table = make_rmem_tensor::<u32>(Layout::col_major(MINMAX_VALUES.len()));
@@ -487,8 +487,8 @@ pub fn fmax_fmin() -> Case {
 pub fn redux_f32() -> Case {
     const COLS: usize = 2 * 4 * 2 + 2;
     let kernel = Kernel::builder("redux_f32").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let lane = lane_idx();
         let table = make_rmem_tensor::<u32>(Layout::col_major(REDUX_F32_SPECIALS.len()));
@@ -541,8 +541,8 @@ pub fn redux_f32() -> Case {
 /// at least 128 words.
 pub fn dynamic_region_kernel() -> Kernel {
     Kernel::builder("dynamic_region").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, 8)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, 8)));
         let t = thread_idx().x;
         let x = xs.load(t);
         // 100 bytes, then 128 bytes of halves from byte 100.
@@ -578,7 +578,7 @@ pub fn dynamic_region_kernel() -> Kernel {
 /// passes its rank around its 128 bytes of shared memory.
 pub fn cluster_ranks_kernel() -> Kernel {
     Kernel::builder("cluster_ranks").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::row_major((CLUSTER_BLOCKS * 32, 7)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((CLUSTER_BLOCKS * 32, 7)));
         let t = thread_idx().x;
         let (b, g) = (block_idx(), grid_dim());
         let row = (b.x + b.y * g.x + b.z * g.x * g.y) * 32 + t;
@@ -610,10 +610,10 @@ pub fn cluster_ranks_kernel() -> Kernel {
 pub fn half_sm90() -> Case {
     const COLS: usize = (HALF_ROUNDS + 1) * HALF_SM90_COLS;
     let kernel = Kernel::builder("half_sm90").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(T));
-        let zs = param_tensor::<i32>("zs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(T));
+        let zs = global_parameter_tensor::<i32>("zs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let table = half_table(&BF16_SPECIALS);
         let mut sets: Vec<(Int32, Int32, Int32, Boolean)> =

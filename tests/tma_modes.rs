@@ -230,7 +230,7 @@ fn diagnostics() {
         let e = build_panic(|| {
             Kernel::builder("bad_index").block_dim([32, 1, 1]).build(|| {
                 let a = param_tensor_aligned::<f32>("a", Layout::new((rows, 32), (32, 1)), 16);
-                let idx = param_tensor::<i32>("idx", Layout::new((rows, 32), index));
+                let idx = global_parameter_tensor::<i32>("idx", Layout::new((rows, 32), index));
                 let opts = cpasync::TmaAtomOptions::new().gmem_coord_tensor(&idx);
                 let op = cpasync::CopyBulkTensor2DGather4G2SOp::default();
                 cpasync::make_tiled_tma_atom_with(op, &a, Layout::new((4, 32), (32, 1)), (4, 32), 1, &opts);
@@ -325,7 +325,7 @@ fn im2col_and_gather4_prefetches() {
         let (_, tg) = cpasync::tma_partition(&atom, 0, &make_layout(1, 0), &s.group_modes(0, 2), &g.group_modes(0, 2));
         prefetch_atom(&atom, &tg);
         let a = param_tensor_aligned::<f32>("a", Layout::new((12, 32), (32, 1)), 16);
-        let idx = param_tensor::<i32>("idx", Layout::new((12, 32), (1, 0)));
+        let idx = global_parameter_tensor::<i32>("idx", Layout::new((12, 32), (1, 0)));
         let gs = Layout::new((8, 32), (32, 1));
         let gopts = cpasync::TmaAtomOptions::new().gmem_coord_tensor(&idx);
         let (gatom, gt) = cpasync::make_tiled_tma_atom_with(

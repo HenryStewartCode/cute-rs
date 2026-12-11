@@ -8,7 +8,7 @@
 
 use crate::atom::copy::CopyOp;
 use crate::layout::{Layout, Shape};
-use crate::nvgpu::cpasync::{CopyBulkTensorTileG2SMulticastOp, CopyBulkTensorTileG2SOp, CtaGroup};
+use crate::nvgpu::cpasync::{CopyBulkTensorTileG2SMulticastOp, CopyBulkTensorTileG2SOp, MmaNumberOfBlocksInvolved};
 
 /// The TMA load chosen for an operand: a plain tile load or its multicast
 /// form, each with the MMA's CTA group. Converts into a [`CopyOp`] for
@@ -23,7 +23,7 @@ pub enum Sm100TmaLoadOp {
 }
 
 impl Sm100TmaLoadOp {
-    fn new(multicast: bool, cta_group: CtaGroup) -> Sm100TmaLoadOp {
+    fn new(multicast: bool, cta_group: MmaNumberOfBlocksInvolved) -> Sm100TmaLoadOp {
         if multicast {
             Sm100TmaLoadOp::Multicast(CopyBulkTensorTileG2SMulticastOp { cta_group })
         } else {
@@ -37,7 +37,7 @@ impl Sm100TmaLoadOp {
     }
 
     /// The CTA group: [`CtaGroup::TWO`] for a CTA pair's MMA.
-    pub fn cta_group(self) -> CtaGroup {
+    pub fn cta_group(self) -> MmaNumberOfBlocksInvolved {
         match self {
             Sm100TmaLoadOp::Tile(op) => op.cta_group,
             Sm100TmaLoadOp::Multicast(op) => op.cta_group,
@@ -89,8 +89,8 @@ fn select(which: Which, cluster_shape_mnk: Shape, atom_thr_id: &Layout) -> Resul
         ));
     }
     let group = match sms {
-        1 => CtaGroup::ONE,
-        2 => CtaGroup::TWO,
+        1 => MmaNumberOfBlocksInvolved::ONE,
+        2 => MmaNumberOfBlocksInvolved::TWO,
         n => return Err(format!("an SM100 MMA spans 1 or 2 SMs, not {n} (thr_id {atom_thr_id})")),
     };
     let multicast = match which {

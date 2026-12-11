@@ -56,7 +56,7 @@ fn tmem_mlir_uses_the_nvvm_operations() {
 /// installed LLVM or ptxas knows PTX 9.4), and its target requirement.
 fn exclusive_kernel() -> Kernel {
     Kernel::builder("tmem_exclusive").block_dim([64, 1, 1]).target(Arch::Sm107f).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         let slot = alloc_smem::<u32>(1, 4);
         if_(warp_idx().eq(0), || alloc_tmem(576, &slot, None, Arch::Sm107f));
         sync_threads();
@@ -139,7 +139,7 @@ fn tmem_build_time_checks() {
 #[test]
 fn struct_member_slot() {
     let kernel = Kernel::builder("tmem_struct_slot").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let mut b = StructLayout::builder("Storage");
         let _bar = b.scalar::<u64>("bar", None);
         let holder = b.scalar::<u32>("tmem_holding_buf", None);

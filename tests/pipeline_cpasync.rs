@@ -56,7 +56,7 @@ fn pipeline_cp_async_barriers() {
 #[test]
 fn pipeline_order_barrier_indices() {
     let kernel = Kernel::builder("order_indices").block_dim([32, 1, 1]).target(Arch::Sm89).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(6));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(6));
         let group = CooperativeGroup::new(Agent::Warp, 1);
         let order = PipelineOrder::create(2, 3, 1, group, Default::default());
         assert_eq!((order.depth(), order.length()), (2, 3));

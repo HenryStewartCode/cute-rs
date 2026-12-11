@@ -342,7 +342,7 @@ impl EqualOperand for ComposedLayout {
     #[track_caller]
     fn leaf_pairs(&self, other: &Self) -> Option<Vec<(IndexExpr, IndexExpr)>> {
         for l in [self, other] {
-            l.outer.require_static("equal", "swizzled layouts are only compared when they are static");
+            l.first_layout.require_static("equal", "swizzled layouts are only compared when they are static");
         }
         (self == other).then(Vec::new)
     }

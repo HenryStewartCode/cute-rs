@@ -47,9 +47,9 @@ pub fn host_specials(t: usize, bits: u32) -> u32 {
 pub fn boolean_conversions() -> Case {
     const N: usize = 9;
     let kernel = Kernel::builder("boolean_conversions").block_dim([T as u32, 1, 1]).build(|| {
-        let bits = param_tensor::<u32>("bits", Layout::col_major(T));
-        let ints = param_tensor::<i32>("ints", Layout::col_major(T));
-        let out = param_tensor::<bool>("out", Layout::row_major((T, N)));
+        let bits = global_parameter_tensor::<u32>("bits", Layout::col_major(T));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major(T));
+        let out = global_parameter_tensor::<bool>("out", Layout::row_major((T, N)));
         let t = thread_idx().x;
         let f = with_specials(t, bits.load(t)).bitcast::<f32>();
         let i = ints.load(t);
@@ -97,9 +97,9 @@ pub fn boolean_conversions() -> Case {
 pub fn tf32_conversions() -> Case {
     const N: usize = 4;
     let kernel = Kernel::builder("tf32_conversions").block_dim([T as u32, 1, 1]).build(|| {
-        let bits = param_tensor::<u32>("bits", Layout::col_major(T));
-        let ints = param_tensor::<i32>("ints", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, N)));
+        let bits = global_parameter_tensor::<u32>("bits", Layout::col_major(T));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, N)));
         let t = thread_idx().x;
         let f = with_specials(t, bits.load(t)).bitcast::<f32>();
         let x: TFloat32 = f.to();
@@ -140,15 +140,16 @@ pub fn tf32_conversions() -> Case {
 pub fn mma_tf32_fragments() -> Case {
     let (m, n, k) = (16, 8, 8);
     let kernel = Kernel::builder("mma_tf32_fragments").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major((m, k)));
-        let b = param_tensor::<f32>("b", Layout::col_major((n, k)));
-        let c_f32 = param_tensor::<f32>("c_f32", Layout::col_major((m, n)));
-        let c_tf32 = param_tensor::<f32>("c_tf32", Layout::col_major((m, n)));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major((m, k)));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major((n, k)));
+        let c_f32 = global_parameter_tensor::<f32>("c_f32", Layout::col_major((m, n)));
+        let c_tf32 = global_parameter_tensor::<f32>("c_tf32", Layout::col_major((m, n)));
         let mma = make_tiled_mma(MmaTF32Op::new((16, 8, 8)), Layout::col_major((1, 1, 1)));
-        let thr = mma.get_slice(lane_idx());
-        let (ta, tb) = (thr.partition_a(&a), thr.partition_b(&b));
-        let (fa, fb) = (thr.partition_fragment_a::<f32, _>(&a), thr.partition_fragment_b::<f32, _>(&b));
-        let (ga, gb) = (thr.partition_fragment_a::<TF32, _>(&a), thr.partition_fragment_b::<TF32, _>(&b));
+        let thr = mma.create_mma_thread_view(lane_idx());
+        let (ta, tb) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b));
+        let (fa, fb) = (thr.create_fragment_tensor_for_a::<f32, _>(&a), thr.create_fragment_tensor_for_b::<f32, _>(&b));
+        let (ga, gb) =
+            (thr.create_fragment_tensor_for_a::<TF32, _>(&a), thr.create_fragment_tensor_for_b::<TF32, _>(&b));
         for i in 0..fa.size() {
             fa.store(i, ta.load(i).to_tf32());
             ga.store(i, ta.load(i).to::<TF32>());
@@ -158,14 +159,14 @@ pub fn mma_tf32_fragments() -> Case {
             gb.store(i, tb.load(i).to::<TF32>());
         }
         for (out, use_tf32) in [(&c_f32, false), (&c_tf32, true)] {
-            let acc = thr.partition_fragment_c::<f32, _>(out);
+            let acc = thr.create_fragment_c::<f32, _>(out);
             acc.fill(0.0f32);
             if use_tf32 {
                 gemm(&mma, &acc, &ga, &gb, &acc);
             } else {
                 gemm(&mma, &acc, &fa, &fb, &acc);
             }
-            let tc = thr.partition_c(out);
+            let tc = thr.create_thread_view_c(out);
             for i in 0..acc.size() {
                 tc.store(i, acc.load(i));
             }
@@ -192,12 +193,12 @@ pub fn mma_tf32_fragments() -> Case {
 pub fn mixed_promotion() -> Case {
     const N: usize = 10;
     let kernel = Kernel::builder("mixed_promotion").block_dim([T as u32, 1, 1]).build(|| {
-        let ints = param_tensor::<i32>("ints", Layout::col_major(T));
-        let words = param_tensor::<u32>("words", Layout::col_major(T));
-        let halves = param_tensor::<F16>("halves", Layout::col_major(T));
-        let floats = param_tensor::<f32>("floats", Layout::col_major(T));
-        let out = param_tensor::<f64>("out", Layout::row_major((T, N)));
-        let flags = param_tensor::<bool>("flags", Layout::row_major((T, 3)));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major(T));
+        let words = global_parameter_tensor::<u32>("words", Layout::col_major(T));
+        let halves = global_parameter_tensor::<F16>("halves", Layout::col_major(T));
+        let floats = global_parameter_tensor::<f32>("floats", Layout::col_major(T));
+        let out = global_parameter_tensor::<f64>("out", Layout::row_major((T, N)));
+        let flags = global_parameter_tensor::<bool>("flags", Layout::row_major((T, 3)));
         let t = thread_idx().x;
         let (i, u, h, f) = (ints.load(t), words.load(t), halves.load(t), floats.load(t));
         let (s, c, l) = (i.to::<i16>(), u.to::<u8>(), i.to::<i64>() * 1000);
@@ -270,9 +271,9 @@ fn f32_bits_of(x: f64) -> u32 {
 pub fn fp8_conversions() -> Case {
     let kernel = Kernel::builder("fp8_conversions").block_dim([T as u32, 1, 1]).build(|| {
         let n = FP8_BLOCKS * T;
-        let bits = param_tensor::<u32>("bits", Layout::col_major(n));
-        let bytes = param_tensor::<u8>("bytes", Layout::col_major(n));
-        let out = param_tensor::<u32>("out", Layout::row_major((n, FP8_N)));
+        let bits = global_parameter_tensor::<u32>("bits", Layout::col_major(n));
+        let bytes = global_parameter_tensor::<u8>("bytes", Layout::col_major(n));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((n, FP8_N)));
         let g = block_idx().x * T as i32 + thread_idx().x;
         let x = with_specials(g, bits.load(g)).bitcast::<f32>();
         let byte = bytes.load(g);
@@ -382,7 +383,7 @@ const SWEEP_N: usize = 7;
 /// canonical `0x7fffffff`, as the simulator converts).
 pub fn fp8_f16_sweep() -> Case {
     let kernel = Kernel::builder("fp8_f16_sweep").block_dim([256, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::row_major((SWEEP_LANES, SWEEP_N)));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((SWEEP_LANES, SWEEP_N)));
         let g = block_idx().x * 256 + thread_idx().x;
         let h = g.to::<u16>().bitcast::<F16>();
         let byte = (g & 0xff).to::<u8>();
@@ -449,9 +450,9 @@ pub fn fp8_f16_sweep() -> Case {
 pub fn ue8m0_pairs() -> Case {
     const N: usize = 7;
     let kernel = Kernel::builder("ue8m0_pairs").block_dim([T as u32, 1, 1]).build(|| {
-        let bits = param_tensor::<u32>("bits", Layout::col_major(T));
-        let bytes = param_tensor::<u8>("bytes", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, N)));
+        let bits = global_parameter_tensor::<u32>("bits", Layout::col_major(T));
+        let bytes = global_parameter_tensor::<u8>("bytes", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, N)));
         let t = thread_idx().x;
         let x = with_specials(t, bits.load(t)).bitcast::<f32>();
         let (b, y) = (x.to::<BF16>(), (-x).to::<BF16>());
@@ -525,11 +526,11 @@ const I128_N: usize = 20;
 /// 128-bit buffers.
 pub fn int128_ops() -> Case {
     let kernel = Kernel::builder("int128_ops").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i128>("xs", Layout::col_major(T));
-        let ys = param_tensor::<i128>("ys", Layout::col_major(T));
-        let us = param_tensor::<u128>("us", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i128>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<i128>("ys", Layout::col_major(T));
+        let us = global_parameter_tensor::<u128>("us", Layout::col_major(T));
         let k = param_scalar::<i128>("k");
-        let out = param_tensor::<i128>("out", Layout::row_major((T, I128_N)));
+        let out = global_parameter_tensor::<i128>("out", Layout::row_major((T, I128_N)));
         let t = thread_idx().x;
         let (x, y) = (i128_input(t, xs.load(t), false), i128_input(t, ys.load(t), true));
         let u = us.load(t);
@@ -608,8 +609,8 @@ const I4_N: usize = 22;
 /// 4 bits, its comparisons and its promotion.
 pub fn int4_conversions() -> Case {
     let kernel = Kernel::builder("int4_conversions").block_dim([T as u32, 1, 1]).build(|| {
-        let ints = param_tensor::<i32>("ints", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, I4_N)));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, I4_N)));
         let t = thread_idx().x;
         // Every Int4 value, four times; and a partner from the input.
         let a: Int4 = (t - 8).to();

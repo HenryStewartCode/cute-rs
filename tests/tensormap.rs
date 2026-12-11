@@ -79,7 +79,7 @@ fn descriptor_functions_check_their_operands() {
         Kernel::build("bad_update_rank", || {
             let (atom, _) = load_atom();
             let d = param_ptr::<u64>("d");
-            let other = param_tensor::<F16>("other", Layout::new((4, 64, 128), (8192, 128, 1)));
+            let other = global_parameter_tensor::<F16>("other", Layout::new((4, 64, 128), (8192, 128, 1)));
             cpasync::update_tma_descriptor(&atom, &other, &d);
         });
     });
@@ -88,7 +88,7 @@ fn descriptor_functions_check_their_operands() {
         Kernel::build("bad_update_stride", || {
             let (atom, _) = load_atom();
             let d = param_ptr::<u64>("d");
-            let other = param_tensor::<F16>("other", Layout::new((64, 128), (1, 64)));
+            let other = global_parameter_tensor::<F16>("other", Layout::new((64, 128), (1, 64)));
             cpasync::update_tma_descriptor(&atom, &other, &d);
         });
     });

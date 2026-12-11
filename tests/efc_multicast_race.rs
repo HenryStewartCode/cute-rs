@@ -28,7 +28,7 @@ use cute_rs::pipeline::{
     PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition};
+use cute_rs::tcgen05::{Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, Repetition, TMEM_or_SMEM};
 use cute_rs::utils::LayoutEnum;
 use cute_rs::utils::sm100::{
     cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
@@ -88,16 +88,16 @@ fn pair_mcast_kernel(hazard: bool) -> Kernel {
         let tiler = (M, N, 64);
         let a = param_tensor_aligned::<F16>("a", Layout::new((M, K), (K, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((2 * N, K), (K, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((M, 2 * N), (2 * N, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((M, 2 * N), (2 * N, 1)));
         let mma = make_trivial_tiled_mma(
             DType::F16,
             DType::F16,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
-            CtaGroup::TWO,
+            MmaNumberOfBlocksInvolved::TWO,
             (M, N),
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
         let cluster = (2, 2, 1);
         let vmnk = Layout::col_major(cluster).tiled_divide(&Tree::Branch(vec![Tree::Leaf(Some(mma.thr_id().clone()))]));
@@ -148,10 +148,10 @@ fn pair_mcast_kernel(hazard: bool) -> Kernel {
         let v = rank % 2;
         let leader = v.eq(0);
         let pair_n = rank / 2;
-        let thr = mma.get_slice(v);
+        let thr = mma.create_mma_thread_view(v);
         let ga = local_tile_proj(&tma_a, tiler, (Int32::from(0), pair_n, ..), &[true, false, true]);
         let gb = local_tile_proj(&tma_b, tiler, (Int32::from(0), pair_n, ..), &[false, true, true]);
-        let (tcga, tcgb) = (thr.partition_a(&ga), thr.partition_b(&gb));
+        let (tcga, tcgb) = (thr.create_thread_view_a(&ga), thr.create_thread_view_b(&gb));
         let (tas, tag) = cpasync::tma_partition(
             &atom_a,
             coord(2),

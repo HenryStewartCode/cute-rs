@@ -82,8 +82,8 @@ pub fn build(group_count: usize, cached: bool) -> Kernel {
         let a = param_ptr::<F16>("a");
         let b = param_ptr::<F16>("b");
         let c = param_ptr::<f32>("c");
-        let shapes = param_tensor::<i32>("problem_shape_mnkl", Layout::row_major((group_count, 4)));
-        let offsets = param_tensor::<i32>("offsets", Layout::row_major((group_count, 3)));
+        let shapes = global_parameter_tensor::<i32>("problem_shape_mnkl", Layout::row_major((group_count, 4)));
+        let offsets = global_parameter_tensor::<i32>("offsets", Layout::row_major((group_count, 3)));
         let total = param_scalar::<i32>("total_tiles");
         let params = Groups::params(total);
         let mut sched = StaticPersistentGroupTileScheduler::create(
@@ -126,14 +126,17 @@ fn gemm_tile(a: &Tensor<F16>, b: &Tensor<F16>, c: &Tensor<f32>, tile_m: Int32, t
     let g_a = local_tile_proj(a, (BM, BN, BK), cta, &[true, false, true]);
     let g_b = local_tile_proj(b, (BM, BN, BK), cta, &[false, true, true]);
     let g_c = local_tile_proj(c, (BM, BN, BK), cta, &[true, true, false]);
-    let mma = make_tiled_mma(make_mma_atom(MmaOp::Sm80(MmaKind::M16N8K16F32F16)), Layout::col_major((2, 2, 1)));
-    let thr = mma.get_slice(tid);
-    let t_a = thr.partition_a(&g_a);
-    let t_b = thr.partition_b(&g_b);
-    let r_a = thr.partition_fragment_a::<F16, _>(&g_a.slice((.., .., 0)));
-    let r_b = thr.partition_fragment_b::<F16, _>(&g_b.slice((.., .., 0)));
-    let t_c = thr.partition_c(&g_c);
-    let acc = thr.partition_fragment_c::<f32, _>(&g_c);
+    let mma = make_tiled_mma(
+        make_mma_atom(MmaOp::Sm80_Pre_Hopper(PreHopperMmaKind::M16N8K16F32F16)),
+        Layout::col_major((2, 2, 1)),
+    );
+    let thr = mma.create_mma_thread_view(tid);
+    let t_a = thr.create_thread_view_a(&g_a);
+    let t_b = thr.create_thread_view_b(&g_b);
+    let r_a = thr.create_fragment_tensor_for_a::<F16, _>(&g_a.slice((.., .., 0)));
+    let r_b = thr.create_fragment_tensor_for_b::<F16, _>(&g_b.slice((.., .., 0)));
+    let t_c = thr.create_thread_view_c(&g_c);
+    let acc = thr.create_fragment_c::<f32, _>(&g_c);
     acc.fill(0.0);
     let acc = for_range_carry(0, k_tiles, 1, acc, |kt, acc| {
         autovec_copy(&t_a.slice((.., .., .., kt)), &r_a);
@@ -225,11 +228,11 @@ const MOE_STAGES: usize = 2;
 pub fn moe(group_count: usize) -> Kernel {
     Kernel::builder("moe_contiguous").block_dim([64, 1, 1]).target(Arch::Sm80).build(move || {
         let x = param_ptr::<f32>("x");
-        let w = param_tensor::<f32>("w", Layout::row_major((group_count, MOE_OUT, MOE_IN)));
+        let w = global_parameter_tensor::<f32>("w", Layout::row_major((group_count, MOE_OUT, MOE_IN)));
         let y = param_ptr::<f32>("y");
-        let cumsum = param_tensor::<i32>("cumsum", Layout::col_major(group_count + 1));
+        let cumsum = global_parameter_tensor::<i32>("cumsum", Layout::col_major(group_count + 1));
         // One record of 4 words per stage.
-        let s_info = make_smem_tensor::<i32>(Layout::col_major((4, MOE_STAGES)));
+        let s_info = make_shared_memory_tensor::<i32>(Layout::col_major((4, MOE_STAGES)));
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let pipeline = PipelineAsync::create(MOE_STAGES, warp, warp, PipelineAsyncOptions::default());
         let (producer, consumer) = pipeline.make_participants();

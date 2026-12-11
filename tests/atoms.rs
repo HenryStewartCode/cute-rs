@@ -9,7 +9,7 @@ fn values(l: &Layout) -> Vec<usize> {
 }
 
 fn single_warp_mma() -> TiledMma {
-    make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major(1))
+    make_tiled_mma(PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major(1))
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn retile_follows_the_copy_value_order() {
     assert_eq!(r.size(), 8);
     assert_eq!(values(r.layout()), (0..8).collect::<Vec<_>>());
     // The same fragment stored row by row: value `w` is slot `4 * (w % 2) + w / 2`.
-    let frag = make_fragment_with_layout::<F16>(Layout::new((2, 4), (4, 1)));
+    let frag = make_register_fragment_with_layout::<F16>(Layout::new((2, 4), (4, 1)));
     assert_eq!(values(tiled.retile(&frag).layout()), vec![0, 4, 1, 5, 2, 6, 3, 7]);
 
     // An MMA fragment retiled for the ldmatrix copy built from the same MMA

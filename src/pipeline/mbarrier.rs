@@ -282,8 +282,8 @@ impl MbarrierArray {
                     panic!("cute: MbarrierArray::arrive: a TCGen05Mma arrival needs a CtaGroup (cta_group is None)")
                 });
                 let group = match group {
-                    CtaGroup::One => crate::nvgpu::tcgen05::CtaGroup::ONE,
-                    CtaGroup::Two => crate::nvgpu::tcgen05::CtaGroup::TWO,
+                    CtaGroup::One => crate::nvgpu::tcgen05::MmaNumberOfBlocksInvolved::ONE,
+                    CtaGroup::Two => crate::nvgpu::tcgen05::MmaNumberOfBlocksInvolved::TWO,
                 };
                 let mask = dst.map(|d| d.to::<i16>());
                 if_(elect_one(), || crate::nvgpu::tcgen05::commit(&bar, mask, group));

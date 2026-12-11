@@ -119,15 +119,15 @@ fn tensor_spec_text_and_isinstance() {
     assert_eq!(d.to_string(), "Tensor<f16, (?{div=4},8), (8,1)>");
     assert_eq!(d.layout_string(), "(?{div=4},8):(8,1)");
     let _ = Kernel::build("isinstance", || {
-        let t = param_tensor::<F16>("t", &d);
+        let t = global_parameter_tensor::<F16>("t", &d);
         assert!(d.isinstance(&t));
-        assert!(!s.isinstance(&param_tensor::<f32>("u", Layout::col_major(8))));
-        assert!(s.isinstance(&param_tensor::<f32>("v", Layout::col_major((16,)))));
+        assert!(!s.isinstance(&global_parameter_tensor::<f32>("u", Layout::col_major(8))));
+        assert!(s.isinstance(&global_parameter_tensor::<f32>("v", Layout::col_major((16,)))));
         // A runtime extent with less divisibility, or a static one, is not of the type.
         let m = param_extent("m", 2);
-        assert!(!d.isinstance(&param_tensor::<F16>("w", Layout::new((m, 8), (8, 1)))));
-        assert!(d.isinstance(&param_tensor::<F16>("x", Layout::new((m * 2, 8), (8, 1)))));
-        assert!(!d.isinstance(&param_tensor::<F16>("y", Layout::new((4, 8), (8, 1)))));
+        assert!(!d.isinstance(&global_parameter_tensor::<F16>("w", Layout::new((m, 8), (8, 1)))));
+        assert!(d.isinstance(&global_parameter_tensor::<F16>("x", Layout::new((m * 2, 8), (8, 1)))));
+        assert!(!d.isinstance(&global_parameter_tensor::<F16>("y", Layout::new((4, 8), (8, 1)))));
         assert!(!TensorSpec::new::<f32>((n, 8), (8, 1)).isinstance(&t));
     });
 }
@@ -139,7 +139,7 @@ fn layouts_shapes_and_composed_layouts_as_parameters() {
     let (m, n) = (sym_int32(1, None), sym_int32(2, None));
     let compact = LayoutSpec::col_major((m, 4));
     let composed = ComposedSpec {
-        inner: Inner::Swizzle(Swizzle::new(2, 2, 3)),
+        inner: LayoutOrSwizzle::Swizzle(Swizzle::new(2, 2, 3)),
         offset: n.into(),
         outer: LayoutSpec::new((8, n), (n, 1)),
     };
@@ -157,9 +157,9 @@ fn layouts_shapes_and_composed_layouts_as_parameters() {
     );
     assert_eq!(k.param_names(), ["arg0_shape_0", "arg1_offset", "arg2"]);
     let host_c = ComposedLayout {
-        inner: Inner::Swizzle(Swizzle::new(2, 2, 3)),
-        offset: Tree::Leaf(IndexExpr::Static(6)),
-        outer: Layout::new((8, 6), (6, 1)),
+        second_transformation_layout_or_swizzle: LayoutOrSwizzle::Swizzle(Swizzle::new(2, 2, 3)),
+        intermediate_offset: Tree::Leaf(IndexExpr::Static(6)),
+        first_layout: Layout::new((8, 6), (6, 1)),
     };
     let mut host = (Layout::col_major((5, 4)), host_c.clone(), KernelArg::buffer(&[0i32; 32]));
     k.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut host).unwrap();
@@ -175,7 +175,7 @@ fn layouts_shapes_and_composed_layouts_as_parameters() {
     assert!(e.message.contains("compact column-major"), "{e}");
     // The swizzle is part of the type.
     bad.0 = Layout::col_major((5, 4));
-    bad.1.inner = Inner::Swizzle(Swizzle::new(3, 2, 3));
+    bad.1.second_transformation_layout_or_swizzle = LayoutOrSwizzle::Swizzle(Swizzle::new(3, 2, 3));
     assert!(k.simulate(cfg(), &mut bad).unwrap_err().message.contains("inner function"));
     // Shapes and coordinates: `param_shape` on its own.
     let _ = Kernel::build("shape_param", || {

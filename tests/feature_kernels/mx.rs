@@ -18,14 +18,14 @@ const FP6_ROW: usize = 16;
 /// FP6x4 units copied as one 96-bit group and unpacked into their lanes.
 pub fn mx_storage() -> Case {
     let kernel = Kernel::builder("mx_storage").block_dim([T as u32, 1, 1]).build(|| {
-        let fp4 = param_tensor::<F4E2M1FN>("fp4", Layout::row_major((T, FP4_ROW)));
-        let fp6 = param_tensor::<F6E2M3FN>("fp6", Layout::row_major((T, FP6_ROW)));
-        let fp6b = param_tensor::<F6E3M2FN>("fp6b", Layout::row_major((T, FP6_ROW)));
-        let fp4_out = param_tensor::<F4E2M1FN>("fp4_out", Layout::row_major((T, FP4_ROW)));
-        let fp6_out = param_tensor::<F6E2M3FN>("fp6_out", Layout::row_major((T, FP6_ROW)));
-        let decoded = param_tensor::<f32>("decoded", Layout::row_major((T, FP4_ROW + 3 * FP6_ROW)));
-        let x2_out = param_tensor::<F4E2M1FNx2>("x2_out", Layout::row_major((T, 2)));
-        let x4_out = param_tensor::<F6E2M3FNx4>("x4_out", Layout::row_major((T, 4)));
+        let fp4 = global_parameter_tensor::<F4E2M1FN>("fp4", Layout::row_major((T, FP4_ROW)));
+        let fp6 = global_parameter_tensor::<F6E2M3FN>("fp6", Layout::row_major((T, FP6_ROW)));
+        let fp6b = global_parameter_tensor::<F6E3M2FN>("fp6b", Layout::row_major((T, FP6_ROW)));
+        let fp4_out = global_parameter_tensor::<F4E2M1FN>("fp4_out", Layout::row_major((T, FP4_ROW)));
+        let fp6_out = global_parameter_tensor::<F6E2M3FN>("fp6_out", Layout::row_major((T, FP6_ROW)));
+        let decoded = global_parameter_tensor::<f32>("decoded", Layout::row_major((T, FP4_ROW + 3 * FP6_ROW)));
+        let x2_out = global_parameter_tensor::<F4E2M1FNx2>("x2_out", Layout::row_major((T, 2)));
+        let x4_out = global_parameter_tensor::<F6E2M3FNx4>("x4_out", Layout::row_major((T, 4)));
         let t = thread_idx().x;
         fn row<E>(x: &Tensor<E>, t: Int32) -> Tensor<E> {
             x.slice((t, ..))
@@ -108,11 +108,11 @@ fn pair_inputs(x: f32) -> [[f32; 2]; 4] {
 /// `cvt_f4e2m1_f16`, `cvt_f6x2_to_f16x2`).
 pub fn mx_conversions() -> Case {
     let kernel = Kernel::builder("mx_conversions").block_dim([T as u32, 1, 1]).build(|| {
-        let bits = param_tensor::<u32>("bits", Layout::col_major(T));
-        let fp4 = param_tensor::<F4E2M1FN>("fp4", Layout::row_major((T, 16)));
-        let e2m3 = param_tensor::<F6E2M3FN>("e2m3", Layout::row_major((T, 16)));
-        let e3m2 = param_tensor::<F6E3M2FN>("e3m2", Layout::row_major((T, 16)));
-        let halves = param_tensor::<F16>("halves", Layout::row_major((T, HALVES)));
+        let bits = global_parameter_tensor::<u32>("bits", Layout::col_major(T));
+        let fp4 = global_parameter_tensor::<F4E2M1FN>("fp4", Layout::row_major((T, 16)));
+        let e2m3 = global_parameter_tensor::<F6E2M3FN>("e2m3", Layout::row_major((T, 16)));
+        let e3m2 = global_parameter_tensor::<F6E3M2FN>("e3m2", Layout::row_major((T, 16)));
+        let halves = global_parameter_tensor::<F16>("halves", Layout::row_major((T, HALVES)));
         let t = thread_idx().x;
         let x = with_specials(t, bits.load(t)).bitcast::<f32>();
         let inputs = [[x, -x], [x * 0.25f32, x * 4.0f32], [x * 3.0f32, -x * 0.5f32], [-x * 16.0f32, x * 0.0625f32]];

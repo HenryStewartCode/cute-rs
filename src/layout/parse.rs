@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::basis::{BasisScale, Ratio, ScaledBasis, StrideLeaf};
 use super::index::IndexExpr;
 use super::layout::{Layout, Shape, Stride};
-use super::swizzle::{ComposedLayout, Inner, Swizzle};
+use super::swizzle::{ComposedLayout, LayoutOrSwizzle, Swizzle};
 use super::tree::{IntTuple, Tree};
 use crate::ir::ValueId;
 
@@ -366,19 +366,27 @@ impl FromStr for ComposedLayout {
     /// (2,3):(1@0,1@1)`. The offset is a tuple that may hold `?`.
     fn from_str(s: &str) -> Result<ComposedLayout, ParseLayoutError> {
         let mut p = Parser::new(s);
-        let inner = if p.peek() == Some(b'S') { Inner::Swizzle(p.swizzle()?) } else { Inner::Layout(p.layout()?) };
+        let inner = if p.peek() == Some(b'S') {
+            LayoutOrSwizzle::Swizzle(p.swizzle()?)
+        } else {
+            LayoutOrSwizzle::Layout(p.layout()?)
+        };
         p.expect(b'o')?;
         let offset = p.shape()?;
         p.expect(b'o')?;
         let outer_at = p.pos;
         let outer = p.layout()?;
         p.finish()?;
-        if let Inner::Swizzle(sw) = &inner
+        if let LayoutOrSwizzle::Swizzle(sw) = &inner
             && (outer.has_scaled_basis() || offset.as_leaf().is_none())
         {
             p.pos = outer_at;
             return Err(p.error(format!("invalid composition {sw} o {offset} o {outer}")));
         }
-        Ok(ComposedLayout { inner, offset, outer })
+        Ok(ComposedLayout {
+            second_transformation_layout_or_swizzle: inner,
+            intermediate_offset: offset,
+            first_layout: outer,
+        })
     }
 }

@@ -141,8 +141,8 @@ fn run(xs: &[f32], fast: bool) -> Vec<f32> {
     const BLOCK: usize = 128;
     let n = xs.len();
     let kernel = Kernel::builder(format!("erf_f32_{fast}")).block_dim([BLOCK as u32, 1, 1]).build(move || {
-        let x = param_tensor::<f32>("x", Layout::col_major(n));
-        let y = param_tensor::<f32>("y", Layout::col_major(n));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(n));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(n));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || y.store(i, math::erf(x.load(i), fast)));
     });

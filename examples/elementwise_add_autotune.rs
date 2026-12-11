@@ -123,13 +123,17 @@ pub fn kernel(cfg: TileConfig) -> TypedKernel<AddParams> {
 
             let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: cfg.copy_bits });
             let tiled_copy = make_tiled_copy_tv(&atom, &thr_layout, &val_layout);
-            let thr = tiled_copy.get_slice(tidx);
-            let (thr_a, thr_b, thr_c) = (thr.partition_s(&blk_a), thr.partition_s(&blk_b), thr.partition_d(&blk_c));
+            let thr = tiled_copy.copy_thread_view(tidx);
+            let (thr_a, thr_b, thr_c) = (
+                thr.create_source_view_for_thread(&blk_a),
+                thr.create_source_view_for_thread(&blk_b),
+                thr.create_destination_view_for_thread(&blk_c),
+            );
             let frg_a = make_fragment_like::<f32, _>(&thr_a);
             let frg_b = make_fragment_like::<f32, _>(&thr_b);
             let frg_c = make_fragment_like::<f32, _>(&thr_c);
 
-            let thr_crd = thr.partition_s(&blk_crd);
+            let thr_crd = thr.create_source_view_for_thread(&blk_crd);
             let frg_pred = make_fragment::<bool>(thr_crd.shape().clone());
             for i in 0..frg_pred.size() {
                 frg_pred.store(i, elem_less(thr_crd.coord(i), shape.clone()));

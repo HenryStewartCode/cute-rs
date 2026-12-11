@@ -191,8 +191,8 @@ fn cute_promotion_examples() {
 fn mixed_arithmetic_types_and_values() {
     fn same<T>(_: &T, _: &T) {}
     let kernel = Kernel::build("mixed", || {
-        let out = param_tensor::<f64>("out", Layout::col_major(16));
-        let flags = param_tensor::<bool>("flags", Layout::col_major(4));
+        let out = global_parameter_tensor::<f64>("out", Layout::col_major(16));
+        let flags = global_parameter_tensor::<bool>("flags", Layout::col_major(4));
         let i: Int32 = Int32::constant(-7);
         let u: Uint32 = Uint32::constant(5);
         let h: Float16 = Float16::constant(F16::from_f32(1.5));
@@ -255,9 +255,9 @@ fn mixed_arithmetic_types_and_values() {
 #[test]
 fn boolean_conversions_on_the_simulator() {
     let kernel = Kernel::build("to_bool", || {
-        let fs = param_tensor::<f32>("fs", Layout::col_major(8));
-        let is = param_tensor::<i32>("is", Layout::col_major(8));
-        let out = param_tensor::<bool>("out", Layout::col_major((8, 6)));
+        let fs = global_parameter_tensor::<f32>("fs", Layout::col_major(8));
+        let is = global_parameter_tensor::<i32>("is", Layout::col_major(8));
+        let out = global_parameter_tensor::<bool>("out", Layout::col_major((8, 6)));
         let t = thread_idx().x;
         let (f, i) = (fs.load(t), is.load(t));
         out.store((t, 0), f.to::<bool>());
@@ -504,7 +504,7 @@ fn host_fp8_conversions_saturate() {
 fn fp8_promotes_with_wider_types() {
     fn same<T>(_: &T, _: &T) {}
     let kernel = Kernel::build("fp8_promotion", || {
-        let out = param_tensor::<f32>("out", Layout::col_major(4));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(4));
         let a = Value::constant(F8E4M3FN::from_f32(1.5));
         let b = Value::constant(F8E5M2::from_f32(-3.0));
         let h = Float16::constant(F16::from_f32(0.25));
@@ -541,7 +541,7 @@ fn sub_byte_kernel_args_round_trip() {
     // A byte buffer reads as Int4 too.
     assert_eq!(KernelArg::buffer(&[0x7fu8]).to_vec::<I4>(), vec![I4::new(-1), I4::new(7)]);
     let kernel = Kernel::build("int4_param", || {
-        let p = param_tensor::<I4>("p", Layout::col_major(19));
+        let p = global_parameter_tensor::<I4>("p", Layout::col_major(19));
         assert_eq!(p.size(), 19);
     });
     let decl = kernel.ir().buffer(cute_rs::ir::BufferId(0));

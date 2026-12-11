@@ -48,7 +48,7 @@ fn dynamic_shared_memory_misuse() {
     });
     assert!(msg.contains("kernel name \"__cute_dynamic_smem\" is reserved"), "{msg}");
     let aggr = Kernel::build("aggr", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         out.store(thread_idx().x, aggr_smem_size());
     });
     let e = cute_rs::validate::check_target(aggr.ir(), Arch::Sm89).unwrap_err();
@@ -56,7 +56,7 @@ fn dynamic_shared_memory_misuse() {
     assert!(e.to_string().contains("tests/diagnostics/memory_model.rs"), "{e}");
     assert_eq!(cute_rs::validate::check_target(aggr.ir(), Arch::Sm90).unwrap(), 81, "%aggr_smem_size needs PTX 8.1");
     let sizes = Kernel::build("sizes", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         out.store(thread_idx().x, dynamic_smem_size() + get_dyn_smem_size() + total_smem_size());
     });
     assert_eq!(cute_rs::validate::check_target(sizes.ir(), Arch::Sm80).unwrap(), 70);
@@ -99,12 +99,12 @@ enum Track {
 /// arrivals track them (`cp_async_mbarrier_arrive_noinc`); warp 1 waits on it and reads them.
 fn tracked_handoff(mode: Track) -> Kernel {
     Kernel::builder("tracked_handoff").block_dim([96, 1, 1]).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(128));
-        let out = param_tensor::<u32>("out", Layout::col_major(96 * 4));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(96 * 4));
         let t = thread_idx().x;
         let lane = t % 32;
         let bar = alloc_smem::<u64>(1, 8);
-        let data = make_smem_tensor::<u32>(Layout::col_major(128));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         let count = match mode {
             Track::CountTooSmall => 16,
             Track::OnlyTxLeft => 1,
@@ -112,7 +112,7 @@ fn tracked_handoff(mode: Track) -> Kernel {
         };
         // Warp 2's own copies, and the mbarrier that tracks them.
         let own = (mode == Track::WaitGroupReader)
-            .then(|| (make_smem_tensor::<u32>(Layout::col_major(128)), alloc_smem::<u64>(1, 8)));
+            .then(|| (make_shared_memory_tensor::<u32>(Layout::col_major(128)), alloc_smem::<u64>(1, 8)));
         let flag = (mode == Track::OrdinaryStoreNotReleased).then(|| alloc_smem::<u32>(1, 4));
         if_(t.eq(0), || {
             mbarrier_init(&bar, count);
@@ -138,8 +138,8 @@ fn tracked_handoff(mode: Track) -> Kernel {
                 if let Some(flag) = &flag {
                     flag.store(7u32);
                 }
-                let thr = tiled.get_slice(lane);
-                copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&data));
+                let thr = tiled.copy_thread_view(lane);
+                copy(&tiled, &thr.create_source_view_for_thread(&src), &thr.create_destination_view_for_thread(&data));
                 if matches!(mode, Track::WaitGroupAfterPhase | Track::WaitGroupThenBarrier) {
                     cp_async_commit_group();
                 }
@@ -178,8 +178,12 @@ fn tracked_handoff(mode: Track) -> Kernel {
                 }
                 if let Some((own_data, own_bar)) = &own {
                     if_(warp_idx().eq(2), || {
-                        let thr = tiled.get_slice(lane);
-                        copy(&tiled, &thr.partition_s(&src), &thr.partition_d(own_data));
+                        let thr = tiled.copy_thread_view(lane);
+                        copy(
+                            &tiled,
+                            &thr.create_source_view_for_thread(&src),
+                            &thr.create_destination_view_for_thread(own_data),
+                        );
                         cp_async_commit_group();
                         cp_async_mbarrier_arrive_noinc(own_bar);
                         cp_async_wait_group(0);
@@ -313,7 +317,7 @@ enum RegionBug {
 /// word, and after a barrier reads the other warp's and stores again.
 fn region_exchange(bug: RegionBug) -> Kernel {
     Kernel::builder("region_exchange").block_dim([64, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let region = make_tensor(&get_dyn_smem::<u32>(None), Layout::col_major(64));
         if bug == RegionBug::Uninitialised {
@@ -413,11 +417,11 @@ enum Flag {
 /// in between.
 fn flag_handoff(mode: Flag, global_flag: bool) -> Kernel {
     Kernel::builder("flag_handoff").block_dim([96, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(96));
-        let gflag = param_tensor::<u32>("gflag", Layout::col_major(1));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(96));
+        let gflag = global_parameter_tensor::<u32>("gflag", Layout::col_major(1));
         let sflag = alloc_smem::<u32>(1, 4);
         let flag = if global_flag { gflag.ptr() } else { sflag };
-        let data = make_smem_tensor::<u32>(Layout::col_major(32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         let lane = t % 32;
         let cta = Some(MemoryScope::Cta);
@@ -521,7 +525,7 @@ fn flags_order_data_through_release_and_acquire() {
 fn strong_accesses_race_only_with_plain_ones() {
     let kernel = |plain_second: bool, atomic: bool| {
         Kernel::builder("strong").block_dim([64, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
             let cell = alloc_smem::<u32>(1, 4);
             let t = thread_idx().x;
             let relaxed =
@@ -578,7 +582,7 @@ fn access_misuse(f: impl Fn(&Ptr<u32>, &Ptr<u32>)) -> (String, u32) {
     let line = std::panic::Location::caller().line();
     let msg = build_panic(move || {
         Kernel::builder("access_misuse").block_dim([32, 1, 1]).build(|| {
-            let g = param_tensor::<u32>("g", Layout::col_major(64));
+            let g = global_parameter_tensor::<u32>("g", Layout::col_major(64));
             let s = alloc_smem::<u32>(64, 16);
             f(&g.ptr(), &s);
         });
@@ -739,7 +743,7 @@ fn memory_attributes_follow_ptx_rules() {
     // A Boolean or per-thread memory takes plain accesses only.
     let msg = build_panic(|| {
         Kernel::build("bool_flag", || {
-            let b = param_tensor::<bool>("b", Layout::col_major(4));
+            let b = global_parameter_tensor::<bool>("b", Layout::col_major(4));
             discard(load(&b.ptr(), lo(Relaxed)));
         });
     });
@@ -789,7 +793,7 @@ fn memory_attribute_target_requirements() {
     use cute_rs::validate::check_target;
     let kernel = |opts: LoadOptions| {
         Kernel::build("attribute_target", move || {
-            let g = param_tensor::<u32>("g", Layout::col_major(64));
+            let g = global_parameter_tensor::<u32>("g", Layout::col_major(64));
             let v = load(&g.ptr(), opts);
             g.store(1, v);
         })
@@ -885,8 +889,8 @@ fn global_copy_atom_misuse() {
     let copy_misuse = |which: u32| {
         build_panic(move || {
             Kernel::builder("copy_misuse").block_dim([32, 1, 1]).build(|| {
-                let g = param_tensor::<f32>("g", Layout::col_major(32 * 4));
-                let s = make_smem_tensor::<f32>(Layout::col_major(32 * 4));
+                let g = global_parameter_tensor::<f32>("g", Layout::col_major(32 * 4));
+                let s = make_shared_memory_tensor::<f32>(Layout::col_major(32 * 4));
                 let t = thread_idx().x;
                 let part = |x: &Tensor<f32>| local_tile(x, 4, t);
                 let frag = make_fragment::<f32>(4);
@@ -924,7 +928,7 @@ fn global_copy_atom_misuse() {
     }
     // Cluster scope needs sm_90.
     let kernel = Kernel::builder("cluster_atom").block_dim([32, 1, 1]).build(|| {
-        let g = param_tensor::<f32>("g", Layout::col_major(32 * 4));
+        let g = global_parameter_tensor::<f32>("g", Layout::col_major(32 * 4));
         let t = thread_idx().x;
         let attrs =
             G2RAttrs { memory_order: MemoryOrder::Relaxed, memory_scope: MemoryScope::Cluster, ..G2RAttrs::default() };
@@ -951,8 +955,8 @@ fn non_coherent_loads_of_written_memory() {
     }
     let kernel = |order: Order| {
         Kernel::builder("nc_written").block_dim([32, 1, 1]).build(move || {
-            let x = param_tensor::<u32>("x", Layout::col_major(256));
-            let out = param_tensor::<u32>("out", Layout::col_major(64));
+            let x = global_parameter_tensor::<u32>("x", Layout::col_major(256));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
             let t = thread_idx().x;
             let b = block_idx().x;
             let constant = LoadOptions { sem: MemoryOrder::Constant, ..Default::default() };
@@ -1008,9 +1012,9 @@ fn non_coherent_loads_of_written_memory() {
 fn copy_atom_orders_order_data() {
     let handoff = |store: MemoryOrder, load: MemoryOrder| {
         Kernel::builder("atom_handoff").block_dim([64, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(64));
-            let flag = param_tensor::<u32>("flag", Layout::col_major(1));
-            let data = make_smem_tensor::<u32>(Layout::col_major(32));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
+            let flag = global_parameter_tensor::<u32>("flag", Layout::col_major(1));
+            let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
             let t = thread_idx().x;
             let lane = t % 32;
             let gpu = MemoryScope::Gpu;
@@ -1101,7 +1105,7 @@ enum Mixed {
 /// Two warps access an 8-byte shared cell, with no barrier between them.
 fn mixed_sizes(mode: Mixed) -> Kernel {
     Kernel::builder("mixed_sizes").block_dim([64, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let cell = alloc_smem::<u64>(1, 8);
         let word = cell.cast::<u32>();
         let t = thread_idx().x;
@@ -1208,11 +1212,11 @@ fn strong_accesses_of_different_sizes_race() {
 /// byte 2 of the flag with a 1-byte acquire and then reads the data.
 fn byte_flag_handoff(vector_release: bool, global_flag: bool) -> Kernel {
     Kernel::builder("byte_flag").block_dim([64, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
-        let gflag = param_tensor::<u32>("gflag", Layout::col_major(1));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
+        let gflag = global_parameter_tensor::<u32>("gflag", Layout::col_major(1));
         let sflag = alloc_smem::<u32>(1, 4);
         let flag = if global_flag { gflag.ptr() } else { sflag };
-        let data = make_smem_tensor::<u32>(Layout::col_major(32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         let lane = t % 32;
         let cta = Some(MemoryScope::Cta);
@@ -1269,7 +1273,7 @@ fn accesses_need_a_buffer_aligned_to_their_size() {
     let build = |which: u32| {
         build_panic(move || {
             Kernel::builder("aligned").block_dim([32, 1, 1]).build(|| {
-                let g = param_tensor::<u32>("g", Layout::col_major(128));
+                let g = global_parameter_tensor::<u32>("g", Layout::col_major(128));
                 let first = alloc_smem::<u32>(1, 4);
                 let words = alloc_smem::<u32>(4, 4);
                 let t = thread_idx().x;
@@ -1295,7 +1299,11 @@ fn accesses_need_a_buffer_aligned_to_their_size() {
                         let atom = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false });
                         let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((8, 4)), &Layout::row_major((4, 2)));
                         let frag = make_fragment::<F16>((2, 4));
-                        copy(&tiled, &tiled.get_slice(t).partition_s(&halves), &tiled.retile(&frag));
+                        copy(
+                            &tiled,
+                            &tiled.copy_thread_view(t).create_source_view_for_thread(&halves),
+                            &tiled.retile(&frag),
+                        );
                     }
                 }
             });
@@ -1320,7 +1328,7 @@ fn accesses_need_a_buffer_aligned_to_their_size() {
     }
     // Declared aligned to the vector, the load is fine.
     let kernel = Kernel::builder("aligned_ok").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let first = alloc_smem::<u32>(1, 4);
         let words = alloc_smem::<u32>(4, 16);
         let t = thread_idx().x;
@@ -1342,14 +1350,14 @@ fn accesses_need_a_buffer_aligned_to_their_size() {
 fn vectors_of_no_elements_are_rejected() {
     let msg = build_panic(|| {
         Kernel::build("empty_load", || {
-            let g = param_tensor::<u32>("g", Layout::col_major(4));
+            let g = global_parameter_tensor::<u32>("g", Layout::col_major(4));
             let [] = load_vector::<u32, 0>(&g.ptr(), LoadOptions::default());
         });
     });
     assert!(msg.contains("cute: load_vector of 0 elements: a load or store moves at least one element"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("empty_store", || {
-            let g = param_tensor::<u32>("g", Layout::col_major(4));
+            let g = global_parameter_tensor::<u32>("g", Layout::col_major(4));
             store_vector::<u32, 0>(&g.ptr(), [], StoreOptions::default());
         });
     });
@@ -1361,7 +1369,7 @@ fn vectors_of_no_elements_are_rejected() {
 /// `atomic_exch`, the critical section inside the loop that tries for it.
 fn spin_lock(take: MemoryOrder) -> Kernel {
     Kernel::builder("spin_lock").block_dim([128, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(1));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(1));
         let lock = alloc_smem::<u32>(1, 4);
         let count = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
@@ -1416,9 +1424,9 @@ fn spin_lock_needs_an_acquire() {
 fn release_atomics_head_release_sequences() {
     let kernel = |publish: MemoryOrder, observe: MemoryOrder| {
         Kernel::builder("release_sequence").block_dim([96, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(96));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(96));
             let flag = alloc_smem::<u32>(1, 4);
-            let data = make_smem_tensor::<u32>(Layout::col_major(32));
+            let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
             let t = thread_idx().x;
             let lane = t % 32;
             if_(t.eq(0), || flag.store(0u32));
@@ -1460,7 +1468,7 @@ fn release_atomics_head_release_sequences() {
 fn reductions_race_only_with_plain_accesses() {
     let kernel = |plain: bool| {
         Kernel::builder("red_race").block_dim([64, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(1));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(1));
             let cell = alloc_smem::<u32>(1, 4);
             let t = thread_idx().x;
             if_(t.eq(0), || cell.store(0u32));
@@ -1493,8 +1501,8 @@ fn atomic_misuse() {
     use cute_rs::validate::check_target;
     let red_kernel = |f: fn(&Ptr<u32>, &Ptr<f32>)| {
         Kernel::builder("red_misuse").block_dim([32, 1, 1]).build(move || {
-            let g = param_tensor::<u32>("g", Layout::col_major(4));
-            let h = param_tensor::<f32>("f", Layout::col_major(4));
+            let g = global_parameter_tensor::<u32>("g", Layout::col_major(4));
+            let h = global_parameter_tensor::<f32>("f", Layout::col_major(4));
             f(&g.ptr(), &h.ptr());
         })
     };
@@ -1542,14 +1550,14 @@ fn atomic_misuse() {
     assert!(e.to_string().contains("tests/diagnostics/memory_model.rs"), "{e}");
     assert_eq!(check_target(cluster.ir(), Arch::Sm90).unwrap(), 78);
     let bf16 = Kernel::builder("bf16_atomic").block_dim([32, 1, 1]).build(|| {
-        let h = param_tensor::<BF16>("h", Layout::col_major(2));
+        let h = global_parameter_tensor::<BF16>("h", Layout::col_major(2));
         let _ = atomic_add(&h.ptr(), BF16::from_f32(1.0));
     });
     let e = check_target(bf16.ir(), Arch::Sm80).unwrap_err();
     assert!(e.message.contains("a BFloat16 atomic add"), "{e}");
     // umin on s32 compares unsigned: -1 is the largest value.
     let umin = Kernel::builder("umin").block_dim([32, 1, 1]).build(|| {
-        let g = param_tensor::<i32>("g", Layout::col_major(1));
+        let g = global_parameter_tensor::<i32>("g", Layout::col_major(1));
         let t = thread_idx().x;
         red(&g.ptr(), select(t.eq(0), -1, 7), RedOp::Umin, AtomicType::S32, AtomicOptions::default());
     });
@@ -1566,9 +1574,9 @@ fn atomic_misuse() {
 fn reductions_do_not_acquire() {
     let kernel = |use_red: bool| {
         Kernel::builder("red_acquire").block_dim([64, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
             let flag = alloc_smem::<u32>(1, 4);
-            let data = make_smem_tensor::<u32>(Layout::col_major(32));
+            let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
             let t = thread_idx().x;
             let lane = t % 32;
             let cta = |sem| AtomicOptions::new(sem, MemoryScope::Cta);

@@ -35,7 +35,7 @@ use super::tmem::TMEM_COLUMNS;
 use super::umma::UmmaFlight;
 use super::{AsyncOp, AsyncRead, Machine, R, Trigger, smem_place};
 use crate::ir::{BufferId, Inst, Op, TmemCpShape};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaOperandMap};
 use crate::tensor::AddressSpace;
 
@@ -158,8 +158,9 @@ impl<'a> Machine<'a> {
                 ));
             }
         }
-        let map = UmmaOperandMap::new(desc, UmmaDescEncoding::Sm100, OperandMajorMode::K, 32, shape.rows(), words)
-            .map_err(|why| {
+        let map =
+            UmmaOperandMap::new(desc, UmmaDescEncoding::Sm100, MN_Major_Or_K_Major::K_Major, 32, shape.rows(), words)
+                .map_err(|why| {
                 self.err(format!("{name}: the descriptor {desc:#018x} cannot be read: {why}"), Some(base))
             })?;
         let mut ranges: Vec<(usize, BufferId, Range<usize>)> = Vec::new();

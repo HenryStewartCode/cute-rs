@@ -277,14 +277,14 @@ pub fn build<T: ReduceDtype>(row_tiles: usize, items_per_lane: usize, op: Reduce
     let need_smem_reduction = T::SMEM_MINMAX && op != ReduceOp::Add;
     let name = format!("block_smem_reduce_{}_{}", T::NAME, op.name());
     Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).build(move || {
-        let src = param_tensor::<T>("src", Layout::row_major((rows, row_width)));
-        let out = param_tensor::<T>("out", Layout::col_major(rows));
+        let src = global_parameter_tensor::<T>("src", Layout::row_major((rows, row_width)));
+        let out = global_parameter_tensor::<T>("out", Layout::col_major(rows));
         let row_tile = block_idx().x;
         let tx = thread_idx().x;
         let warp_idx = tx / WARP_SIZE as i32;
         let lane_idx = tx % WARP_SIZE as i32;
         let smem_buf_elems = if need_smem_reduction { ROWS_PER_CTA * NUM_WARPS } else { ROWS_PER_CTA };
-        let smem_buf = make_smem_tensor::<T>(Layout::col_major(smem_buf_elems));
+        let smem_buf = make_shared_memory_tensor::<T>(Layout::col_major(smem_buf_elems));
         let row_base = row_tile * ROWS_PER_CTA as i32;
         if !need_smem_reduction {
             if_(tx.lt(ROWS_PER_CTA as i32), || smem_buf.store(tx, T::identity(op)));

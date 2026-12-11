@@ -37,13 +37,15 @@ use std::panic::Location;
 
 use crate::atom::copy::{CopyAtom, CopyOp};
 use crate::builder::{self, user_panic};
-use crate::cpasync::{CtaGroup, TmaOpMode};
+use crate::cpasync::{MmaNumberOfBlocksInvolved, TmaOpMode};
 use crate::ir::{DType, Param};
 use crate::layout::{
     ComposedLayout, Coord, IndexExpr, Layout, ScaledBasis, Shape, Stride, StrideLeaf, Swizzle, Tileable, Tiler, Tree,
     make_identity_layout,
 };
-use crate::tensor::{Engine, Ident, SmemLayout, Tensor, TensorInner, domain_offset_non_negative, make_coord_tensor};
+use crate::tensor::{
+    Ident, SmemLayout, SwizzlingOptions, Tensor, TensorStorageKind, domain_offset_non_negative, make_coord_tensor,
+};
 use crate::tma::{MAX_BOX_DIM, MAX_RANK, TensorMapSwizzle, TmaDescSpec, TmaDescriptor};
 use crate::value::Numeric;
 
@@ -303,7 +305,7 @@ pub(crate) fn make_tma_atom_core<T: Numeric>(
     }
     match base_op {
         CopyOp::TmaLoad { multicast, cta_group } => {
-            if cta_group == CtaGroup::TWO {
+            if cta_group == MmaNumberOfBlocksInvolved::TWO {
                 // SM100's 2-CTA loads (CuTe DSL's TiledTmaLoadEnum.sm_100_2sm).
                 if let Err(why) = check_pair_load_target() {
                     fail(why);
@@ -340,7 +342,7 @@ pub(crate) fn make_tma_atom_core<T: Numeric>(
     }
 
     // The global tensor: a buffer parameter of the kernel.
-    let Engine::Memory { buffer, space, .. } = gmem_tensor.engine else {
+    let TensorStorageKind::Memory { buffer, space, .. } = gmem_tensor.tensor_storage_kind else {
         fail("the global tensor is not in memory (a register fragment or a coordinate tensor)".to_string())
     };
     let (is_param, decl) = builder::with(|b| {
@@ -351,12 +353,12 @@ pub(crate) fn make_tma_atom_core<T: Numeric>(
     }
     if !is_param {
         fail(format!(
-            "`{}` is not on a kernel buffer parameter (param_tensor, or make_tensor on param_ptr): the descriptor is \
+            "`{}` is not on a kernel buffer parameter (global_parameter_tensor, or make_tensor on param_ptr): the descriptor is \
              encoded on the host from the parameter's address",
             decl.name
         ));
     }
-    if !matches!(gmem_tensor.inner, TensorInner::Identity) {
+    if !matches!(gmem_tensor.swizzling_options, SwizzlingOptions::Identity_NoSwizzle) {
         fail(format!("`{}` is swizzled or composed: TMA describes a plain strided tensor", decl.name));
     }
     let data_type = resolve_internal_type(T::DTYPE, options.internal_type).unwrap_or_else(|e| fail(e));
@@ -625,13 +627,13 @@ pub(crate) fn plan_tma_v(
             ));
         }
     };
-    if smem.offset.leaves().iter().any(|o| o.as_static() != Some(0)) {
+    if smem.intermediate_offset.leaves().iter().any(|o| o.as_static() != Some(0)) {
         return Err(format!(
             "the SMEM layout {smem} has an offset; TMA writes boxes from the start of a swizzle pattern"
         ));
     }
     let swizzle = tma_swizzle(sw, elem_bits)?;
-    let slayout = smem.outer.clone();
+    let slayout = smem.first_layout.clone();
     if !slayout.is_static() || slayout.has_scaled_basis() {
         return Err(format!("the SMEM layout {slayout} is not static with integer strides"));
     }
@@ -958,7 +960,7 @@ pub fn tma_partition<T: Numeric, S, G>(
     let Some(info) = atom.tma_info() else {
         fail(format!("{:?} is not a TMA atom (make one with cpasync::make_tiled_tma_atom)", atom.op()))
     };
-    if matches!(smem_tensor.inner, TensorInner::Layout { .. }) {
+    if matches!(smem_tensor.swizzling_options, SwizzlingOptions::Layout { .. }) {
         fail("the SMEM tensor is over a layout inner; TMA writes plain or swizzled shared memory".to_string());
     }
     // The shared-memory tile's contiguous run, repeated over the tile.

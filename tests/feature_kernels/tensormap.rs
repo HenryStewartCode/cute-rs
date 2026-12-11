@@ -42,7 +42,7 @@ pub fn tensormap_replace_load() -> Case {
     let kernel = Kernel::builder("tensormap_replace_load").block_dim([32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((ROWS, COLS), (COLS, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((ROWS, COLS), (COLS, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((BOX_M, BOX_K), (BOX_K, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((BOX_M, BOX_K), (BOX_K, 1)));
         let desc = param_tensor_aligned::<u64>("desc", Layout::col_major(16), 128);
         let row_offset = param_scalar::<i32>("row_offset");
         let active_rows = param_scalar::<i32>("active_rows");

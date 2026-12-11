@@ -15,7 +15,7 @@ use crate::layout::{
     ComposedLayout, IntTuple, Layout, Shape, Swizzle, Tileable, Tiler, Tree, blocked_product, make_composed_layout,
     tile_to_shape_ordered, tiled_divide,
 };
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::warpgroup;
 use crate::value::Numeric;
 
@@ -27,52 +27,52 @@ use crate::value::Numeric;
 // The variants are named as CuTe's layout atoms are (`K_SW128`, ...).
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum SmemLayoutAtomKind {
-    MN_INTER,
+pub enum MmaSharedMemoryLayoutPattern {
+    MN_NO_SW_INTERLEAVED,
     MN_SW32,
     MN_SW64,
     MN_SW128,
     MN_SW128_32B,
-    K_INTER,
+    K_NO_SW_INTERLEAVED,
     K_SW32,
     K_SW64,
     K_SW128,
 }
 
-impl SmemLayoutAtomKind {
-    pub const ALL: [SmemLayoutAtomKind; 9] = [
-        SmemLayoutAtomKind::MN_INTER,
-        SmemLayoutAtomKind::MN_SW32,
-        SmemLayoutAtomKind::MN_SW64,
-        SmemLayoutAtomKind::MN_SW128,
-        SmemLayoutAtomKind::MN_SW128_32B,
-        SmemLayoutAtomKind::K_INTER,
-        SmemLayoutAtomKind::K_SW32,
-        SmemLayoutAtomKind::K_SW64,
-        SmemLayoutAtomKind::K_SW128,
+impl MmaSharedMemoryLayoutPattern {
+    pub const ALL: [MmaSharedMemoryLayoutPattern; 9] = [
+        MmaSharedMemoryLayoutPattern::MN_NO_SW_INTERLEAVED,
+        MmaSharedMemoryLayoutPattern::MN_SW32,
+        MmaSharedMemoryLayoutPattern::MN_SW64,
+        MmaSharedMemoryLayoutPattern::MN_SW128,
+        MmaSharedMemoryLayoutPattern::MN_SW128_32B,
+        MmaSharedMemoryLayoutPattern::K_NO_SW_INTERLEAVED,
+        MmaSharedMemoryLayoutPattern::K_SW32,
+        MmaSharedMemoryLayoutPattern::K_SW64,
+        MmaSharedMemoryLayoutPattern::K_SW128,
     ];
 
     /// The SM90 kind this one shares its atom with (all but `MN_SW128_32B`).
     pub fn sm90(self) -> Option<warpgroup::SmemLayoutAtomKind> {
         use warpgroup::SmemLayoutAtomKind as W;
         Some(match self {
-            SmemLayoutAtomKind::MN_INTER => W::MN_INTER,
-            SmemLayoutAtomKind::MN_SW32 => W::MN_SW32,
-            SmemLayoutAtomKind::MN_SW64 => W::MN_SW64,
-            SmemLayoutAtomKind::MN_SW128 => W::MN_SW128,
-            SmemLayoutAtomKind::MN_SW128_32B => return None,
-            SmemLayoutAtomKind::K_INTER => W::K_INTER,
-            SmemLayoutAtomKind::K_SW32 => W::K_SW32,
-            SmemLayoutAtomKind::K_SW64 => W::K_SW64,
-            SmemLayoutAtomKind::K_SW128 => W::K_SW128,
+            MmaSharedMemoryLayoutPattern::MN_NO_SW_INTERLEAVED => W::MN_INTER,
+            MmaSharedMemoryLayoutPattern::MN_SW32 => W::MN_SW32,
+            MmaSharedMemoryLayoutPattern::MN_SW64 => W::MN_SW64,
+            MmaSharedMemoryLayoutPattern::MN_SW128 => W::MN_SW128,
+            MmaSharedMemoryLayoutPattern::MN_SW128_32B => return None,
+            MmaSharedMemoryLayoutPattern::K_NO_SW_INTERLEAVED => W::K_INTER,
+            MmaSharedMemoryLayoutPattern::K_SW32 => W::K_SW32,
+            MmaSharedMemoryLayoutPattern::K_SW64 => W::K_SW64,
+            MmaSharedMemoryLayoutPattern::K_SW128 => W::K_SW128,
         })
     }
 
     /// The major mode the atom is for.
-    pub fn major_mode(self) -> OperandMajorMode {
+    pub fn major_mode(self) -> MN_Major_Or_K_Major {
         match self.sm90() {
             Some(k) => k.major_mode(),
-            None => OperandMajorMode::MN,
+            None => MN_Major_Or_K_Major::MN_Major,
         }
     }
 
@@ -96,7 +96,7 @@ impl SmemLayoutAtomKind {
     /// Rows of the atom: 8, except 4 for `MN_SW128_32B` (whose
     /// `Swizzle<2,5,2>` repeats every 4 rows of 128 bytes).
     pub fn rows(self) -> usize {
-        if self == SmemLayoutAtomKind::MN_SW128_32B { 4 } else { 8 }
+        if self == MmaSharedMemoryLayoutPattern::MN_SW128_32B { 4 } else { 8 }
     }
 }
 
@@ -118,7 +118,7 @@ fn atom_element_bits(func: &str, element_type: DType) -> usize {
 /// DSL's `tcgen05.make_smem_layout_atom(kind, element_type)`), a composed
 /// layout in units of elements. See [`make_smem_layout_atom_dtype`].
 #[track_caller]
-pub fn make_smem_layout_atom<T: Numeric>(kind: SmemLayoutAtomKind) -> ComposedLayout {
+pub fn make_smem_layout_atom<T: Numeric>(kind: MmaSharedMemoryLayoutPattern) -> ComposedLayout {
     make_smem_layout_atom_dtype(kind, T::DTYPE)
 }
 
@@ -139,7 +139,7 @@ pub fn make_smem_layout_atom<T: Numeric>(kind: SmemLayoutAtomKind) -> ComposedLa
 /// Panics for elements narrower than 4 bits, wider than 128, or whose width
 /// is not a power of two (the 6-bit floats).
 #[track_caller]
-pub fn make_smem_layout_atom_dtype(kind: SmemLayoutAtomKind, element_type: DType) -> ComposedLayout {
+pub fn make_smem_layout_atom_dtype(kind: MmaSharedMemoryLayoutPattern, element_type: DType) -> ComposedLayout {
     let bits = atom_element_bits("make_smem_layout_atom", element_type);
     if let Some(k) = kind.sm90() {
         return warpgroup::make_smem_layout_atom_dtype(k, element_type);
@@ -150,7 +150,7 @@ pub fn make_smem_layout_atom_dtype(kind: SmemLayoutAtomKind, element_type: DType
 }
 
 #[track_caller]
-fn element_swizzle(kind: SmemLayoutAtomKind, unit_bits: usize, func: &str) -> Swizzle {
+fn element_swizzle(kind: MmaSharedMemoryLayoutPattern, unit_bits: usize, func: &str) -> Swizzle {
     kind.byte_swizzle().to_elements(unit_bits).unwrap_or_else(|why| panic!("{func}: {why}"))
 }
 
@@ -159,7 +159,7 @@ fn element_swizzle(kind: SmemLayoutAtomKind, unit_bits: usize, func: &str) -> Sw
 /// `tcgen05.make_sparse_smem_layout_atom(kind, element_type, sparsity=2)`).
 /// See [`make_sparse_smem_layout_atom_dtype`].
 #[track_caller]
-pub fn make_sparse_smem_layout_atom<T: Numeric>(kind: SmemLayoutAtomKind, sparsity: usize) -> ComposedLayout {
+pub fn make_sparse_smem_layout_atom<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, sparsity: usize) -> ComposedLayout {
     make_sparse_smem_layout_atom_dtype(kind, T::DTYPE, sparsity)
 }
 
@@ -172,7 +172,7 @@ pub fn make_sparse_smem_layout_atom<T: Numeric>(kind: SmemLayoutAtomKind, sparsi
 /// width. `sparsity` must be a power of two from 1 to the element width.
 #[track_caller]
 pub fn make_sparse_smem_layout_atom_dtype(
-    kind: SmemLayoutAtomKind,
+    kind: MmaSharedMemoryLayoutPattern,
     element_type: DType,
     sparsity: usize,
 ) -> ComposedLayout {
@@ -184,8 +184,8 @@ pub fn make_sparse_smem_layout_atom_dtype(
     );
     let c = kind.contiguous_bits() / bits;
     let dense = match kind.major_mode() {
-        OperandMajorMode::MN => Layout::new((c, kind.rows()), (1, c)),
-        OperandMajorMode::K => Layout::new((8, c), (c, 1)),
+        MN_Major_Or_K_Major::MN_Major => Layout::new((c, kind.rows()), (1, c)),
+        MN_Major_Or_K_Major::K_Major => Layout::new((8, c), (c, 1)),
     };
     let sparse = blocked_product(&Layout::col_major((1, sparsity)), &dense);
     let sw = element_swizzle(kind, bits / sparsity, "make_sparse_smem_layout_atom");

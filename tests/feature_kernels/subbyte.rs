@@ -22,18 +22,22 @@ fn row<E>(t: &Tensor<E>, thread: Int32) -> Tensor<E> {
 /// a `make_rmem_tensor`.
 pub fn int4_copies() -> Case {
     let kernel = Kernel::builder("int4_copies").block_dim([T as u32, 1, 1]).build(|| {
-        let src = param_tensor::<I4>("src", Layout::row_major((T, ROW)));
-        let incremented = param_tensor::<I4>("incremented", Layout::row_major((T, ROW)));
-        let masked = param_tensor::<I4>("masked", Layout::row_major((T, ROW)));
-        let halves = param_tensor::<I4>("halves", Layout::row_major((T, ROW)));
+        let src = global_parameter_tensor::<I4>("src", Layout::row_major((T, ROW)));
+        let incremented = global_parameter_tensor::<I4>("incremented", Layout::row_major((T, ROW)));
+        let masked = global_parameter_tensor::<I4>("masked", Layout::row_major((T, ROW)));
+        let halves = global_parameter_tensor::<I4>("halves", Layout::row_major((T, ROW)));
         let t = thread_idx().x;
-        let smem = make_smem_tensor::<I4>(Layout::row_major((T, ROW)));
+        let smem = make_shared_memory_tensor::<I4>(Layout::row_major((T, ROW)));
         let g2s = make_tiled_copy_tv(
             &make_copy_atom::<I4>(CopyOp::Universal { bits: 128 }),
             &Layout::row_major((T, 1)),
             &Layout::row_major((1, ROW)),
         );
-        copy(&g2s, &g2s.get_slice(t).partition_s(&src), &g2s.get_slice(t).partition_d(&smem));
+        copy(
+            &g2s,
+            &g2s.copy_thread_view(t).create_source_view_for_thread(&src),
+            &g2s.copy_thread_view(t).create_destination_view_for_thread(&smem),
+        );
         sync_threads();
         // Thread t reads row (t + 1) % T, which another thread wrote.
         let frag = make_fragment::<I4>(ROW);
@@ -87,14 +91,14 @@ pub fn int4_copies() -> Case {
 /// from Int32 words.
 pub fn subbyte_recasts() -> Case {
     let kernel = Kernel::builder("subbyte_recasts").block_dim([T as u32, 1, 1]).build(|| {
-        let bytes = param_tensor::<u8>("bytes", Layout::row_major((T, ROW / 2)));
-        let nibbles = param_tensor::<i8>("nibbles", Layout::row_major((T, ROW)));
-        let repacked = param_tensor::<u8>("repacked", Layout::row_major((T, ROW / 2)));
-        let floats = param_tensor::<f32>("floats", Layout::row_major((T, 4)));
-        let float_bits = param_tensor::<i32>("float_bits", Layout::row_major((T, 4)));
-        let round_trip = param_tensor::<f32>("round_trip", Layout::row_major((T, 4)));
-        let smem_bits = param_tensor::<i32>("smem_bits", Layout::row_major((T, 4)));
-        let rewords = param_tensor::<i8>("rewords", Layout::row_major((T, ROW)));
+        let bytes = global_parameter_tensor::<u8>("bytes", Layout::row_major((T, ROW / 2)));
+        let nibbles = global_parameter_tensor::<i8>("nibbles", Layout::row_major((T, ROW)));
+        let repacked = global_parameter_tensor::<u8>("repacked", Layout::row_major((T, ROW / 2)));
+        let floats = global_parameter_tensor::<f32>("floats", Layout::row_major((T, 4)));
+        let float_bits = global_parameter_tensor::<i32>("float_bits", Layout::row_major((T, 4)));
+        let round_trip = global_parameter_tensor::<f32>("round_trip", Layout::row_major((T, 4)));
+        let smem_bits = global_parameter_tensor::<i32>("smem_bits", Layout::row_major((T, 4)));
+        let rewords = global_parameter_tensor::<i8>("rewords", Layout::row_major((T, ROW)));
         let t = thread_idx().x;
         // Bytes as Int4, in global memory.
         let as_i4 = recast_tensor::<I4, _>(&bytes);
@@ -119,7 +123,7 @@ pub fn subbyte_recasts() -> Case {
         let bits = f.recast::<i32>();
         autovec_copy(&bits, &row(&float_bits, t));
         autovec_copy(&bits.recast::<f32>(), &row(&round_trip, t));
-        let s = make_smem_tensor::<f32>(Layout::row_major((T, 4)));
+        let s = make_shared_memory_tensor::<f32>(Layout::row_major((T, 4)));
         autovec_copy(&f, &row(&s, t));
         sync_threads();
         let s_bits = recast_tensor::<i32, _>(&s);

@@ -93,8 +93,8 @@ fn reading_an_undefined_lane_is_reported() {
     let line = line!() + 7;
     let kernel = |select_it: bool| {
         Kernel::builder("undefined_lane").block_dim([32, 1, 1]).build(move || {
-            let x = param_tensor::<f32>("x", Layout::col_major(8));
-            let out = param_tensor::<f32>("out", Layout::col_major(8));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(8));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(8));
             let lanes = TensorSsa::new(8, (0..8).map(Int32::constant).collect());
             let mask = lanes.lt(thread_idx().x);
             let v = x.load_ssa_masked(&mask, None);
@@ -118,9 +118,9 @@ fn reading_an_undefined_lane_is_reported() {
 #[test]
 fn gather_and_scatter_misuse() {
     let kernel = Kernel::builder("gather_oob").block_dim([1, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((8, 2)));
-        let idx = param_tensor::<i32>("idx", Layout::col_major((2, 2)));
-        let out = param_tensor::<f32>("out", Layout::col_major((2, 2)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, 2)));
+        let idx = global_parameter_tensor::<i32>("idx", Layout::col_major((2, 2)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((2, 2)));
         out.store_ssa(&gather(&x, 0, &idx.load_ssa()));
     });
     let mut args = vec![KernelArg::f32(vec![1.0; 16]), KernelArg::i32(vec![0, 1, 2, 40]), KernelArg::f32(vec![0.0; 4])];
@@ -128,21 +128,21 @@ fn gather_and_scatter_misuse() {
     assert!(e.message.contains("out of bounds"), "{e}");
     let e = build_panic(|| {
         Kernel::build("gather_rank", || {
-            let x = param_tensor::<f32>("x", Layout::col_major((8, 2)));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, 2)));
             let _ = gather(&x, 0, &full::<i32>(4, 0));
         });
     });
     assert!(e.contains("have different ranks"), "{e}");
     let e = build_panic(|| {
         Kernel::build("gather_mode", || {
-            let x = param_tensor::<f32>("x", Layout::col_major((8, 2)));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, 2)));
             let _ = gather(&x, 2, &full::<i32>((1, 1), 0));
         });
     });
     assert!(e.contains("mode 2 is out of range"), "{e}");
     let e = build_panic(|| {
         Kernel::build("gather_extent", || {
-            let x = param_tensor::<f32>("x", Layout::col_major((8, 2)));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, 2)));
             let _ = gather(&x, 0, &full::<i32>((2, 3), 0));
         });
     });
@@ -161,14 +161,14 @@ fn gather_and_scatter_misuse() {
 fn masked_access_sizes_and_pointer_steps_are_checked() {
     let e = build_panic(|| {
         Kernel::build("mask_size", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(8));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(8));
             let _ = x.load_ssa_masked(&full::<bool>(4, true), None);
         });
     });
     assert!(e.contains("the tensor has 8 elements, but the mask has 4"), "{e}");
     let e = build_panic(|| {
         Kernel::build("ptr_back", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(8));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(8));
             let p = x.ptr() + 2usize;
             let _ = p - 3usize;
         });
@@ -176,14 +176,14 @@ fn masked_access_sizes_and_pointer_steps_are_checked() {
     assert!(e.contains("has a static part of only 2 elements"), "{e}");
     let e = build_panic(|| {
         Kernel::build("ptr_misaligned", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(16));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(16));
             let _ = (x.ptr() + 1usize).load_vec(4, 16);
         });
     });
     assert!(e.contains("the alignment 16 is wrong") && e.contains("4 bytes past a 16-byte boundary"), "{e}");
     // A runtime offset cannot be checked: the alignment is trusted.
     Kernel::build("ptr_trusted", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(16));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(16));
         let _ = (x.ptr() + thread_idx().x).load_vec(4, 16);
     });
 }
@@ -195,8 +195,8 @@ fn masked_access_sizes_and_pointer_steps_are_checked() {
 fn undefined_pass_through_and_division() {
     let kernel = |divide: bool| {
         Kernel::builder("undefined_chain").block_dim([32, 1, 1]).build(move || {
-            let x = param_tensor::<i32>("x", Layout::col_major(8));
-            let out = param_tensor::<i32>("out", Layout::col_major(8));
+            let x = global_parameter_tensor::<i32>("x", Layout::col_major(8));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(8));
             let lanes = TensorSsa::new(8, (0..8).map(Int32::constant).collect());
             let mask = lanes.lt(thread_idx().x);
             let a = x.load_ssa_masked(&mask, None);

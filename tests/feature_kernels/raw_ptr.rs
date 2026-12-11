@@ -24,7 +24,7 @@ fn cfg() -> LaunchConfig {
 pub fn raw_ptr_round_trips() -> Case {
     let kernel = Kernel::builder("raw_ptr_round_trips").block_dim([N as u32, 1, 1]).build(|| {
         let x = param_ptr::<f32>("x");
-        let out = param_tensor::<f32>("out", Layout::col_major((N, 2)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((N, 2)));
         let t = thread_idx().x;
         let global = make_ptr::<f32>((x.clone() + t).toint_i64(), AddressSpace::Gmem, Some(4));
         out.store((t, 0), global.load());
@@ -53,7 +53,7 @@ pub fn raw_ptr_round_trips() -> Case {
 pub fn generic_pointers() -> Case {
     let kernel = Kernel::builder("generic_pointers").block_dim([N as u32, 1, 1]).build(|| {
         let x = param_ptr::<f32>("x");
-        let out = param_tensor::<f32>("out", Layout::col_major((N, 3)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((N, 3)));
         let t = thread_idx().x;
         let o = out.ptr() + t;
         let g = o.tospace(AddressSpace::Generic);
@@ -87,7 +87,7 @@ pub fn generic_pointers() -> Case {
 pub fn ptr_align_and_mask() -> Case {
     let kernel = Kernel::builder("ptr_align_and_mask").block_dim([N as u32, 1, 1]).build(|| {
         let x = param_ptr::<i32>("x");
-        let out = param_tensor::<i32>("out", Layout::col_major((N, 2)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((N, 2)));
         let t = thread_idx().x;
         let up = (x.clone() + t).align(16);
         assert_eq!(up.alignment(), 16);
@@ -138,7 +138,7 @@ pub fn raw_vector_copy() -> Case {
 pub fn ptr_inline_ptx() -> Case {
     let kernel = Kernel::builder("ptr_inline_ptx").block_dim([N as u32, 1, 1]).build(|| {
         let x = param_ptr::<i32>("x");
-        let out = param_tensor::<i32>("out", Layout::col_major((N, 2)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((N, 2)));
         let t = thread_idx().x;
         let p = x.clone() + t;
         let next: Int64 = inline_ptx_with_sim("add.s64 $0, $1, 4;", &[(&p).into()], |a| vec![a[0] + 4]);
@@ -177,8 +177,8 @@ pub fn device_pointer_array() -> Case {
         let a = param_ptr::<i32>("a");
         let b = param_ptr::<i32>("b");
         let c = param_ptr::<i32>("c");
-        let ptrs = param_tensor::<i64>("ptrs", Layout::col_major(PTR_ARRAY));
-        let out = param_tensor::<i32>("out", Layout::col_major(N));
+        let ptrs = global_parameter_tensor::<i64>("ptrs", Layout::col_major(PTR_ARRAY));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(N));
         let t = thread_idx().x;
         if_(t.eq(0), || {
             for (j, p) in [&a, &b, &c].into_iter().enumerate() {

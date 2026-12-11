@@ -97,7 +97,7 @@ use cute_rs::pipeline::{
     PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition, St32x32bOp};
+use cute_rs::tcgen05::{Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, Repetition, St32x32bOp, TMEM_or_SMEM};
 use cute_rs::utils::sm100::{Sm100TmaLoadOp, make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 
 /// Head dimension (of Q, K and V).
@@ -231,43 +231,43 @@ fn kernel_body<T: Numeric>(cfg: Config) {
         16,
     );
     let o = param_tensor_aligned::<T>("o", Layout::new((total_q.clone(), ix(hq * d)), (ix(hq * d), ix(1))), 16);
-    let lse = param_tensor::<f32>("lse", Layout::new((total_q, ix(hq)), (ix(hq), ix(1))));
-    let qo_indptr = param_tensor::<i32>("qo_indptr", Layout::col_major(batch1.clone()));
-    let kv_indptr = param_tensor::<i32>("kv_indptr", Layout::col_major(batch1));
-    let work_indptr = param_tensor::<i32>("work_indptr", Layout::col_major(ctas1));
-    let qo_tile_indices = param_tensor::<i32>("qo_tile_indices", Layout::col_major(works.clone()));
-    let head_indices = param_tensor::<i32>("head_indices", Layout::col_major(works.clone()));
-    let batch_indices = param_tensor::<i32>("batch_indices", Layout::col_major(works));
+    let lse = global_parameter_tensor::<f32>("lse", Layout::new((total_q, ix(hq)), (ix(hq), ix(1))));
+    let qo_indptr = global_parameter_tensor::<i32>("qo_indptr", Layout::col_major(batch1.clone()));
+    let kv_indptr = global_parameter_tensor::<i32>("kv_indptr", Layout::col_major(batch1));
+    let work_indptr = global_parameter_tensor::<i32>("work_indptr", Layout::col_major(ctas1));
+    let qo_tile_indices = global_parameter_tensor::<i32>("qo_tile_indices", Layout::col_major(works.clone()));
+    let head_indices = global_parameter_tensor::<i32>("head_indices", Layout::col_major(works.clone()));
+    let batch_indices = global_parameter_tensor::<i32>("batch_indices", Layout::col_major(works));
     let sm_scale_log2 = param_scalar::<f32>("sm_scale_log2");
 
     // The tiled MMAs: Q K^T with both operands in shared memory, P V with P in TMEM.
-    let kmaj = OperandMajorMode::K;
+    let kmaj = MN_Major_Or_K_Major::K_Major;
     let qk_mma = make_trivial_tiled_mma(
         T::DTYPE,
         T::DTYPE,
         kmaj,
         kmaj,
         DType::F32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (MMA_M, TILE_KV),
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
     );
     let pv_mma = make_trivial_tiled_mma(
         T::DTYPE,
         T::DTYPE,
         kmaj,
-        OperandMajorMode::MN,
+        MN_Major_Or_K_Major::MN_Major,
         DType::F32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (MMA_M, HEAD_DIM),
-        OperandSource::TMEM,
+        TMEM_or_SMEM::TMEM,
     );
     let qk_tiler = (MMA_M, TILE_KV, HEAD_DIM);
     let pv_tiler = (MMA_M, HEAD_DIM, TILE_KV);
     let q_smem = make_smem_layout_a(&qk_mma, qk_tiler, T::DTYPE, Q_STAGES, None);
     let k_smem = make_smem_layout_b(&qk_mma, qk_tiler, T::DTYPE, KV_STAGES, None);
     let v_smem = make_smem_layout_b(&pv_mma, pv_tiler, T::DTYPE, KV_STAGES, None);
-    let tma_op = Sm100TmaLoadOp::Tile(cpasync::CopyBulkTensorTileG2SOp { cta_group: CtaGroup::ONE });
+    let tma_op = Sm100TmaLoadOp::Tile(cpasync::CopyBulkTensorTileG2SOp { cta_group: MmaNumberOfBlocksInvolved::ONE });
     let (tma_q, m_q): (CopyAtom<T>, Tensor<Ident>) =
         make_tiled_tma_atom_a(tma_op, &q, q_smem.select(&[0, 1, 2]), qk_tiler, &qk_mma, None).into();
     let (tma_k, m_k): (CopyAtom<T>, Tensor<Ident>) =
@@ -346,8 +346,8 @@ fn kernel_body<T: Numeric>(cfg: Config) {
     };
 
     // MMA fragments.
-    let qk_thr = qk_mma.get_slice(0);
-    let pv_thr = pv_mma.get_slice(0);
+    let qk_thr = qk_mma.create_mma_thread_view(0);
+    let pv_thr = pv_mma.create_mma_thread_view(0);
     let t_qa = qk_mma.make_fragment_a(&s_q);
     let t_kb = qk_mma.make_fragment_b(&s_k);
     let t_vb = pv_mma.make_fragment_b(&s_v);
@@ -388,7 +388,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
                 0,
                 &make_layout(1, 1),
                 &s_q.group_modes(0, 3),
-                &qk_thr.partition_a(&g_q).group_modes(0, 3),
+                &qk_thr.create_thread_view_a(&g_q).group_modes(0, 3),
             );
             let m_k_b = domain_offset((wk.ks, zero, zero), &m_k);
             let g_k = local_tile(&m_k_b, (TILE_KV, HEAD_DIM), (.., 0, wk.h_kv));
@@ -397,7 +397,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
                 0,
                 &make_layout(1, 1),
                 &s_k.group_modes(0, 3),
-                &qk_thr.partition_b(&g_k).group_modes(0, 3),
+                &qk_thr.create_thread_view_b(&g_k).group_modes(0, 3),
             );
             let m_v_b = domain_offset((zero, wk.ks, zero), &m_v);
             let g_v = local_tile(&m_v_b, (HEAD_DIM, TILE_KV), (0, .., wk.h_kv));
@@ -406,7 +406,7 @@ fn kernel_body<T: Numeric>(cfg: Config) {
                 0,
                 &make_layout(1, 1),
                 &s_v.group_modes(0, 3),
-                &pv_thr.partition_b(&g_v).group_modes(0, 3),
+                &pv_thr.create_thread_view_b(&g_v).group_modes(0, 3),
             );
             // Q1, K1, Q2, V1, then K2, V2, K3, V3, ...
             load(&pipe_q, &q_st, &tma_q, t_qg.slice((.., wk.tile * 2)), &t_qs);

@@ -151,7 +151,7 @@ fn empty_problems_have_no_work() {
             let options = PersistentTileSchedulerOptions { swizzle_size: 1, raster_along_m };
             for from in 0..3 {
                 let kernel = Kernel::builder("empty_problem").block_dim([32, 1, 1]).build(|| {
-                    let out = param_tensor::<i32>("out", Layout::col_major(2));
+                    let out = global_parameter_tensor::<i32>("out", Layout::col_major(2));
                     let params = match from {
                         0 => PersistentTileSchedulerParams::new((tiles[0], tiles[1], tiles[2]), [1, 1, 1], options),
                         1 => PersistentTileSchedulerParams::param("sched", [1, 1, 1], options),

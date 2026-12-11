@@ -433,8 +433,8 @@ fn group_kernel(mode: PipelineGroupMode) -> Kernel {
     let name = if mode == PipelineGroupMode::Fork { "ts_fork" } else { "ts_fused_merge" };
     Kernel::builder(name).block_dim([96, 1, 1]).target(Arch::Sm89).build(move || {
         let outs = [
-            param_tensor::<i32>("x_out", Layout::col_major(32 * ITERS as usize)),
-            param_tensor::<i32>("y_out", Layout::col_major(32 * ITERS as usize)),
+            global_parameter_tensor::<i32>("x_out", Layout::col_major(32 * ITERS as usize)),
+            global_parameter_tensor::<i32>("y_out", Layout::col_major(32 * ITERS as usize)),
         ];
         let fork = mode == PipelineGroupMode::Fork;
         let member = |i: usize| {
@@ -550,7 +550,8 @@ mod umma {
     use super::*;
     use cute_rs::memory::compute_tmem_cols_from_layout;
     use cute_rs::tcgen05::{
-        self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind, make_tmem_copy,
+        self, BlackwellMmaF16BF16Op, Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern,
+        Repetition, TMEM_or_SMEM, make_tmem_copy,
     };
 
     /// C = A B^T, A `(M, K)`, B `(N, K)` K-major f16, C `(M, N)` row-major f32,
@@ -564,20 +565,20 @@ mod umma {
     pub const THREADS: u32 = 224;
 
     fn mma_op() -> TiledMma {
-        let op = MmaF16BF16Op::new(
+        let op = BlackwellMmaF16BF16Op::new(
             DType::F16,
             DType::F32,
             (M, NT),
-            CtaGroup::ONE,
-            OperandSource::SMEM,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MmaNumberOfBlocksInvolved::ONE,
+            TMEM_or_SMEM::SMEM,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
         );
         make_tiled_mma(op, Layout::col_major((1, 1, 1)))
     }
 
     fn smem_layout(mn: usize) -> ComposedLayout {
-        let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+        let atom = tcgen05::make_smem_layout_atom::<F16>(MmaSharedMemoryLayoutPattern::K_SW128);
         tile_to_shape_swizzled(&atom, (mn, KT))
     }
 
@@ -597,13 +598,13 @@ mod umma {
                 move |si, _| {
                     let atom = make_copy_atom::<F16>(CopyOp::Universal { bits: 128 });
                     let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((4, 8)), &Layout::row_major((1, 8)));
-                    let thr = tiled.get_slice(lane_idx());
+                    let thr = tiled.copy_thread_view(lane_idx());
                     let ga = local_tile(&a, (M, KT), (0, k as i32));
                     let gb = local_tile(&b, (NT, KT), (si.loop_offset, k as i32));
                     let ta = make_tensor(&sa.ptr::<F16>(&si.context), smem_layout(M));
                     let tb = make_tensor(&sb.ptr::<F16>(&si.context), smem_layout(NT));
-                    copy(&tiled, &thr.partition_s(&ga), &thr.partition_d(&ta));
-                    copy(&tiled, &thr.partition_s(&gb), &thr.partition_d(&tb));
+                    copy(&tiled, &thr.create_source_view_for_thread(&ga), &thr.create_destination_view_for_thread(&ta));
+                    copy(&tiled, &thr.create_source_view_for_thread(&gb), &thr.create_destination_view_for_thread(&tb));
                     // The MMAs read through the async proxy.
                     fence_view_async_shared();
                     WorkResults::none()
@@ -619,11 +620,11 @@ mod umma {
         let cols = compute_tmem_cols_from_layout(&acc_layout, DType::F32) as i32;
         let stage = si.stage_idx.expect("an accumulator stage");
         let acc = make_tensor(acc.ptr::<f32>(&si.context).offset(stage * cols), acc_layout);
-        let thr = mma.get_slice(0);
+        let thr = mma.create_mma_thread_view(0);
         let ta = make_tensor(&sa.ptr::<F16>(&si.context), smem_layout(M));
         let tb = make_tensor(&sb.ptr::<F16>(&si.context), smem_layout(NT));
-        let fa = mma.make_fragment_a(&thr.partition_a(&ta));
-        let fb = mma.make_fragment_b(&thr.partition_b(&tb));
+        let fa = mma.make_fragment_a(&thr.create_thread_view_a(&ta));
+        let fb = mma.make_fragment_b(&thr.create_thread_view_b(&tb));
         let mut m = mma.clone();
         m.set(Field::ACCUMULATE, accumulate);
         for kb in 0..KT / 16 {
@@ -642,7 +643,7 @@ mod umma {
         Kernel::builder("ts_umma_handoff").block_dim([THREADS, 1, 1]).target(Arch::Sm100a).build(|| {
             let a = param_tensor_aligned::<F16>("a", Layout::new((M, K), (K, 1)), 16);
             let b = param_tensor_aligned::<F16>("b", Layout::new((N, K), (K, 1)), 16);
-            let c = param_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
+            let c = global_parameter_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
             let (ab0, sa0, sb0) = operands(0, &a, &b);
             let (ab1, sa1, sb1) = operands(1, &a, &b);
             let mma = mma_op();
@@ -686,8 +687,9 @@ mod umma {
                     let tile = make_tensor(t.ptr(), Layout::from_modes([block.mode(0), block.mode(1)]));
                     let ctile = local_tile(&c, (M, NT), (0, si.loop_offset));
                     let tiled = make_tmem_copy(&make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X64)), &tile);
-                    let thr = tiled.get_slice(thread_idx().x);
-                    let (src, dst) = (thr.partition_s(&tile), thr.partition_d(&ctile));
+                    let thr = tiled.copy_thread_view(thread_idx().x);
+                    let (src, dst) =
+                        (thr.create_source_view_for_thread(&tile), thr.create_destination_view_for_thread(&ctile));
                     let frag = make_fragment_like::<f32, _>(&dst);
                     copy(&tiled, &src, &frag);
                     fence_view_async_tmem_load();

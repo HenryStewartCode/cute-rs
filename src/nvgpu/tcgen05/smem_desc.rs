@@ -25,7 +25,7 @@
 
 use crate::Arch;
 use crate::layout::{Layout, Swizzle};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::tensor::{AddressSpace, Ptr};
 use crate::value::{Numeric, Value};
 
@@ -224,7 +224,7 @@ impl SmemDescriptor {
 /// not canonical.
 pub fn umma_desc_fields(
     tile: &Layout,
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     layout_type: UmmaLayoutType,
     bits: usize,
     enc: UmmaDescEncoding,
@@ -247,7 +247,7 @@ pub fn umma_desc_fields(
     type Canonical = Box<dyn Fn(usize, usize) -> usize>;
     // Strides in elements, read off the tile, and the canonical form they define.
     let (lbo, sbo, canonical, form): (usize, usize, Canonical, String) = match major {
-        OperandMajorMode::K => {
+        MN_Major_Or_K_Major::K_Major => {
             if layout_type == UmmaLayoutType::Swizzle128BBase32B {
                 return Err("the 128-byte swizzle with 32-byte atomicity is only for MN-major operands".into());
             }
@@ -272,7 +272,7 @@ pub fn umma_desc_fields(
             // Swizzled K-major has no LBO: CuTe writes 1 unit.
             (if swizzled { 128 / bits } else { l }, sbo, Box::new(canon), form)
         }
-        OperandMajorMode::MN => {
+        MN_Major_Or_K_Major::MN_Major => {
             // Measured on a B200 (sm_100a): an MN-major operand of 32-bit elements is read
             // correctly only with the 32-byte-atomicity swizzle, and that swizzle only with
             // 32-bit elements; the other pairings give zeros. CuTe's own selector
@@ -357,7 +357,7 @@ pub fn umma_desc_fields(
 pub fn make_umma_smem_desc<T: Numeric>(
     src: &Ptr<T>,
     layout: &Layout,
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     next_src: Option<&Ptr<T>>,
 ) -> Value<u64> {
     assert!(
@@ -414,7 +414,7 @@ pub fn smem_descriptor_to_int(desc: Value<u64>) -> Value<i64> {
 #[derive(Clone, Debug)]
 pub struct UmmaOperandMap {
     pub desc: SmemDescriptor,
-    pub major: OperandMajorMode,
+    pub major: MN_Major_Or_K_Major,
     pub bits: usize,
     pub mn: usize,
     pub k: usize,
@@ -427,7 +427,7 @@ impl UmmaOperandMap {
     pub fn new(
         desc: u64,
         enc: UmmaDescEncoding,
-        major: OperandMajorMode,
+        major: MN_Major_Or_K_Major,
         bits: usize,
         mn: usize,
         k: usize,
@@ -439,7 +439,7 @@ impl UmmaOperandMap {
         if d.base_offset != 0 || d.lbo_mode {
             return Err(format!("UMMA descriptor {desc:#018x}: a base offset or LBO mode, which are not modelled"));
         }
-        if major == OperandMajorMode::K && d.layout_type == UmmaLayoutType::Swizzle128BBase32B {
+        if major == MN_Major_Or_K_Major::K_Major && d.layout_type == UmmaLayoutType::Swizzle128BBase32B {
             return Err("the 128-byte swizzle with 32-byte atomicity is only for MN-major operands".into());
         }
         if !(bits.is_power_of_two() && (4..=128).contains(&bits)) {
@@ -470,12 +470,12 @@ impl UmmaOperandMap {
         //   MN-major, none:     ((T,1,m),(8,k)):((1,T,SBO),(T,LBO))
         //   MN-major, swizzled: ((T,W,m),(R,k)):((1,T,LBO),(W T,SBO)), R = 4 for 128B_BASE32B, else 8
         let elem = match self.major {
-            OperandMajorMode::K => {
+            MN_Major_Or_K_Major::K_Major => {
                 let row = if swizzled { w * t } else { t };
                 let unit_step = if swizzled { t } else { lbo };
                 (m % 8) * row + (m / 8) * sbo + (kk % t) + (kk / t) * unit_step
             }
-            OperandMajorMode::MN => {
+            MN_Major_Or_K_Major::MN_Major => {
                 let r = if ty == UmmaLayoutType::Swizzle128BBase32B { 4 } else { 8 };
                 let (mn_step, k_step) = if swizzled { (lbo, sbo) } else { (sbo, lbo) };
                 (m % t) + ((m / t) % w) * t + (m / (t * w)) * mn_step + (kk % r) * w * t + (kk / r) * k_step

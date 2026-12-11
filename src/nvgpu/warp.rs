@@ -122,7 +122,7 @@ macro_rules! same_type_op {
 
         impl From<$name> for MmaOp {
             fn from(op: $name) -> MmaOp {
-                MmaOp::Sm120(op.kind())
+                MmaOp::Sm120_Blackwell(op.kind())
             }
         }
 
@@ -240,7 +240,7 @@ impl MmaMXF8F6F4Op {
 
 impl From<MmaMXF8F6F4Op> for MmaOp {
     fn from(op: MmaMXF8F6F4Op) -> MmaOp {
-        MmaOp::Sm120(op.kind())
+        MmaOp::Sm120_Blackwell(op.kind())
     }
 }
 

@@ -49,10 +49,10 @@ use crate::ir::{CacheEvictionPriority, DType, TmemShape};
 use crate::layout::{
     ComposedLayout, IndexExpr, Layout, Shape, Tileable, Tiler, Tree, flat_divide, make_layout, tile_to_shape_ordered,
 };
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::cpasync;
 use crate::nvgpu::tcgen05::{
-    Ld16x32bx2Op, Ld16x64bOp, Ld16x128bOp, Ld16x256bOp, Ld32x32bOp, Pack, Repetition, SmemLayoutAtomKind,
+    Ld16x32bx2Op, Ld16x64bOp, Ld16x128bOp, Ld16x256bOp, Ld32x32bOp, MmaSharedMemoryLayoutPattern, Pack, Repetition,
     make_smem_layout_atom_dtype, make_tmem_copy,
 };
 use crate::pipeline::{NamedBarrier, Pipeline, PipelineState, PipelineTmaStore};
@@ -343,7 +343,11 @@ pub fn get_smem_store_op<D: Numeric, A: Numeric>(
 /// (`(tile_n / warp_n, warp_n):(1, cta_n / warp_n)` gives `tile_n / warp_n`
 /// when the warps' slices are apart).
 #[track_caller]
-pub fn get_smem_layout_atom_epi(layout: LayoutEnum, element_type: DType, epi_tile: &Tiler) -> SmemLayoutAtomKind {
+pub fn get_smem_layout_atom_epi(
+    layout: LayoutEnum,
+    element_type: DType,
+    epi_tile: &Tiler,
+) -> MmaSharedMemoryLayoutPattern {
     let Tree::Branch(modes) = epi_tile else {
         panic!("cute: get_smem_layout_atom_epi: the epilogue tile must have two modes (M, N)")
     };
@@ -353,7 +357,7 @@ pub fn get_smem_layout_atom_epi(layout: LayoutEnum, element_type: DType, epi_til
         other => panic!("cute: get_smem_layout_atom_epi: the epilogue tile's mode {other:?} is not a layout"),
     };
     let shape = (tma(&modes[0]), tma(&modes[1]));
-    let major = if layout.is_m_major_c() { OperandMajorMode::MN } else { OperandMajorMode::K };
+    let major = if layout.is_m_major_c() { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
     get_smem_layout_atom_ab(major, element_type, shape, 1)
 }
 
@@ -523,13 +527,13 @@ pub fn epilogue_tmem_copy_and_partition<Acc: Numeric, G>(
     let t_acc_epi = flat_divide(t_acc, epi_tile.clone());
     // (EPI_TILE_M, EPI_TILE_N)
     let tiled_copy_t2r = make_tmem_copy(&atom, &slice_after(&t_acc_epi, 2, &[0.into(), 0.into(), 0.into()]));
-    let thr_copy_t2r = tiled_copy_t2r.get_slice(tidx);
+    let thr_copy_t2r = tiled_copy_t2r.copy_thread_view(tidx);
     // (T2R, T2R_M, T2R_N, EPI_M, EPI_N, STAGE)
-    let t_tr_t_acc = thr_copy_t2r.partition_s(&t_acc_epi);
+    let t_tr_t_acc = thr_copy_t2r.create_source_view_for_thread(&t_acc_epi);
     // (EPI_TILE_M, EPI_TILE_N, EPI_M, EPI_N, RestM, RestN, RestL)
     let t_cg_c_epi = flat_divide(t_cg_c, epi_tile.clone());
     // (T2R, T2R_M, T2R_N, EPI_M, EPI_N, RestM, RestN, RestL)
-    let t_tr_g_c = thr_copy_t2r.partition_d(&t_cg_c_epi);
+    let t_tr_g_c = thr_copy_t2r.create_destination_view_for_thread(&t_cg_c_epi);
     let rest = t_tr_g_c.rank() - 3;
     let one_subtile = slice_after(&t_tr_g_c, 3, &vec![IndexExpr::from(0); rest]);
     // (T2R, T2R_M, T2R_N)
@@ -560,8 +564,8 @@ pub fn epilogue_smem_copy_and_partition<Acc: Numeric, C: Numeric>(
     let atom = get_smem_store_op::<C, Acc>(cfg.c_layout, cfg.acc_dtype, tiled_copy_t2r);
     let tiled_copy_r2s = make_tiled_copy_d(&atom, tiled_copy_t2r);
     // (R2S, R2S_M, R2S_N, PIPE_D)
-    let thr_copy_r2s = tiled_copy_r2s.get_slice(tidx);
-    let t_rs_s_c = thr_copy_r2s.partition_d(s_c);
+    let thr_copy_r2s = tiled_copy_r2s.copy_thread_view(tidx);
+    let t_rs_s_c = thr_copy_r2s.create_destination_view_for_thread(s_c);
     // (R2S, R2S_M, R2S_N)
     let t_rs_r_c = tiled_copy_r2s.retile(t_tr_r_c);
     SmemCopyPartition { tiled_copy_r2s, t_rs_r_c, t_rs_s_c }
@@ -755,8 +759,8 @@ pub fn epilogue<Acc: Numeric, C: Numeric, P: Pipeline>(
 
     let g_c_epi = flat_divide(&t_cg_c, epi_tile.clone());
     // (T2R, T2R_M, T2R_N, EPI_M, EPI_N, RestM, RestN, ...)
-    let thr_copy_t2r = tiled_copy_t2r.get_slice(epi_tidx);
-    let t_tr_g_c_partitioned = thr_copy_t2r.partition_d(&g_c_epi);
+    let thr_copy_t2r = tiled_copy_t2r.copy_thread_view(epi_tidx);
+    let t_tr_g_c_partitioned = thr_copy_t2r.create_destination_view_for_thread(&g_c_epi);
     let rest = t_tr_g_c_partitioned.rank() - 3;
     // (T2R, T2R_M, T2R_N)
     let first_subtile = slice_after(&t_tr_g_c_partitioned, 3, &vec![IndexExpr::from(0); rest]);
@@ -782,7 +786,7 @@ pub fn epilogue<Acc: Numeric, C: Numeric, P: Pipeline>(
     let t_tr_c_c = use_predication.then(|| {
         let t_cc_c = transform_partitioned_tensor_layout(t_cc_c_base.expect("coordinates"));
         let c_epi = flat_divide(&t_cc_c, epi_tile.clone());
-        let part = thr_copy_t2r.partition_d(&c_epi);
+        let part = thr_copy_t2r.create_destination_view_for_thread(&c_epi);
         let coords: Vec<Option<IndexExpr>> = (0..part.rank())
             .map(|i| i.checked_sub(5).and_then(|j| mma_tile_coord_mnl.get(j)).map(|&c| c.into()))
             .collect();

@@ -16,7 +16,7 @@ const TILES: i32 = 4;
 fn handoff(consumers: CooperativeGroup) -> Kernel {
     Kernel::builder("tma_pipeline_count").block_dim([64, 1, 1]).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((16, 64), (64, 1)), 16);
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
         let smem = Layout::new((16, 16, 2), (16, 1, 256));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
         let (atom, tma) = cpasync::make_tiled_tma_atom(g2s, &a, Layout::new((16, 16), (16, 1)), (16, 16), 1).into();
@@ -96,7 +96,7 @@ fn consumer_group_in_threads_hangs() {
 fn multicast_count_without_the_partners_is_reported() {
     let kernel = Kernel::builder("tma_pipeline_mcast_count").block_dim([160, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((32, 128), (128, 1)), 16);
-        let out = param_tensor::<f32>("out", Layout::col_major(2 * 128));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(2 * 128));
         let smem = Layout::new((16, 16, 2), (16, 1, 256));
         let mc = cpasync::CopyBulkTensorTileG2SMulticastOp::default();
         let (atom, tma) = cpasync::make_tiled_tma_atom(mc, &a, Layout::new((16, 16), (16, 1)), (16, 16), 2).into();

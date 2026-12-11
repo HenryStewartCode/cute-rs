@@ -197,28 +197,28 @@ pub fn make_swizzle(bits: u32, base: u32, shift: i32) -> Swizzle {
 
 /// The inner function of a [`ComposedLayout`]: a swizzle or a layout.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub enum Inner {
+pub enum LayoutOrSwizzle {
     Swizzle(Swizzle),
     Layout(Layout),
 }
 
-impl From<Swizzle> for Inner {
-    fn from(sw: Swizzle) -> Inner {
-        Inner::Swizzle(sw)
+impl From<Swizzle> for LayoutOrSwizzle {
+    fn from(sw: Swizzle) -> LayoutOrSwizzle {
+        LayoutOrSwizzle::Swizzle(sw)
     }
 }
 
-impl From<Layout> for Inner {
-    fn from(l: Layout) -> Inner {
-        Inner::Layout(l)
+impl From<Layout> for LayoutOrSwizzle {
+    fn from(l: Layout) -> LayoutOrSwizzle {
+        LayoutOrSwizzle::Layout(l)
     }
 }
 
-impl fmt::Display for Inner {
+impl fmt::Display for LayoutOrSwizzle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Inner::Swizzle(sw) => sw.fmt(f),
-            Inner::Layout(l) => l.fmt(f),
+            LayoutOrSwizzle::Swizzle(sw) => sw.fmt(f),
+            LayoutOrSwizzle::Layout(l) => l.fmt(f),
         }
     }
 }
@@ -235,9 +235,9 @@ impl fmt::Display for Inner {
 /// outer layout.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ComposedLayout {
-    pub inner: Inner,
-    pub offset: Coord,
-    pub outer: Layout,
+    pub second_transformation_layout_or_swizzle: LayoutOrSwizzle,
+    pub intermediate_offset: Coord,
+    pub first_layout: Layout,
 }
 
 fn is_zero(c: &Coord) -> bool {
@@ -253,54 +253,59 @@ impl ComposedLayout {
 
     /// The swizzle, if the inner function is one.
     pub fn swizzle(&self) -> Option<Swizzle> {
-        match &self.inner {
-            Inner::Swizzle(sw) => Some(*sw),
-            Inner::Layout(_) => None,
+        match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) => Some(*sw),
+            LayoutOrSwizzle::Layout(_) => None,
         }
     }
 
     /// The inner function (CuTe DSL's `ComposedLayout.inner`).
-    pub fn inner(&self) -> &Inner {
-        &self.inner
+    pub fn inner(&self) -> &LayoutOrSwizzle {
+        &self.second_transformation_layout_or_swizzle
     }
 
     /// The offset between the two (CuTe DSL's `ComposedLayout.offset`).
     pub fn offset(&self) -> &Coord {
-        &self.offset
+        &self.intermediate_offset
     }
 
     /// The outer layout (CuTe DSL's `ComposedLayout.outer`).
     pub fn outer(&self) -> &Layout {
-        &self.outer
+        &self.first_layout
     }
 
     /// Whether the composed layout is its outer layout: the identity swizzle
     /// with offset 0 (CuTe DSL's `ComposedLayout.is_normal`).
     pub fn is_normal(&self) -> bool {
-        matches!(self.inner, Inner::Swizzle(sw) if sw.is_identity()) && is_zero(&self.offset)
+        matches!(self.second_transformation_layout_or_swizzle, LayoutOrSwizzle::Swizzle(sw) if sw.is_identity())
+            && is_zero(&self.intermediate_offset)
     }
 
     /// The outer layout of a normal composed layout (one that decays to it),
     /// or `None`.
     pub fn as_layout(&self) -> Option<&Layout> {
-        self.is_normal().then_some(&self.outer)
+        self.is_normal().then_some(&self.first_layout)
     }
 
     fn with_outer(&self, outer: Layout) -> ComposedLayout {
-        ComposedLayout { inner: self.inner.clone(), offset: self.offset.clone(), outer }
+        ComposedLayout {
+            second_transformation_layout_or_swizzle: self.second_transformation_layout_or_swizzle.clone(),
+            intermediate_offset: self.intermediate_offset.clone(),
+            first_layout: outer,
+        }
     }
 
     /// `inner(x)` for a value `x` of the outer layout plus the offset.
     #[track_caller]
     fn apply_inner(&self, x: &Coord, what: &str) -> Coord {
-        match &self.inner {
-            Inner::Swizzle(sw) => {
+        match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) => {
                 let Some(v) = x.as_leaf() else {
                     panic!("{what}: the swizzle {sw} of {self} takes an offset, not the tuple {x}")
                 };
                 Tree::Leaf(sw.apply_expr(v.clone()))
             }
-            Inner::Layout(l) => l.eval_checked(x, what),
+            LayoutOrSwizzle::Layout(l) => l.eval_checked(x, what),
         }
     }
 
@@ -308,7 +313,7 @@ impl ComposedLayout {
     /// inner layout has basis strides.
     #[track_caller]
     pub fn eval(&self, coord: &Coord) -> Coord {
-        let x = tuple_sum(&self.offset, &self.outer.eval_checked(coord, "ComposedLayout::eval"));
+        let x = tuple_sum(&self.intermediate_offset, &self.first_layout.eval_checked(coord, "ComposedLayout::eval"));
         self.apply_inner(&x, "ComposedLayout::eval")
     }
 
@@ -330,13 +335,13 @@ impl ComposedLayout {
     }
 
     pub fn shape(&self) -> &Shape {
-        self.outer.shape()
+        self.first_layout.shape()
     }
 
     /// Size of the domain; panics if it depends on a runtime extent.
     #[track_caller]
     pub fn size(&self) -> usize {
-        self.outer.size()
+        self.first_layout.size()
     }
 
     /// The span a shared-memory allocation of a swizzled layout covers: the
@@ -345,15 +350,18 @@ impl ComposedLayout {
     /// inner layout's cosize.
     #[track_caller]
     pub(crate) fn allocation_size(&self) -> usize {
-        match &self.inner {
-            Inner::Swizzle(sw) => {
-                let off = self.offset.as_leaf().and_then(IndexExpr::as_static).unwrap_or_else(|| {
-                    panic!("make_smem_tensor: the offset {} of {self} must be a static integer", self.offset)
+        match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) => {
+                let off = self.intermediate_offset.as_leaf().and_then(IndexExpr::as_static).unwrap_or_else(|| {
+                    panic!(
+                        "make_smem_tensor: the offset {} of {self} must be a static integer",
+                        self.intermediate_offset
+                    )
                 });
-                let span = self.outer.cosize() + off;
+                let span = self.first_layout.cosize() + off;
                 if sw.is_identity() { span } else { span.next_multiple_of(sw.period()) }
             }
-            Inner::Layout(l) => l.cosize(),
+            LayoutOrSwizzle::Layout(l) => l.cosize(),
         }
     }
 
@@ -365,12 +373,12 @@ impl ComposedLayout {
     #[track_caller]
     pub fn cosize(&self) -> usize {
         self.require_swizzle_inner("ComposedLayout::cosize");
-        self.outer.cosize()
+        self.first_layout.cosize()
     }
 
     #[track_caller]
     fn require_swizzle_inner(&self, what: &str) {
-        if let Inner::Layout(_) = self.inner {
+        if let LayoutOrSwizzle::Layout(_) = self.second_transformation_layout_or_swizzle {
             panic!(
                 "{what}: {self} has a layout as its inner function, and the cosize of such a composed layout is not \
                  defined (as in the CuTe dialect); take the cosize of its inner or outer layout"
@@ -381,12 +389,12 @@ impl ComposedLayout {
     /// CuTe's `max_alignment` of a composed layout: the gcd of the inner's
     /// and the outer layout's.
     pub fn max_alignment(&self) -> usize {
-        let a = match &self.inner {
-            Inner::Swizzle(sw) if sw.is_identity() => return self.outer.max_alignment(),
-            Inner::Swizzle(sw) => sw.max_alignment(),
-            Inner::Layout(l) => l.max_alignment(),
+        let a = match &self.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) if sw.is_identity() => return self.first_layout.max_alignment(),
+            LayoutOrSwizzle::Swizzle(sw) => sw.max_alignment(),
+            LayoutOrSwizzle::Layout(l) => l.max_alignment(),
         };
-        let b = self.outer.max_alignment();
+        let b = self.first_layout.max_alignment();
         let mut g = (a, b);
         while g.1 != 0 {
             g = (g.1, g.0 % g.1);
@@ -396,40 +404,40 @@ impl ComposedLayout {
 
     /// Number of top-level modes of the outer layout.
     pub fn rank(&self) -> usize {
-        self.outer.rank()
+        self.first_layout.rank()
     }
 
     /// Nesting depth of the outer layout's shape.
     pub fn depth(&self) -> usize {
-        self.outer.depth()
+        self.first_layout.depth()
     }
 
     /// Mode `i` (CuTe DSL's `layout[i]`): the same inner and offset over
     /// mode `i` of the outer layout.
     pub fn mode(&self, i: usize) -> ComposedLayout {
-        self.with_outer(self.outer.mode(i))
+        self.with_outer(self.first_layout.mode(i))
     }
 
     /// The mode at a path (CuTe DSL's `cute.get(layout, mode=...)`).
     pub fn get(&self, path: &[usize]) -> ComposedLayout {
-        self.with_outer(self.outer.get(path))
+        self.with_outer(self.first_layout.get(path))
     }
 
     /// Select (and reorder) top-level modes (CuTe DSL's `cute.select`).
     pub fn select(&self, modes: &[usize]) -> ComposedLayout {
-        self.with_outer(self.outer.select(modes))
+        self.with_outer(self.first_layout.select(modes))
     }
 
     /// Group modes `[begin, end)` into one (CuTe DSL's `cute.group_modes`).
     #[track_caller]
     pub fn group_modes(&self, begin: usize, end: usize) -> ComposedLayout {
-        self.with_outer(self.outer.group(begin, end))
+        self.with_outer(self.first_layout.group(begin, end))
     }
 
     /// Merge contiguous modes of the outer layout (CuTe DSL's
     /// `cute.coalesce`).
     pub fn coalesce(&self) -> ComposedLayout {
-        self.with_outer(self.outer.coalesce())
+        self.with_outer(self.first_layout.coalesce())
     }
 
     /// Slice with `coord` (CuTe DSL's `cute.slice_`): the kept modes of the
@@ -437,8 +445,12 @@ impl ComposedLayout {
     /// composed offset, since the swizzle does not distribute over `+`.
     #[track_caller]
     pub fn slice(&self, coord: impl Into<SliceCoord>) -> ComposedLayout {
-        let (outer, off) = self.outer.slice_and_offset_in(&coord.into(), "ComposedLayout::slice");
-        ComposedLayout { inner: self.inner.clone(), offset: tuple_sum(&self.offset, &off), outer }
+        let (outer, off) = self.first_layout.slice_and_offset_in(&coord.into(), "ComposedLayout::slice");
+        ComposedLayout {
+            second_transformation_layout_or_swizzle: self.second_transformation_layout_or_swizzle.clone(),
+            intermediate_offset: tuple_sum(&self.intermediate_offset, &off),
+            first_layout: outer,
+        }
     }
 
     /// Slice with `coord` and return the result with an offset, as the CuTe
@@ -455,8 +467,8 @@ impl ComposedLayout {
     pub fn slice_and_offset(&self, coord: impl Into<SliceCoord>) -> (ComposedLayout, Coord) {
         let coord = coord.into();
         let sliced = self.slice(coord.clone());
-        if sliced.outer.rank() == 0 || !coord.has_underscore() {
-            let value = sliced.apply_inner(&sliced.offset, "ComposedLayout::slice_and_offset");
+        if sliced.first_layout.rank() == 0 || !coord.has_underscore() {
+            let value = sliced.apply_inner(&sliced.intermediate_offset, "ComposedLayout::slice_and_offset");
             return (sliced, value);
         }
         if let Some((affine, start)) = sliced.decay() {
@@ -469,14 +481,15 @@ impl ComposedLayout {
     /// layout equals, if one does: `f(c) = f(0) + sum_i c_i * (f(e_i) -
     /// f(0))`, checked at every coordinate.
     fn decay(&self) -> Option<(Layout, usize)> {
-        let Inner::Swizzle(sw) = self.inner else { return None };
-        let off = self.offset.as_leaf()?.as_static()?;
-        if !self.outer.is_static() || self.outer.has_scaled_basis() || self.outer.size() > 1 << 16 {
+        let LayoutOrSwizzle::Swizzle(sw) = self.second_transformation_layout_or_swizzle else { return None };
+        let off = self.intermediate_offset.as_leaf()?.as_static()?;
+        if !self.first_layout.is_static() || self.first_layout.has_scaled_basis() || self.first_layout.size() > 1 << 16
+        {
             return None;
         }
-        let f = |i: usize| sw.apply(off + self.outer.call(i)) as i64;
+        let f = |i: usize| sw.apply(off + self.first_layout.call(i)) as i64;
         let f0 = f(0);
-        let shape = self.outer.shape().flat_leaves();
+        let shape = self.first_layout.shape().flat_leaves();
         let mut strides = Vec::with_capacity(shape.len());
         let mut unit = 1;
         for s in &shape {
@@ -486,10 +499,10 @@ impl ComposedLayout {
         }
         let stride = Tree::unflatten(
             &strides.iter().map(|&d| super::basis::StrideLeaf::Int(IndexExpr::from_signed(d))).collect::<Vec<_>>(),
-            self.outer.shape(),
+            self.first_layout.shape(),
         );
-        let affine = Layout::new(self.outer.shape().clone(), stride);
-        let ok = (0..self.outer.size()).all(|i| affine.offset_at(i).as_static_signed() == Some(f(i) - f0));
+        let affine = Layout::new(self.first_layout.shape().clone(), stride);
+        let ok = (0..self.first_layout.size()).all(|i| affine.offset_at(i).as_static_signed() == Some(f(i) - f0));
         ok.then_some((affine, f0 as usize))
     }
 }
@@ -498,7 +511,7 @@ impl ComposedLayout {
 /// `make_layout_like` and `make_fragment_like` do.
 impl LayoutSource for ComposedLayout {
     fn source_layout(&self) -> &Layout {
-        &self.outer
+        &self.first_layout
     }
 }
 
@@ -507,7 +520,7 @@ impl LayoutSource for ComposedLayout {
 /// keep the inner and the offset.
 impl Tileable for ComposedLayout {
     fn layout_ref(&self) -> &Layout {
-        &self.outer
+        &self.first_layout
     }
 
     fn with_layout(&self, layout: Layout) -> Self {
@@ -521,14 +534,18 @@ impl HasCosize for ComposedLayout {
     #[track_caller]
     fn cosize_at(&self, mode: &[usize]) -> IndexExpr {
         self.require_swizzle_inner("cosize");
-        self.outer.cosize_at(mode)
+        self.first_layout.cosize_at(mode)
     }
 }
 
 /// `inner o offset o outer`, as CuTe prints it: `S<3,4,3> o 0 o (8,64):(64,1)`.
 impl fmt::Display for ComposedLayout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} o {} o {}", self.inner, self.offset, self.outer)
+        write!(
+            f,
+            "{} o {} o {}",
+            self.second_transformation_layout_or_swizzle, self.intermediate_offset, self.first_layout
+        )
     }
 }
 
@@ -536,7 +553,7 @@ impl HasShape for ComposedLayout {
     type Leaf = IndexExpr;
 
     fn shape(&self) -> &Shape {
-        self.outer.shape()
+        self.first_layout.shape()
     }
 }
 
@@ -546,10 +563,14 @@ impl HasShape for ComposedLayout {
 /// outer layout of integer strides (it permutes offsets, which a layout with
 /// basis strides does not give) and an integer offset.
 #[track_caller]
-pub fn make_composed_layout(inner: impl Into<Inner>, offset: impl Into<Coord>, outer: Layout) -> ComposedLayout {
+pub fn make_composed_layout(
+    inner: impl Into<LayoutOrSwizzle>,
+    offset: impl Into<Coord>,
+    outer: Layout,
+) -> ComposedLayout {
     let inner = inner.into();
     let offset = offset.into();
-    if let Inner::Swizzle(sw) = &inner {
+    if let LayoutOrSwizzle::Swizzle(sw) = &inner {
         if let Some((path, leaf)) = outer.stride().first_basis() {
             panic!(
                 "make_composed_layout: invalid composition {sw} o {offset} o {outer}: a swizzle permutes offsets, \
@@ -561,7 +582,7 @@ pub fn make_composed_layout(inner: impl Into<Inner>, offset: impl Into<Coord>, o
             "make_composed_layout: the offset {offset} of a swizzle o offset o {outer} must be an integer"
         );
     }
-    ComposedLayout { inner, offset, outer }
+    ComposedLayout { second_transformation_layout_or_swizzle: inner, intermediate_offset: offset, first_layout: outer }
 }
 
 /// The swizzle of a layout (CuTe DSL's `get_swizzle_portion`): a composed
@@ -599,7 +620,7 @@ impl SwizzlePortion for ComposedLayout {
     }
 
     fn nonswizzle_portion(&self) -> Layout {
-        self.outer.clone()
+        self.first_layout.clone()
     }
 }
 

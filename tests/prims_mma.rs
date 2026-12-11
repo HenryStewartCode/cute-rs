@@ -19,7 +19,7 @@
 
 use cute_rs::prelude::*;
 use cute_rs::prims::*;
-use cute_rs::tcgen05::{self, CtaGroup, Ld32x32bOp, Repetition, St32x32bOp};
+use cute_rs::tcgen05::{self, Ld32x32bOp, MmaNumberOfBlocksInvolved, Repetition, St32x32bOp};
 
 const LANE: i32 = 1 << 16;
 /// TMEM columns allocated.
@@ -167,7 +167,7 @@ impl Ctx {
     }
     /// Commit, and wait (this thread) on mbarrier phase `phase`.
     fn sync(&self, phase: i32) {
-        tcgen05::commit(&self.mbar, None, CtaGroup::ONE);
+        tcgen05::commit(&self.mbar, None, MmaNumberOfBlocksInvolved::ONE);
         mbarrier_wait(&self.mbar, phase);
     }
     /// Overwrite shared bytes `from..from + n` with the patch image's (at the same offsets).
@@ -192,10 +192,10 @@ fn harness(
     issue: impl Fn(&Ctx) + 'static,
 ) -> Kernel {
     Kernel::builder(name).block_dim([128, 1, 1]).target(arch).build(move || {
-        let img = param_tensor::<u32>("smem", Layout::col_major(smem_len / 4));
-        let patch = param_tensor::<u32>("patch", Layout::col_major(smem_len / 4));
-        let tin_g = param_tensor::<u32>("tin", Layout::col_major((128 * tin).max(1)));
-        let gout = param_tensor::<u32>("out", Layout::col_major(128 * out));
+        let img = global_parameter_tensor::<u32>("smem", Layout::col_major(smem_len / 4));
+        let patch = global_parameter_tensor::<u32>("patch", Layout::col_major(smem_len / 4));
+        let tin_g = global_parameter_tensor::<u32>("tin", Layout::col_major((128 * tin).max(1)));
+        let gout = global_parameter_tensor::<u32>("out", Layout::col_major(128 * out));
         let sm = make_smem_tensor_aligned::<u32>(Layout::col_major(smem_len / 4), 1024);
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
@@ -234,7 +234,7 @@ fn harness(
         if_(warp.eq(0), || {
             if_(elect_one(), || {
                 issue(&ctx);
-                tcgen05::commit(&mbar, None, CtaGroup::ONE);
+                tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE);
             })
         });
         sync_threads();
@@ -440,7 +440,7 @@ fn a_collector_reuse_reads_the_filled_tile() {
             let opts = Tcgen05MmaOptions { collector_op: Some(op), ..Default::default() };
             tcgen05_mma(
                 Tcgen05MmaKind::F16,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(32 * i),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(B_OFF + 4096 * i)),
@@ -505,10 +505,19 @@ fn ashift_shifts_a_up_one_row_per_sub_partition() {
     let kernel = harness("ashift", Arch::Sm100a, img.len(), 8, 64, 0, move |c| {
         let a_tmem = c.t(TIN);
         let shift = Tcgen05MmaOptions { a_shift: true, ..Default::default() };
-        tcgen05_mma(Tcgen05MmaKind::F16, CtaGroup::ONE, c.t(0), a_tmem, sw128_desc(c.s(B_OFF)), id, false, shift);
         tcgen05_mma(
             Tcgen05MmaKind::F16,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
+            c.t(0),
+            a_tmem,
+            sw128_desc(c.s(B_OFF)),
+            id,
+            false,
+            shift,
+        );
+        tcgen05_mma(
+            Tcgen05MmaKind::F16,
+            MmaNumberOfBlocksInvolved::ONE,
             c.t(32),
             a_tmem,
             sw128_desc(c.s(B_OFF)),
@@ -548,7 +557,7 @@ fn scale_input_d_scales_the_accumulator() {
                     let opts = Tcgen05MmaOptions { scale_input_d: (j == 1).then_some(s), ..Default::default() };
                     tcgen05_mma(
                         ty.kind(),
-                        CtaGroup::ONE,
+                        MmaNumberOfBlocksInvolved::ONE,
                         c.t(0),
                         sw128_desc(c.s(32 * j)),
                         sw128_desc(c.s(B_OFF + 32 * j)),
@@ -732,7 +741,7 @@ fn sparse_block_scaled_tiles_match_plain_rust() {
         let kernel = harness(&name, Arch::Sm100a, img.len(), 10, 64, 0, move |c| {
             tcgen05_mma_sp_block_scale(
                 kind,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(0),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(B_OFF)),
@@ -775,8 +784,8 @@ struct WarpCase {
 
 fn warp_kernel(name: &str, c: WarpCase, arch: Arch) -> Kernel {
     Kernel::builder(name).block_dim([32, 1, 1]).target(arch).build(move || {
-        let regs = param_tensor::<u32>("regs", Layout::col_major(32 * 11));
-        let out = param_tensor::<f32>("out", Layout::col_major(32 * 4));
+        let regs = global_parameter_tensor::<u32>("regs", Layout::col_major(32 * 11));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32 * 4));
         let l = lane_idx();
         let r = |i: i32| regs.load(l * 11 + i);
         let (k, dt) = if c.fp4 { (128, DType::F4E2M1FN) } else { (64, DType::F8E4M3FN) };
@@ -937,15 +946,33 @@ fn slicek_kernel(v: Variant) -> Kernel {
                     }
                 };
                 if v == NGroupATmemShiftWdm {
-                    tcgen05_mma(kind, CtaGroup::ONE, c.t(0), c.t(TIN), desc_b, id, group != 0, opts);
+                    tcgen05_mma(kind, MmaNumberOfBlocksInvolved::ONE, c.t(0), c.t(TIN), desc_b, id, group != 0, opts);
                 } else {
-                    tcgen05_mma(kind, CtaGroup::ONE, c.t(0), desc_a, desc_b, id, false, opts);
+                    tcgen05_mma(kind, MmaNumberOfBlocksInvolved::ONE, c.t(0), desc_a, desc_b, id, false, opts);
                 }
             }
         } else if a_tmem {
-            tcgen05_mma(kind, CtaGroup::ONE, c.t(0), c.t(TIN), desc_b_expanded, id, false, Default::default());
+            tcgen05_mma(
+                kind,
+                MmaNumberOfBlocksInvolved::ONE,
+                c.t(0),
+                c.t(TIN),
+                desc_b_expanded,
+                id,
+                false,
+                Default::default(),
+            );
         } else {
-            tcgen05_mma(kind, CtaGroup::ONE, c.t(0), desc_a, desc_b_expanded, id, false, Default::default());
+            tcgen05_mma(
+                kind,
+                MmaNumberOfBlocksInvolved::ONE,
+                c.t(0),
+                desc_a,
+                desc_b_expanded,
+                id,
+                false,
+                Default::default(),
+            );
         }
     })
 }
@@ -1048,7 +1075,16 @@ fn build_time_diagnostics() {
                 collector_op: Some(Tcgen05MmaCollectorOp::USE),
                 ..Default::default()
             };
-            tcgen05_mma(Tcgen05MmaKind::F16, CtaGroup::ONE, c.t(0), c.t(64), sw128_desc(c.s(0)), f16, false, o)
+            tcgen05_mma(
+                Tcgen05MmaKind::F16,
+                MmaNumberOfBlocksInvolved::ONE,
+                c.t(0),
+                c.t(64),
+                sw128_desc(c.s(0)),
+                f16,
+                false,
+                o,
+            )
         });
     });
     assert!(e.contains(".ashift with .collector::a::use"), "{e}");
@@ -1058,7 +1094,7 @@ fn build_time_diagnostics() {
             let o = Tcgen05MmaOptions { a_shift: true, ..Default::default() };
             tcgen05_mma(
                 Tcgen05MmaKind::F16,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(0),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(0)),
@@ -1076,7 +1112,7 @@ fn build_time_diagnostics() {
             let o = Tcgen05MmaOptions { scale_input_d: Some(1), ..Default::default() };
             tcgen05_mma(
                 Tcgen05MmaKind::I8,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(0),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(0)),
@@ -1092,7 +1128,7 @@ fn build_time_diagnostics() {
             let o = Tcgen05MmaOptions { scale_input_d: Some(16), ..Default::default() };
             tcgen05_mma(
                 Tcgen05MmaKind::F16,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(0),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(0)),
@@ -1109,7 +1145,7 @@ fn build_time_diagnostics() {
         build_one(move |c| {
             tcgen05_mma(
                 Tcgen05MmaKind::F16,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(0),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(0)),
@@ -1126,7 +1162,7 @@ fn build_time_diagnostics() {
             let rt = Tcgen05InstrDesc::from_bits(c.tmem.to::<u32>());
             tcgen05_mma(
                 Tcgen05MmaKind::F16,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 c.t(0),
                 sw128_desc(c.s(0)),
                 sw128_desc(c.s(0)),
@@ -1235,7 +1271,7 @@ fn tc_kernels(arch: Arch) -> Vec<(Kernel, Vec<&'static str>)> {
         let o = |op| Tcgen05MmaOptions { collector_op: Some(op), ..Default::default() };
         tcgen05_mma(
             Tcgen05MmaKind::F16,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             c.t(0),
             sw128_desc(c.s(0)),
             sw128_desc(c.s(B_OFF)),
@@ -1249,14 +1285,32 @@ fn tc_kernels(arch: Arch) -> Vec<(Kernel, Vec<&'static str>)> {
             scale_input_d: Some(5),
             ..Default::default()
         };
-        tcgen05_mma(Tcgen05MmaKind::TF32, CtaGroup::ONE, c.t(0), c.t(TIN), sw128_desc(c.s(B_OFF)), tf32, true, shift);
+        tcgen05_mma(
+            Tcgen05MmaKind::TF32,
+            MmaNumberOfBlocksInvolved::ONE,
+            c.t(0),
+            c.t(TIN),
+            sw128_desc(c.s(B_OFF)),
+            tf32,
+            true,
+            shift,
+        );
         let wdm = Tcgen05MmaOptions {
             a_shift: true,
             write_disable_mask: Some(vec![Value::constant(0); 4]),
             scale_input_d: Some(2),
             ..Default::default()
         };
-        tcgen05_mma(Tcgen05MmaKind::F16, CtaGroup::ONE, c.t(0), c.t(TIN), sw128_desc(c.s(B_OFF)), f16, true, wdm);
+        tcgen05_mma(
+            Tcgen05MmaKind::F16,
+            MmaNumberOfBlocksInvolved::ONE,
+            c.t(0),
+            c.t(TIN),
+            sw128_desc(c.s(B_OFF)),
+            f16,
+            true,
+            wdm,
+        );
     });
     let sp_id = idesc(Ty::E4M3, DType::F32, 32, 64, true);
     let ws_sp = harness("ws_sp_t", arch, 32768, 0, 64, 0, move |c| {
@@ -1291,7 +1345,7 @@ fn tc_kernels(arch: Arch) -> Vec<(Kernel, Vec<&'static str>)> {
         let (a, b) = (sw128_desc(c.s(0)), sw128_desc(c.s(B_OFF)));
         tcgen05_mma_sp_block_scale(
             Tcgen05MmaKind::MXF4NVF4,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             c.t(0),
             a,
             b,

@@ -248,7 +248,7 @@ fn raw_pointers_and_views() {
 fn a_null_pointer_for_an_unused_parameter() {
     let Some((ctx, tc)) = device() else { return };
     let kernel = Kernel::builder("maybe_bias").block_dim([64, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
         let bias = param_ptr::<f32>("bias");
         let use_bias = param_scalar::<i32>("use_bias");
         let i = thread_idx().x;

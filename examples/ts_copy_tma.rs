@@ -59,7 +59,7 @@ pub fn build(rows: usize, cols: usize, leader: bool) -> Kernel {
     Kernel::builder(name).block_dim([256, 1, 1]).target(Arch::Sm90a).build(move || {
         let a = param_tensor_aligned::<F16>("matrix_a", Layout::new((rows, cols), (cols, 1)), 16);
         // The output as a flat array (row-major offsets).
-        let b = param_tensor::<F16>("matrix_b", Layout::col_major(rows * cols));
+        let b = global_parameter_tensor::<F16>("matrix_b", Layout::col_major(rows * cols));
         // The TMA descriptor of a (1, TILE) box.
         let row_tile = Layout::new((1usize, TILE), (TILE, 1usize));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();

@@ -21,13 +21,13 @@
 //! nothing here is assembled.
 
 use CollectorOp::{DISCARD, FILL, LASTUSE, USE};
-use OperandMajorMode::{K, MN};
-use SmemLayoutAtomKind::{K_SW64, K_SW128, MN_SW128};
+use MN_Major_Or_K_Major::{K_Major, MN_Major};
+use MmaSharedMemoryLayoutPattern::{K_SW64, K_SW128, MN_SW128};
 use cute_rs::block::block_copy;
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CollectorOp, Cp4x32x128bOp, CtaGroup, Field, Ld32x32bOp, OperandSource, Repetition,
-    SM107BlockScaledMmaMXF8F6F4Op, SM107MmaFP8Op, SM107MmaMXF4NVF4Op, SmemLayoutAtomKind,
+    self, CollectorOp, Cp4x32x128bOp, Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern,
+    Repetition, SM107BlockScaledMmaMXF8F6F4Op, SM107MmaFP8Op, SM107MmaMXF4NVF4Op, TMEM_or_SMEM,
 };
 
 const LANE: usize = 1 << 16;
@@ -38,8 +38,8 @@ struct Case {
     n: usize,
     k: usize,
     pair: bool,
-    a_kind: SmemLayoutAtomKind,
-    b_kind: SmemLayoutAtomKind,
+    a_kind: MmaSharedMemoryLayoutPattern,
+    b_kind: MmaSharedMemoryLayoutPattern,
     a_fmt: Fmt,
     b_fmt: Fmt,
     /// FP4 packed two per byte (mxf4nvf4) rather than the padded image.
@@ -99,9 +99,9 @@ fn image(fmt: Fmt, packed: bool, v: &[f32]) -> Vec<u8> {
         .collect()
 }
 
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<T>(kind);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -125,7 +125,7 @@ fn fill(g: &Tensor<u8>, s: &Tensor<u8>, row0: Int32, mn: usize, kb: usize, mn_ma
 
 /// Shared-memory scale factors: `kt` chunks of 128 rows by 4 factors.
 fn sf_smem_layout(vec: usize, kt: usize) -> Layout {
-    let chunk = utils::BlockScaledBasicChunk::new(vec, OperandMajorMode::K);
+    let chunk = utils::BlockScaledBasicChunk::new(vec, MN_Major_Or_K_Major::K_Major);
     Layout::from_modes([chunk.layout().clone(), Layout::new(kt, 512)])
 }
 
@@ -178,17 +178,21 @@ fn tile_kernel<TA: Numeric, TB: Numeric, S: Numeric>(
     let (kab, kbb) = (row_bytes(a_fmt, packed, k), row_bytes(b_fmt, packed, k));
     let nsf = if scaled { kb / vec } else { 0 };
     let kt = if scaled { k / vec / 4 } else { 0 };
-    let group = if pair { CtaGroup::TWO } else { CtaGroup::ONE };
+    let group = if pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     Kernel::builder(name).block_dim([128, 1, 1]).target(target).build(move || {
-        let a_mn = a_kind.major_mode() == OperandMajorMode::MN;
-        let b_mn = b_kind.major_mode() == OperandMajorMode::MN;
-        let ga =
-            param_tensor::<u8>("a", if a_mn { Layout::new((kab, m), (m, 1)) } else { Layout::new((m, kab), (kab, 1)) });
-        let gb =
-            param_tensor::<u8>("b", if b_mn { Layout::new((kbb, n), (n, 1)) } else { Layout::new((n, kbb), (kbb, 1)) });
-        let gsfa = param_tensor::<u8>("sfa", Layout::col_major((v * kt * 512).max(1)));
-        let gsfb = param_tensor::<u8>("sfb", Layout::col_major((kt * 512).max(1)));
-        let gc = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let a_mn = a_kind.major_mode() == MN_Major_Or_K_Major::MN_Major;
+        let b_mn = b_kind.major_mode() == MN_Major_Or_K_Major::MN_Major;
+        let ga = global_parameter_tensor::<u8>(
+            "a",
+            if a_mn { Layout::new((kab, m), (m, 1)) } else { Layout::new((m, kab), (kab, 1)) },
+        );
+        let gb = global_parameter_tensor::<u8>(
+            "b",
+            if b_mn { Layout::new((kbb, n), (n, 1)) } else { Layout::new((n, kbb), (kbb, 1)) },
+        );
+        let gsfa = global_parameter_tensor::<u8>("sfa", Layout::col_major((v * kt * 512).max(1)));
+        let gsfb = global_parameter_tensor::<u8>("sfb", Layout::col_major((kt * 512).max(1)));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
         let sa = make_smem_tensor_aligned::<TA>(operand_layout::<TA>(a_kind, ma, k), 1024);
         let sb = make_smem_tensor_aligned::<TB>(operand_layout::<TB>(b_kind, nb, k), 1024);
@@ -320,8 +324,8 @@ fn run<TA: Numeric, TB: Numeric, S: Numeric>(name: &str, op: impl Into<MmaAtom>,
     };
     let a_img = image(a_fmt, packed, &av);
     let b_img = image(b_fmt, packed, &bv);
-    let a_img = if a_kind.major_mode() == OperandMajorMode::MN { transpose(a_img, m, k) } else { a_img };
-    let b_img = if b_kind.major_mode() == OperandMajorMode::MN { transpose(b_img, n, k) } else { b_img };
+    let a_img = if a_kind.major_mode() == MN_Major_Or_K_Major::MN_Major { transpose(a_img, m, k) } else { a_img };
+    let b_img = if b_kind.major_mode() == MN_Major_Or_K_Major::MN_Major { transpose(b_img, n, k) } else { b_img };
     let v = if pair { 2 } else { 1 };
     let ma = m / v;
     let mut sfa = vec![0u8; (v * kt * 512).max(1)];
@@ -368,44 +372,56 @@ fn case(m: usize, n: usize, k: usize, fmts: (Fmt, Fmt), packed: bool, vec: usize
 
 #[test]
 fn fp8_k64_and_k32_tiles_match_the_rust_reference() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let f8 = |a, b, shape: (usize, usize, usize), bm| {
-        SM107MmaFP8Op::new(a, b, DType::F32, shape, one, s, K, bm, DISCARD, DISCARD)
+        SM107MmaFP8Op::new(a, b, DType::F32, shape, one, s, K_Major, bm, DISCARD, DISCARD)
     };
     // K = 64 (the default), E4M3 x E5M2, two MMAs.
-    let op = f8(DType::F8E4M3FN, DType::F8E5M2, (128, 64, 64), K);
+    let op = f8(DType::F8E4M3FN, DType::F8E5M2, (128, 64, 64), K_Major);
     assert_eq!(op.shape_mnk(), (128, 64, 64));
     let c = case(128, 64, 128, (Fmt::E4M3, Fmt::E5M2), false, 0, Sf::Ue8m0);
     run::<F8E4M3FN, F8E5M2, u8>("rubin_fp8_k64", op, c);
     // K = 64 with an MN-major B (N step 16).
-    let op = f8(DType::F8E5M2, DType::F8E4M3FN, (128, 128, 64), MN);
+    let op = f8(DType::F8E5M2, DType::F8E4M3FN, (128, 128, 64), MN_Major);
     let c = Case { b_kind: MN_SW128, ..case(128, 128, 128, (Fmt::E5M2, Fmt::E4M3), false, 0, Sf::Ue8m0) };
     run::<F8E5M2, F8E4M3FN, u8>("rubin_fp8_k64_mn", op, c);
     // K = 32, four MMAs.
-    let op = f8(DType::F8E4M3FN, DType::F8E4M3FN, (128, 64, 32), K);
+    let op = f8(DType::F8E4M3FN, DType::F8E4M3FN, (128, 64, 32), K_Major);
     let c = case(128, 64, 128, (Fmt::E4M3, Fmt::E4M3), false, 0, Sf::Ue8m0);
     run::<F8E4M3FN, F8E4M3FN, u8>("rubin_fp8_k32", op, c);
 }
 
 #[test]
 fn mxf8f6f4_k64_tiles_match_the_rust_reference() {
-    let s = OperandSource::SMEM;
+    let s = TMEM_or_SMEM::SMEM;
     let mx = |a, b, shape, group| {
-        SM107BlockScaledMmaMXF8F6F4Op::new(a, b, DType::F8E8M0FNU, 32, shape, group, s, K, K, DISCARD, DISCARD)
+        SM107BlockScaledMmaMXF8F6F4Op::new(
+            a,
+            b,
+            DType::F8E8M0FNU,
+            32,
+            shape,
+            group,
+            s,
+            K_Major,
+            K_Major,
+            DISCARD,
+            DISCARD,
+        )
     };
     // E2M1 (padded) x E4M3, two factors per MMA: the IDs walk bytes 0 and 2.
-    let op = mx(DType::F4E2M1FN, DType::F8E4M3FN, (128, 64), CtaGroup::ONE);
+    let op = mx(DType::F4E2M1FN, DType::F8E4M3FN, (128, 64), MmaNumberOfBlocksInvolved::ONE);
     let c = case(128, 64, 128, (Fmt::E2M1, Fmt::E4M3), false, 32, Sf::Ue8m0);
     run::<u8, F8E4M3FN, F8E8M0FNU>("rubin_mxf8f6f4", op, c);
     // A pair: M = 256.
-    let op = mx(DType::F8E4M3FN, DType::F8E5M2, (256, 128), CtaGroup::TWO);
+    let op = mx(DType::F8E4M3FN, DType::F8E5M2, (256, 128), MmaNumberOfBlocksInvolved::TWO);
     let c = Case { pair: true, ..case(256, 128, 128, (Fmt::E4M3, Fmt::E5M2), false, 32, Sf::Ue8m0) };
     run::<F8E4M3FN, F8E5M2, F8E8M0FNU>("rubin_mxf8f6f4_pair", op, c);
 }
 
 #[test]
 fn mxf4nvf4_k128_tiles_match_the_rust_reference() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let fp4 = (Fmt::E2M1, Fmt::E2M1);
     let nv = |sf, vec, n| SM107MmaMXF4NVF4Op::new(sf, vec, (128, n), one, s, DISCARD, DISCARD);
     // 16-element vectors: eight factors per MMA, two blocks of four columns.
@@ -433,18 +449,28 @@ enum Reuse {
 
 /// Three MMAs `D_i = A_i B^T` (FP8 K = 64, 128 x 64 each) sharing one B tile.
 fn reuse_kernel(name: &str, mode: Reuse) -> Kernel {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
-    let base =
-        SM107MmaFP8Op::new(DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K, K, DISCARD, DISCARD);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
+    let base = SM107MmaFP8Op::new(
+        DType::F8E4M3FN,
+        DType::F8E4M3FN,
+        DType::F32,
+        (128, 64),
+        one,
+        s,
+        K_Major,
+        K_Major,
+        DISCARD,
+        DISCARD,
+    );
     let ops = match mode {
         Reuse::Collect | Reuse::ChangeB => [FILL, USE, LASTUSE],
         Reuse::Discard => [DISCARD; 3],
         Reuse::UseFirst => [USE, USE, LASTUSE],
     };
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm107a).build(move || {
-        let ga = param_tensor::<u8>("a", Layout::new((384, 64), (64, 1)));
-        let gb = param_tensor::<u8>("b", Layout::new((64, 64), (64, 1)));
-        let gc = param_tensor::<f32>("c", Layout::new((128, 192), (192, 1)));
+        let ga = global_parameter_tensor::<u8>("a", Layout::new((384, 64), (64, 1)));
+        let gb = global_parameter_tensor::<u8>("b", Layout::new((64, 64), (64, 1)));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((128, 192), (192, 1)));
         let mmas: Vec<TiledMma> = ops
             .iter()
             .map(|&o| make_tiled_mma(base.with_collectors(DISCARD, o), Layout::col_major((1, 1, 1))))
@@ -540,11 +566,12 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
 
 #[test]
 fn illegal_rubin_operations_panic_when_built() {
-    let (one, two, s, tm) = (CtaGroup::ONE, CtaGroup::TWO, OperandSource::SMEM, OperandSource::TMEM);
+    let (one, two, s, tm) =
+        (MmaNumberOfBlocksInvolved::ONE, MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM, TMEM_or_SMEM::TMEM);
     let (e4, f32_) = (DType::F8E4M3FN, DType::F32);
     // K the op does not have.
     let e = panic_text(|| {
-        SM107MmaFP8Op::new(e4, e4, f32_, (128, 64, 128), one, s, K, K, DISCARD, DISCARD);
+        SM107MmaFP8Op::new(e4, e4, f32_, (128, 64, 128), one, s, K_Major, K_Major, DISCARD, DISCARD);
     });
     assert!(e.contains("K is 128"), "{e}");
     let e = panic_text(|| {
@@ -552,12 +579,24 @@ fn illegal_rubin_operations_panic_when_built() {
     });
     assert!(e.contains("K = 128"), "{e}");
     let e = panic_text(|| {
-        SM107BlockScaledMmaMXF8F6F4Op::new(e4, e4, DType::F8E8M0FNU, 32, (128, 64, 32), one, s, K, K, DISCARD, DISCARD);
+        SM107BlockScaledMmaMXF8F6F4Op::new(
+            e4,
+            e4,
+            DType::F8E8M0FNU,
+            32,
+            (128, 64, 32),
+            one,
+            s,
+            K_Major,
+            K_Major,
+            DISCARD,
+            DISCARD,
+        );
     });
     assert!(e.contains("K = 64"), "{e}");
     // Types and vectors.
     let e = panic_text(|| {
-        SM107MmaFP8Op::new(DType::F8E5M3FNU, e4, f32_, (128, 64), one, s, K, K, DISCARD, DISCARD);
+        SM107MmaFP8Op::new(DType::F8E5M3FNU, e4, f32_, (128, 64), one, s, K_Major, K_Major, DISCARD, DISCARD);
     });
     assert!(e.contains("a_dtype"), "{e}");
     let e = panic_text(|| {
@@ -569,7 +608,19 @@ fn illegal_rubin_operations_panic_when_built() {
     });
     assert!(e.contains("sf_vec_size"), "{e}");
     let e = panic_text(|| {
-        SM107BlockScaledMmaMXF8F6F4Op::new(e4, e4, DType::F8E4M3FN, 32, (128, 64), one, s, K, K, DISCARD, DISCARD);
+        SM107BlockScaledMmaMXF8F6F4Op::new(
+            e4,
+            e4,
+            DType::F8E4M3FN,
+            32,
+            (128, 64),
+            one,
+            s,
+            K_Major,
+            K_Major,
+            DISCARD,
+            DISCARD,
+        );
     });
     assert!(e.contains("sf_dtype"), "{e}");
     // M: 128 on one CTA, 256 on a pair, for the block-scaled forms.
@@ -579,7 +630,7 @@ fn illegal_rubin_operations_panic_when_built() {
     assert!(e.contains("M is 128") && e.contains("M = 256"), "{e}");
     // A's collector with A in TMEM.
     let e = panic_text(|| {
-        SM107MmaFP8Op::new(e4, e4, f32_, (128, 64), one, tm, K, K, FILL, DISCARD);
+        SM107MmaFP8Op::new(e4, e4, f32_, (128, 64), one, tm, K_Major, K_Major, FILL, DISCARD);
     });
     assert!(e.contains("a_collector_op") && e.contains("TMEM"), "{e}");
     // NV8E5M3 operands are accepted by the op but not issued.
@@ -591,8 +642,8 @@ fn illegal_rubin_operations_panic_when_built() {
         (128, 64),
         one,
         s,
-        K,
-        K,
+        K_Major,
+        K_Major,
         DISCARD,
         DISCARD,
     );
@@ -602,10 +653,21 @@ fn illegal_rubin_operations_panic_when_built() {
 #[test]
 fn rubin_mmas_target_the_sm107f_family_only() {
     let check = |k: &Kernel, a: Arch| cute_rs::validate::check_target(k.ir(), a);
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
     let fp8 = tile_kernel::<F8E4M3FN, F8E4M3FN, u8>(
         "t_rubin_fp8",
-        SM107MmaFP8Op::new(DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, (128, 64), one, s, K, K, DISCARD, DISCARD),
+        SM107MmaFP8Op::new(
+            DType::F8E4M3FN,
+            DType::F8E4M3FN,
+            DType::F32,
+            (128, 64),
+            one,
+            s,
+            K_Major,
+            K_Major,
+            DISCARD,
+            DISCARD,
+        ),
         case(128, 64, 128, (Fmt::E4M3, Fmt::E4M3), false, 0, Sf::Ue8m0),
         Arch::Sm107a,
     );
@@ -634,8 +696,19 @@ fn rubin_mmas_target_the_sm107f_family_only() {
 
 #[test]
 fn rubin_mlir() {
-    let (one, s) = (CtaGroup::ONE, OperandSource::SMEM);
-    let fp8 = SM107MmaFP8Op::new(DType::F8E4M3FN, DType::F8E5M2, DType::F32, (128, 64), one, s, K, K, DISCARD, DISCARD);
+    let (one, s) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM);
+    let fp8 = SM107MmaFP8Op::new(
+        DType::F8E4M3FN,
+        DType::F8E5M2,
+        DType::F32,
+        (128, 64),
+        one,
+        s,
+        K_Major,
+        K_Major,
+        DISCARD,
+        DISCARD,
+    );
     let idesc = fp8.kind().idesc();
     let kernels = [
         (
@@ -658,8 +731,8 @@ fn rubin_mlir() {
                     (128, 64),
                     one,
                     s,
-                    K,
-                    K,
+                    K_Major,
+                    K_Major,
                     DISCARD,
                     DISCARD,
                 ),

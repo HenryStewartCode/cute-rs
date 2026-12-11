@@ -111,8 +111,8 @@ fn assume_enables_a_vector_copy() {
             let x = make_tensor(&param_ptr::<f32>("x"), layout).slice((.., 1));
             let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
             let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-            let thr = tiled.get_slice(thread_idx().x);
-            let t_x = thr.partition_s(&x);
+            let thr = tiled.copy_thread_view(thread_idx().x);
+            let t_x = thr.create_source_view_for_thread(&x);
             copy(&tiled, &t_x, &make_fragment_like::<f32, _>(&t_x));
         });
     });
@@ -141,7 +141,7 @@ fn assume_enables_a_vector_copy() {
 #[test]
 fn unused_assumption_is_removed() {
     let kernel = Kernel::build("unused_assume", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(1));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(1));
         let n = param_scalar::<i32>("n");
         let _ = assume(n, Some(4), false);
         out.store(0, n);
@@ -210,7 +210,7 @@ fn atomics_with_64_bit_indices() {
 fn host_fast_divmod() {
     let kernel = Kernel::builder("host_fast_divmod").block_dim([64, 1, 1]).build(|| {
         let d = param_fast_divmod("d");
-        let out = param_tensor::<i32>("out", Layout::row_major((64, 3)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((64, 3)));
         let t = thread_idx().x;
         let n = t * 33_554_431 + 7;
         let (q, r) = d.divmod(n);
@@ -269,8 +269,8 @@ fn claimed_divisors_hold_at_run_time() {
         for (da, db) in [(1, 1), (12, 8), (8, 12), (6, 4), (16, 3), (24, 24)] {
             let mut claim = 0;
             let kernel = Kernel::builder("rule").block_dim([32, 1, 1]).build(|| {
-                let out = param_tensor::<i32>("out", Layout::col_major(32));
-                let xs = param_tensor::<i32>("xs", Layout::col_major(64));
+                let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
+                let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(64));
                 let t = thread_idx().x;
                 let a = assume(xs.load(t), Some(da), false);
                 let b = assume(xs.load(t + 32), Some(db), false);
@@ -305,7 +305,7 @@ fn claimed_divisors_hold_at_run_time() {
 #[test]
 fn oversized_divisors() {
     let kernel = Kernel::build("big_divisors", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(2));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(2));
         let a = IndexExpr::from(assume(param_scalar::<i64>("a"), Some(1 << 40), false));
         let b = IndexExpr::from(assume(param_scalar::<i64>("b"), Some(1 << 40), false));
         let p = a * b;

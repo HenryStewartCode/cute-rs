@@ -55,10 +55,10 @@ fn expect_panic(f: impl FnOnce(), want: &[&str]) {
 #[test]
 fn op_parameters_are_checked() {
     use DType::*;
-    use OperandMajorMode::K;
+    use MN_Major_Or_K_Major::K_Major;
     let op = |ab, acc, shape: (usize, usize, usize), src| {
         move || {
-            warpgroup::MmaF16BF16Op::new(ab, acc, shape, src, K, K);
+            warpgroup::MmaF16BF16Op::new(ab, acc, shape, src, K_Major, K_Major);
         }
     };
     let smem = OperandSource::SMEM;
@@ -73,19 +73,26 @@ fn op_parameters_are_checked() {
     // A in registers is K-major.
     expect_panic(
         || {
-            warpgroup::MmaF16BF16Op::new(F16, F32, (64, 64), OperandSource::RMEM, OperandMajorMode::MN, K);
+            warpgroup::MmaF16BF16Op::new(
+                F16,
+                F32,
+                (64, 64),
+                OperandSource::RMEM,
+                MN_Major_Or_K_Major::MN_Major,
+                K_Major,
+            );
         },
         &["'a_src' is OperandSource::RMEM", "'a_major_mode' MN", "K-major"],
     );
-    warpgroup::MmaF16BF16Op::new(F16, F32, (64, 64), OperandSource::RMEM, K, K);
+    warpgroup::MmaF16BF16Op::new(F16, F32, (64, 64), OperandSource::RMEM, K_Major, K_Major);
     // Every legal N, with or without K.
     for n in (8..=256).step_by(8) {
-        let o = warpgroup::MmaF16BF16Op::new(F16, F32, (64, n), smem, K, OperandMajorMode::MN);
+        let o = warpgroup::MmaF16BF16Op::new(F16, F32, (64, n), smem, K_Major, MN_Major_Or_K_Major::MN_Major);
         assert_eq!(o.shape_mnk(), (64, n, 16));
         assert_eq!(o.kind().ptx(), format!("wgmma.mma_async.sync.aligned.m64n{n}k16.f32.f16.f16"));
         assert!(o.kind().trans_b && !o.kind().trans_a);
     }
-    let atom = make_mma_atom(warpgroup::MmaF16BF16Op::new(BF16, F32, (64, 256, 16), smem, K, K));
+    let atom = make_mma_atom(warpgroup::MmaF16BF16Op::new(BF16, F32, (64, 256, 16), smem, K_Major, K_Major));
     assert_eq!((atom.shape_mnk(), atom.num_threads()), ([64, 256, 16], 128));
     assert_eq!(atom.fields(), &[MmaField::ACCUMULATE]);
     assert_eq!(atom.layout_c().to_string(), "((4,8,4),(2,2,32)):((128,1,16),(64,8,512))");
@@ -118,7 +125,7 @@ fn small(proxy_fence: bool) -> Small {
     use SmemLayoutAtomKind::K_INTER;
     let a = param_tensor_aligned::<F16>("a", Layout::new((64, 16), (16, 1)), 16);
     let b = param_tensor_aligned::<F16>("b", Layout::new((8, 16), (16, 1)), 16);
-    let c = param_tensor::<f32>("c", Layout::new((64, 8), (8, 1)));
+    let c = global_parameter_tensor::<f32>("c", Layout::new((64, 8), (8, 1)));
     let mma = feature_kernels::wgmma_op::<F16, f32>(8, K_INTER, K_INTER);
     let sa = make_smem_tensor_aligned::<F16>(operand_layout::<F16>(K_INTER, 64, 16, 1), 128);
     let sb = make_smem_tensor_aligned::<F16>(operand_layout::<F16>(K_INTER, 8, 16, 1), 128);
@@ -132,9 +139,10 @@ fn small(proxy_fence: bool) -> Small {
         fence_view_async_shared();
     }
     sync_threads();
-    let thr = mma.get_slice(t);
-    let (tcra, tcrb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
-    let tcgc = thr.partition_c(&c);
+    let thr = mma.create_mma_thread_view(t);
+    let (tcra, tcrb) =
+        (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
+    let tcgc = thr.create_thread_view_c(&c);
     let acc = mma.make_fragment_c::<f32>(&tcgc);
     Small { mma, sa, tcra, tcrb, acc, tcgc }
 }
@@ -381,7 +389,7 @@ fn build_time_diagnostics() {
                     feature_kernels::wgmma_op::<F16, f32>(64, SmemLayoutAtomKind::K_SW128, SmemLayoutAtomKind::K_SW128);
                 let sa =
                     make_smem_tensor_aligned::<F16>(operand_layout::<F16>(SmemLayoutAtomKind::K_SW128, 64, 64, 1), 128);
-                let _ = mma.make_fragment_a(&mma.get_slice(thread_idx().x).partition_a(&sa));
+                let _ = mma.make_fragment_a(&mma.create_mma_thread_view(thread_idx().x).create_thread_view_a(&sa));
             });
         },
         &["aligned to 128 bytes", "make_smem_tensor_aligned(.., 1024)"],
@@ -392,7 +400,7 @@ fn build_time_diagnostics() {
                 let mma =
                     feature_kernels::wgmma_op::<F16, f32>(64, SmemLayoutAtomKind::K_SW128, SmemLayoutAtomKind::K_SW128);
                 let sa = make_smem_tensor_aligned::<F16>(Layout::new((64, 64), (1, 64)), 1024);
-                let _ = mma.make_fragment_a(&mma.get_slice(thread_idx().x).partition_a(&sa));
+                let _ = mma.make_fragment_a(&mma.create_mma_thread_view(thread_idx().x).create_thread_view_a(&sa));
             });
         },
         &["not a canonical GMMA layout"],
@@ -403,7 +411,7 @@ fn build_time_diagnostics() {
                 let mma =
                     feature_kernels::wgmma_op::<F16, f32>(64, SmemLayoutAtomKind::K_SW128, SmemLayoutAtomKind::K_SW128);
                 let r = make_fragment::<F16>((64, 64));
-                let _ = mma.make_fragment_a(&mma.get_slice(thread_idx().x).partition_a(&r));
+                let _ = mma.make_fragment_a(&mma.create_mma_thread_view(thread_idx().x).create_thread_view_a(&r));
             });
         },
         &["not in shared memory"],

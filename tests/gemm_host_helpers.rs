@@ -9,8 +9,8 @@ use cute_rs::utils::gemm::*;
 use cute_rs::utils::sm90::{compute_tile_shape_or_override, get_smem_store_op, sm90_get_smem_store_op};
 use cute_rs::utils::sm100::*;
 
-const MN: OperandMajorMode = OperandMajorMode::MN;
-const K: OperandMajorMode = OperandMajorMode::K;
+const MN: MN_Major_Or_K_Major = MN_Major_Or_K_Major::MN_Major;
+const K: MN_Major_Or_K_Major = MN_Major_Or_K_Major::K_Major;
 
 #[test]
 fn rng_is_seeded_and_uniform_enough() {

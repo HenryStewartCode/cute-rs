@@ -27,8 +27,8 @@ const WALK_THREADS: usize = 32;
 /// the index, count and phase.
 pub fn pipeline_state_walk() -> Case {
     let kernel = Kernel::builder("pipeline_state_walk").block_dim([WALK_THREADS as u32, 1, 1]).build(|| {
-        let ops = param_tensor::<u32>("ops", Layout::col_major(WALK_THREADS * PS_STEPS));
-        let out = param_tensor::<i32>("out", Layout::row_major((WALK_THREADS * PS_STEPS, 3)));
+        let ops = global_parameter_tensor::<u32>("ops", Layout::col_major(WALK_THREADS * PS_STEPS));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((WALK_THREADS * PS_STEPS, 3)));
         let t = thread_idx().x;
         let start = make_pipeline_state(PipelineUserType::Producer, PS_STAGES);
         for_range_carry(0, PS_STEPS as i32, 1, start, |k, s| {
@@ -107,8 +107,8 @@ const PSS_STEPS: usize = 30;
 /// tile (`compute_k_tile` with k tile 0 in stage `t % 3`).
 pub fn per_stage_state_walk() -> Case {
     let kernel = Kernel::builder("per_stage_state_walk").block_dim([WALK_THREADS as u32, 1, 1]).build(|| {
-        let ops = param_tensor::<u32>("ops", Layout::col_major(WALK_THREADS * PSS_STEPS));
-        let out = param_tensor::<i32>("out", Layout::row_major((WALK_THREADS * PSS_STEPS, 4)));
+        let ops = global_parameter_tensor::<u32>("ops", Layout::col_major(WALK_THREADS * PSS_STEPS));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((WALK_THREADS * PSS_STEPS, 4)));
         let t = thread_idx().x;
         let offset = t % PSS_STAGES as i32;
         let start = PerStagePipelineState::new(PSS_STAGES);
@@ -175,15 +175,15 @@ const HO_ITERS: usize = 20;
 /// Each warp's lane 0 records the index and phase of every iteration.
 pub fn mbarrier_array_handoff() -> Case {
     let kernel = Kernel::builder("mbarrier_array_handoff").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(HO_ITERS * 32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
-        let trace = param_tensor::<i32>("trace", Layout::row_major((2 * HO_ITERS, 2)));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(HO_ITERS * 32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+        let trace = global_parameter_tensor::<i32>("trace", Layout::row_major((2 * HO_ITERS, 2)));
         let lane = lane_idx();
         let storage = alloc_reserved_mbarrier(HO_STAGES, 2);
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let full = MbarrierArray::new(&storage, HO_STAGES, (PipelineOp::AsyncThread, warp), 0);
         let empty = MbarrierArray::new(&storage.offset(HO_STAGES), HO_STAGES, (PipelineOp::AsyncThread, warp), 0);
-        let data = make_smem_tensor::<u32>(Layout::col_major(HO_STAGES * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(HO_STAGES * 32));
         pipeline_init_arrive(None, false);
         pipeline_init_wait(None);
         let record = |row: Int32, s: &PipelineState| {
@@ -256,11 +256,11 @@ const AL_TILE: usize = 128;
 pub fn async_load_handoff(pad_bytes: usize) -> Case {
     let name = if pad_bytes > 48 * 1024 { "async_load_handoff_dynamic" } else { "async_load_handoff" };
     let kernel = Kernel::builder(name).block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(AL_ITERS * AL_TILE));
-        let dst = param_tensor::<u32>("dst", Layout::col_major(AL_ITERS * AL_TILE));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(AL_ITERS * AL_TILE));
+        let dst = global_parameter_tensor::<u32>("dst", Layout::col_major(AL_ITERS * AL_TILE));
         let lane = lane_idx();
         let pad = alloc_smem::<u8>(pad_bytes, 16);
-        let data = make_smem_tensor::<u32>(Layout::col_major(AL_STAGES * AL_TILE));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(AL_STAGES * AL_TILE));
         let storage = alloc_reserved_mbarrier(AL_STAGES, 2);
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let full = MbarrierArray::new(&storage, AL_STAGES, (PipelineOp::AsyncLoad, warp), 0);
@@ -275,13 +275,17 @@ pub fn async_load_handoff(pad_bytes: usize) -> Case {
         if_else(
             warp_idx().eq(0),
             || {
-                let thr = tiled.get_slice(lane);
+                let thr = tiled.copy_thread_view(lane);
                 let start = make_pipeline_state(PipelineUserType::Producer, AL_STAGES);
                 for_range_carry(0, AL_ITERS as i32, 1, start, |k, mut s| {
                     empty.wait(s.index(), s.phase());
                     let from = make_tensor(&src.ptr().offset(k * tile), Layout::col_major(AL_TILE));
                     let to = make_tensor(&data.ptr().offset(s.index() * tile), Layout::col_major(AL_TILE));
-                    copy(&tiled, &thr.partition_s(&from), &thr.partition_d(&to));
+                    copy(
+                        &tiled,
+                        &thr.create_source_view_for_thread(&from),
+                        &thr.create_destination_view_for_thread(&to),
+                    );
                     full.arrive(s.index(), None, None);
                     s.advance();
                     s
@@ -326,7 +330,7 @@ pub const PARTITION_SIZES: [i32; 5] = [29, 29, 299, 328, 328];
 /// values count every allocation, those after the queries included.
 pub fn partition_sizes() -> Case {
     let kernel = Kernel::builder("partition_sizes").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(5));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(5));
         let smem = SmemAllocator::new();
         let user = smem.allocate_array::<f32>(10, 4, SmemPartition::User);
         let sizes = [
@@ -383,8 +387,8 @@ const TMA_ROUNDS: usize = 6;
 /// empty. No target: what CuTe DSL emits.
 pub fn tma_load_pipeline() -> Case {
     let kernel = Kernel::builder("tma_load_pipeline").block_dim([128, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(TMA_ROUNDS * TMA_WORDS));
-        let out = param_tensor::<u32>("out", Layout::col_major(TMA_WORDS));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(TMA_ROUNDS * TMA_WORDS));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(TMA_WORDS));
         let t = thread_idx().x;
         let storage = alloc_reserved_mbarrier(2, 2);
         let one = CooperativeGroup::new(Agent::Thread, 1);
@@ -451,7 +455,7 @@ pub fn tma_load_pipeline() -> Case {
 pub fn cluster_pipeline_init(relaxed: bool) -> Case {
     let name = if relaxed { "cluster_pipeline_init_relaxed" } else { "cluster_pipeline_init" };
     let kernel = Kernel::builder(name).block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::row_major((4 * 64, 3)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((4 * 64, 3)));
         let t = thread_idx().x;
         let row = block_idx().x * 64 + t;
         let rank = block_idx_in_cluster();
@@ -515,7 +519,7 @@ pub fn cluster_pipeline_init(relaxed: bool) -> Case {
 /// its peer's). Each CTA's warp waits on its own barrier.
 pub fn clc_load_arrivals() -> Case {
     let kernel = Kernel::builder("clc_load_arrivals").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(2 * 32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(2 * 32));
         let t = thread_idx().x;
         let rank = block_idx_in_cluster();
         let storage = alloc_reserved_mbarrier(1, 1);

@@ -69,14 +69,14 @@ pub fn build(stages: usize, arch: Arch) -> Kernel {
     let sm90 = has_try_wait(arch);
     Kernel::builder("warp_named_barrier").block_dim([BLOCK, 1, 1]).build(move || {
         let src = param_ptr::<f32>("src");
-        let dst = param_tensor::<f32>("dst", Layout::col_major(TILE));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::col_major(TILE));
         let num_tiles = param_scalar::<i32>("num_tiles");
         let tidx = thread_idx().x;
         let bidx = block_idx().x;
         let lane = tidx % 32;
         let warp = warp_idx();
-        let smem_buf = make_smem_tensor::<f32>(Layout::col_major(stages * TILE));
-        let smem_result = make_smem_tensor::<f32>(Layout::col_major(TILE));
+        let smem_buf = make_shared_memory_tensor::<f32>(Layout::col_major(stages * TILE));
+        let smem_result = make_shared_memory_tensor::<f32>(Layout::col_major(TILE));
         let mbar = alloc_smem::<u64>(2 * stages, 8);
         let full_bar = |s: Int32| mbar.offset(s);
         let empty_bar = |s: Int32| mbar.offset(s + stages as i32);

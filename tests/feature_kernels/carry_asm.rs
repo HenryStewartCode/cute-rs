@@ -89,9 +89,9 @@ macro_rules! carry_words_case {
     ($name:ident, $t:ty, $s:ty, $add:expr, $sub:expr) => {
         pub fn $name() -> Case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([T as u32, 1, 1]).build(|| {
-                let xs = param_tensor::<$t>("a", Layout::row_major((T, 4)));
-                let ys = param_tensor::<$t>("b", Layout::row_major((T, 4)));
-                let out = param_tensor::<$t>("out", Layout::row_major((T, CARRY_COLS)));
+                let xs = global_parameter_tensor::<$t>("a", Layout::row_major((T, 4)));
+                let ys = global_parameter_tensor::<$t>("b", Layout::row_major((T, 4)));
+                let out = global_parameter_tensor::<$t>("out", Layout::row_major((T, CARRY_COLS)));
                 let t = thread_idx().x;
                 let m = t % 4;
                 let ones = <$t>::MAX;
@@ -220,12 +220,12 @@ pub fn carry_multiply() -> Case {
     const N32: usize = 4 + 3;
     const N64: usize = 2 + 3;
     let kernel = Kernel::builder("carry_multiply").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::row_major((T, 4)));
-        let ss = param_tensor::<i32>("ss", Layout::row_major((T, 6)));
-        let ls = param_tensor::<u64>("ls", Layout::row_major((T, 5)));
-        let ms = param_tensor::<i64>("ms", Layout::row_major((T, 5)));
-        let out32 = param_tensor::<u32>("out32", Layout::row_major((T, N32)));
-        let out64 = param_tensor::<u64>("out64", Layout::row_major((T, N64)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::row_major((T, 4)));
+        let ss = global_parameter_tensor::<i32>("ss", Layout::row_major((T, 6)));
+        let ls = global_parameter_tensor::<u64>("ls", Layout::row_major((T, 5)));
+        let ms = global_parameter_tensor::<i64>("ms", Layout::row_major((T, 5)));
+        let out32 = global_parameter_tensor::<u32>("out32", Layout::row_major((T, N32)));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::row_major((T, N64)));
         let t = thread_idx().x;
         let x: [Uint32; 4] = std::array::from_fn(|i| xs.load((t, i)) * SPREAD as u32);
         let s: [Int32; 6] = std::array::from_fn(|i| ss.load((t, i)) * SPREAD as i32);
@@ -304,9 +304,9 @@ pub fn carry_multiply() -> Case {
 pub fn carry_in_loop() -> Case {
     const COLS: usize = 12;
     let kernel = Kernel::builder("carry_in_loop").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::row_major((T, 4)));
-        let ys = param_tensor::<u32>("ys", Layout::row_major((T, 4)));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::row_major((T, 4)));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::row_major((T, 4)));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let x: [Uint32; 4] = std::array::from_fn(|i| xs.load((t, i)) * SPREAD as u32);
         let y: [Uint32; 4] = std::array::from_fn(|i| ys.load((t, i)) * SPREAD as u32);
@@ -355,9 +355,9 @@ pub fn carry_in_loop() -> Case {
 pub fn carry_around_division() -> Case {
     const COLS: usize = 9;
     let kernel = Kernel::builder("carry_around_division").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u64>("xs", Layout::row_major((T, 4)));
-        let ys = param_tensor::<u32>("ys", Layout::row_major((T, 2)));
-        let out = param_tensor::<u64>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u64>("xs", Layout::row_major((T, 4)));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::row_major((T, 2)));
+        let out = global_parameter_tensor::<u64>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let w: [Uint64; 4] = std::array::from_fn(|i| xs.load((t, i)) * SPREAD);
         let odd = (t & 1).eq(1);
@@ -425,10 +425,10 @@ pub fn carry_around_collectives() -> Case {
     const N64: usize = 6;
     const N32: usize = 3 + 10;
     let kernel = Kernel::builder("carry_around_collectives").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u64>("xs", Layout::row_major((T, 4)));
-        let ys = param_tensor::<u32>("ys", Layout::row_major((T, 6)));
-        let out64 = param_tensor::<u64>("out64", Layout::row_major((T, N64)));
-        let out32 = param_tensor::<u32>("out32", Layout::row_major((T, N32)));
+        let xs = global_parameter_tensor::<u64>("xs", Layout::row_major((T, 4)));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::row_major((T, 6)));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::row_major((T, N64)));
+        let out32 = global_parameter_tensor::<u32>("out32", Layout::row_major((T, N32)));
         let t = thread_idx().x;
         let lane = lane_idx();
         let w: [Uint64; 4] = std::array::from_fn(|i| xs.load((t, i)) * SPREAD);
@@ -541,11 +541,11 @@ pub fn carry_around_collectives() -> Case {
 pub fn inline_ptx_named() -> Case {
     const COLS: usize = 14;
     let kernel = Kernel::builder("inline_ptx_named").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u64>("xs", Layout::col_major(T));
-        let ys = param_tensor::<u32>("ys", Layout::col_major(T));
-        let fs = param_tensor::<f32>("fs", Layout::col_major(T));
-        let hs = param_tensor::<u16>("hs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u64>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::col_major(T));
+        let fs = global_parameter_tensor::<f32>("fs", Layout::col_major(T));
+        let hs = global_parameter_tensor::<u16>("hs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let (x, y, f, h) = (xs.load(t) * SPREAD, ys.load(t) * SPREAD as u32, fs.load(t), hs.load(t));
         let (lo, hi) = InlinePtx::new("mov.b64 {{$w0}, {$w1}}, {$r0};")
@@ -695,11 +695,11 @@ pub fn inline_asm_raw() -> Case {
     const N32: usize = 3;
     const N64: usize = 2;
     let kernel = Kernel::builder("inline_asm_raw").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ls = param_tensor::<u64>("ls", Layout::col_major(T));
-        let ds = param_tensor::<f64>("ds", Layout::col_major(T));
-        let out32 = param_tensor::<u32>("out32", Layout::row_major((T, N32)));
-        let out64 = param_tensor::<u64>("out64", Layout::row_major((T, N64)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ls = global_parameter_tensor::<u64>("ls", Layout::col_major(T));
+        let ds = global_parameter_tensor::<f64>("ds", Layout::col_major(T));
+        let out32 = global_parameter_tensor::<u32>("out32", Layout::row_major((T, N32)));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::row_major((T, N64)));
         let t = thread_idx().x;
         let (x, l, d) = (xs.load(t) * SPREAD as u32, ls.load(t) * SPREAD, ds.load(t));
         let y = t.bitcast::<u32>() * 0x0101_0101u32;
@@ -764,9 +764,9 @@ pub fn inline_asm_raw() -> Case {
 pub fn mlir_ops() -> Case {
     const COLS: usize = 4;
     let kernel = Kernel::builder("mlir_ops").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<u32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let (x, y) = (xs.load(t) * SPREAD as u32, ys.load(t) * SPREAD as u32);
         let swapped: Uint32 = MlirOp::new("llvm.intr.bswap(%0) : (i32) -> i32")
@@ -823,10 +823,10 @@ pub fn inline_ptx_pointers() -> Case {
     const COLS: usize = 8;
     const SENTINEL: u64 = 0x5e17_1ee1_0dd0_c0de;
     let kernel = Kernel::builder("inline_ptx_pointers").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ls = param_tensor::<u64>("ls", Layout::col_major(T));
-        let wide = param_tensor::<u64>("wide", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ls = global_parameter_tensor::<u64>("ls", Layout::col_major(T));
+        let wide = global_parameter_tensor::<u64>("wide", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let loaded: Uint32 =
             InlinePtx::new("ld.global.nc.u32 {$w0}, [{$r0}];").write::<u32>().read_ptr(&xs.ptr().offset(t)).emit();
@@ -909,7 +909,7 @@ pub fn inline_ptx_pointers() -> Case {
 /// both. The simulator cannot run the hand-written operation.
 pub fn mlir_nsmid() -> Case {
     let kernel = Kernel::builder("mlir_nsmid").block_dim([T as u32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::row_major((T, 2)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, 2)));
         let t = thread_idx().x;
         let sms: Int32 = MlirOp::new("nvvm.read.ptx.sreg.nsmid : i32").result::<i32>().emit();
         out.store((t, 0), sms);
@@ -939,9 +939,9 @@ pub fn mlir_nsmid() -> Case {
 pub fn mlir_pointers() -> Case {
     const COLS: usize = 4;
     let kernel = Kernel::builder("mlir_pointers").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<u32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let loaded: Uint32 =
             MlirOp::new("llvm.load %0 : !llvm.ptr<1> -> i32").operand_ptr(&xs.ptr().offset(t)).result::<u32>().emit();
@@ -989,9 +989,9 @@ pub fn mlir_pointers() -> Case {
 /// GPU or `ptxas` that changes it shows here.
 pub fn mixed_carry_flag() -> Case {
     let kernel = Kernel::builder("mixed_carry_flag").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<u32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, 2)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, 2)));
         let t = thread_idx().x;
         let (x, y, flag) = (xs.load(t) * SPREAD as u32, ys.load(t) * SPREAD as u32, (t & 1).bitcast::<u32>());
         // add.cc carries exactly when flag is 1; sub.cc borrows exactly then.
@@ -1062,11 +1062,12 @@ pub fn carry_around_smem_kernel(cluster: bool) -> Kernel {
     const W: usize = SMEM_CARRY_WORDS;
     let name = if cluster { "carry_around_smem_registers_sm90" } else { "carry_around_smem_registers" };
     Kernel::builder(name).block_dim([T as u32, 1, 1]).build(move || {
-        let xs = param_tensor::<u64>("xs", Layout::row_major((SMEM_CARRY_ROWS, 4)));
-        let src = param_tensor::<u32>("src", Layout::col_major(2 * W));
-        let out64 = param_tensor::<u64>("out64", Layout::row_major((SMEM_CARRY_ROWS, 5)));
-        let out32 = param_tensor::<u32>("out32", Layout::row_major((SMEM_CARRY_ROWS, smem_carry_columns(cluster))));
-        let gave_up = param_tensor::<u32>("gave_up", Layout::col_major(SMEM_CARRY_ROWS));
+        let xs = global_parameter_tensor::<u64>("xs", Layout::row_major((SMEM_CARRY_ROWS, 4)));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(2 * W));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::row_major((SMEM_CARRY_ROWS, 5)));
+        let out32 =
+            global_parameter_tensor::<u32>("out32", Layout::row_major((SMEM_CARRY_ROWS, smem_carry_columns(cluster))));
+        let gave_up = global_parameter_tensor::<u32>("gave_up", Layout::col_major(SMEM_CARRY_ROWS));
         let t = thread_idx().x;
         let row = block_idx().x * T as i32 + t;
         let bars = alloc_smem::<u64>(2, 8);
@@ -1084,9 +1085,9 @@ pub fn carry_around_smem_kernel(cluster: bool) -> Kernel {
         let (b0, b1) = (select(odd, w[2] | 1u64, w[2]), w[3]);
         let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(T), &Layout::col_major(4));
-        let thr = tiled.get_slice(t);
+        let thr = tiled.copy_thread_view(t);
         let source = |half: usize| make_tensor(&src.ptr().offset(half * W), Layout::col_major(W));
-        copy(&tiled, &thr.partition_s(&source(0)), &thr.partition_d(&stage));
+        copy(&tiled, &thr.create_source_view_for_thread(&source(0)), &thr.create_destination_view_for_thread(&stage));
         // The sum, around the size registers and the first copy's arrival.
         let low = add_cc(a0, b0);
         let dynamic = dynamic_smem_size();
@@ -1095,7 +1096,7 @@ pub fn carry_around_smem_kernel(cluster: bool) -> Kernel {
         let high = addc_cc(a1, b1);
         let total = total_smem_size();
         let top = addc(Value::constant(0u64), Value::constant(0u64));
-        copy(&tiled, &thr.partition_s(&source(1)), &thr.partition_d(&region));
+        copy(&tiled, &thr.create_source_view_for_thread(&source(1)), &thr.create_destination_view_for_thread(&region));
         // The difference, around the arrival that tracks both copies (and the cluster registers).
         let d0 = sub_cc(b0, a0);
         cp_async_mbarrier_arrive(&tracked);
@@ -1205,14 +1206,14 @@ const MEM_CARRY_WORDS: usize = 8;
 pub fn carry_around_memory_accesses() -> Case {
     const W: usize = MEM_CARRY_WORDS;
     let kernel = Kernel::builder("carry_around_memory_accesses").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u64>("xs", Layout::row_major((T, 4)));
-        let ys = param_tensor::<u32>("ys", Layout::row_major((T, W)));
-        let bs = param_tensor::<u8>("bs", Layout::col_major(T * 8));
-        let out64 = param_tensor::<u64>("out64", Layout::row_major((T, 5)));
-        let out32 = param_tensor::<u32>("out32", Layout::row_major((T, W)));
-        let ob = param_tensor::<u8>("ob", Layout::col_major(T * 8));
+        let xs = global_parameter_tensor::<u64>("xs", Layout::row_major((T, 4)));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::row_major((T, W)));
+        let bs = global_parameter_tensor::<u8>("bs", Layout::col_major(T * 8));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::row_major((T, 5)));
+        let out32 = global_parameter_tensor::<u32>("out32", Layout::row_major((T, W)));
+        let ob = global_parameter_tensor::<u8>("ob", Layout::col_major(T * 8));
         let t = thread_idx().x;
-        let own = make_smem_tensor::<u32>(Layout::col_major(T)).ptr().offset(t);
+        let own = make_shared_memory_tensor::<u32>(Layout::col_major(T)).ptr().offset(t);
         let w: [Uint64; 4] = std::array::from_fn(|i| xs.load((t, i)) * SPREAD);
         let odd = (t & 1).eq(1);
         let (a0, a1) = (select(odd, Value::constant(u64::MAX), w[0]), w[1]);

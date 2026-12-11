@@ -31,8 +31,8 @@ mod gpu_device;
 
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, MmaMXF4NVF4Op, OperandSource, Repetition, SmemLayoutAtomKind,
-    St32x32bOp,
+    self, BlackwellMmaF16BF16Op, Field, Ld32x32bOp, MmaMXF4NVF4Op, MmaNumberOfBlocksInvolved,
+    MmaSharedMemoryLayoutPattern, Repetition, St32x32bOp, TMEM_or_SMEM,
 };
 
 const LANE: usize = 1 << 16;
@@ -74,7 +74,7 @@ fn fill(g: &Tensor<u8>, s: &Tensor<u8>, row0: Int32, mn: usize, kb: usize) {
     });
 }
 
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     tile_to_shape_swizzled(&tcgen05::make_smem_layout_atom::<T>(kind), (mn, k))
 }
 
@@ -89,24 +89,28 @@ fn sf_kernel(m: usize, n: usize, pair: bool) -> Kernel {
 fn sf_kernel_at(m: usize, n: usize, pair: bool, off: (usize, usize)) -> Kernel {
     let v = if pair { 2 } else { 1 };
     let (ma, nb, k, kb) = (m / v, n / v, 64usize, 32usize);
-    let group = if pair { CtaGroup::TWO } else { CtaGroup::ONE };
-    let op = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), group, OperandSource::SMEM);
+    let group = if pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
+    let op = MmaMXF4NVF4Op::new(DType::F8E4M3FN, (m, n), group, TMEM_or_SMEM::SMEM);
     let name = if off == (0, 0) {
         format!("sf_probe_{m}x{n}_{v}")
     } else {
         format!("sf_probe_{m}x{n}_{v}_{}_{}", off.0, off.1)
     };
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
-        let ga = param_tensor::<u8>("a", Layout::new((m, kb), (kb, 1)));
-        let gb = param_tensor::<u8>("b", Layout::new((n, kb), (kb, 1)));
-        let gsfa = param_tensor::<u32>("sfa", Layout::col_major(v * 128 * SFC));
-        let gsfb = param_tensor::<u32>("sfb", Layout::col_major(v * 128 * SFC));
-        let gc = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let ga = global_parameter_tensor::<u8>("a", Layout::new((m, kb), (kb, 1)));
+        let gb = global_parameter_tensor::<u8>("b", Layout::new((n, kb), (kb, 1)));
+        let gsfa = global_parameter_tensor::<u32>("sfa", Layout::col_major(v * 128 * SFC));
+        let gsfb = global_parameter_tensor::<u32>("sfb", Layout::col_major(v * 128 * SFC));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mut mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
-        let sa =
-            make_smem_tensor_aligned::<F4E2M1FN>(operand_layout::<F4E2M1FN>(SmemLayoutAtomKind::K_INTER, ma, k), 1024);
-        let sb =
-            make_smem_tensor_aligned::<F4E2M1FN>(operand_layout::<F4E2M1FN>(SmemLayoutAtomKind::K_INTER, nb, k), 1024);
+        let sa = make_smem_tensor_aligned::<F4E2M1FN>(
+            operand_layout::<F4E2M1FN>(MmaSharedMemoryLayoutPattern::K_NO_SW_INTERLEAVED, ma, k),
+            1024,
+        );
+        let sb = make_smem_tensor_aligned::<F4E2M1FN>(
+            operand_layout::<F4E2M1FN>(MmaSharedMemoryLayoutPattern::K_NO_SW_INTERLEAVED, nb, k),
+            1024,
+        );
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
@@ -427,22 +431,24 @@ fn sf_column_offsets() {
 /// 128 x 64 TMEM block, lane by lane.
 fn lane_kernel(dl: usize) -> Kernel {
     let (m, n, k) = (64usize, 64usize, 64usize);
-    let op = MmaF16BF16Op::new(
+    let op = BlackwellMmaF16BF16Op::new(
         DType::F16,
         DType::F32,
         (m, n),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
     );
     Kernel::builder(format!("lane_probe_{dl}")).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         let ga = param_tensor_aligned::<F16>("a", Layout::new((m, k), (k, 1)), 16);
         let gb = param_tensor_aligned::<F16>("b", Layout::new((n, k), (k, 1)), 16);
-        let out = param_tensor::<u32>("out", Layout::col_major(128 * n));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128 * n));
         let mut mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
-        let sa = make_smem_tensor_aligned::<F16>(operand_layout::<F16>(SmemLayoutAtomKind::K_SW128, m, k), 1024);
-        let sb = make_smem_tensor_aligned::<F16>(operand_layout::<F16>(SmemLayoutAtomKind::K_SW128, n, k), 1024);
+        let sa =
+            make_smem_tensor_aligned::<F16>(operand_layout::<F16>(MmaSharedMemoryLayoutPattern::K_SW128, m, k), 1024);
+        let sb =
+            make_smem_tensor_aligned::<F16>(operand_layout::<F16>(MmaSharedMemoryLayoutPattern::K_SW128, n, k), 1024);
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
@@ -471,15 +477,16 @@ fn lane_kernel(dl: usize) -> Kernel {
             tmem.clone() + (dl * LANE) as i32,
             mma.make_fragment_c::<f32>(&mma.partition_shape_c((m, n))).layout().clone(),
         );
-        let thr = mma.get_slice(0);
-        let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
+        let thr = mma.create_mma_thread_view(0);
+        let (fa, fb) =
+            (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
         if_(warp.eq(0), || {
             mma.set(Field::ACCUMULATE, false);
             for kb in 0..k / 16 {
                 gemm(&mma, &acc, &fa.slice((.., .., kb)), &fb.slice((.., .., kb)), &acc);
                 mma.set(Field::ACCUMULATE, true);
             }
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         let back = make_fragment::<u32>(n);
@@ -539,21 +546,22 @@ fn d_lane_offset() {
 /// each sub-partition A was read from. Out: the 128 x 64 D block, lane by lane.
 fn ts_lane_kernel(al: usize, dl: usize) -> Kernel {
     let (m, n, k, words, a_col) = (64usize, 64usize, 16usize, 8usize, 64i32);
-    let op = MmaF16BF16Op::new(
+    let op = BlackwellMmaF16BF16Op::new(
         DType::F16,
         DType::F32,
         (m, n),
-        CtaGroup::ONE,
-        OperandSource::TMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::TMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
     );
     Kernel::builder(format!("ts_lane_probe_{al}_{dl}")).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
-        let pa = param_tensor::<u32>("a", Layout::col_major(128 * words));
+        let pa = global_parameter_tensor::<u32>("a", Layout::col_major(128 * words));
         let gb = param_tensor_aligned::<F16>("b", Layout::new((n, k), (k, 1)), 16);
-        let out = param_tensor::<u32>("out", Layout::col_major(128 * n));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128 * n));
         let mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
-        let sb = make_smem_tensor_aligned::<F16>(operand_layout::<F16>(SmemLayoutAtomKind::K_SW32, n, k), 1024);
+        let sb =
+            make_smem_tensor_aligned::<F16>(operand_layout::<F16>(MmaSharedMemoryLayoutPattern::K_SW32, n, k), 1024);
         let slot = alloc_smem::<u32>(1, 4);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
@@ -585,8 +593,8 @@ fn ts_lane_kernel(al: usize, dl: usize) -> Kernel {
         sync_threads();
         let a_ptr = retrieve_tmem_ptr::<F16>(16, &slot) + (a_col * 2 + (al * LANE * 2) as i32);
         let ta = make_tensor(a_ptr, mma.make_tmem_fragment_a::<F16>(&mma.partition_shape_a((m, k))).layout().clone());
-        let thr = mma.get_slice(0);
-        let fb = mma.make_fragment_b(&thr.partition_b(&sb));
+        let thr = mma.create_mma_thread_view(0);
+        let fb = mma.make_fragment_b(&thr.create_thread_view_b(&sb));
         let tmem = retrieve_tmem_ptr::<f32>(16, &slot);
         let acc = make_tensor(
             tmem.clone() + (dl * LANE) as i32,
@@ -596,7 +604,7 @@ fn ts_lane_kernel(al: usize, dl: usize) -> Kernel {
             let mut mma = mma.clone();
             mma.set(Field::ACCUMULATE, false);
             gemm(&mma, &acc, &ta.slice((.., .., 0)), &fb.slice((.., .., 0)), &acc);
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         let back = make_fragment::<u32>(n);
@@ -742,7 +750,7 @@ fn ws_block_scale_templates() -> Vec<(&'static str, &'static str)> {
 fn ws_block_scale_kernel(name: &str, template: &'static str) -> Kernel {
     let name = format!("ws_block_scale_{}", name.replace(['.', ':'], "_"));
     Kernel::builder(name).block_dim([32, 1, 1]).target(Arch::Sm100a).build(move || {
-        let x = param_tensor::<u32>("x", Layout::col_major(4));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(4));
         let (d, sfa, sfb) = (x.load(0), x.load(1), x.load(2));
         let desc = x.load(3).to::<u64>();
         let idesc = 0x0880_0000u32 | (64 >> 3) << 17;

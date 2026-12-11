@@ -11,10 +11,10 @@ pub const BIAS: i32 = 7;
 /// counts the launches. 128 threads (`.reqntid`).
 pub fn producer() -> Kernel {
     Kernel::builder("mk_producer").block_dim([N as u32, 1, 1]).build(|| {
-        let x = param_tensor::<i32>("x", Layout::col_major((N,)));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major((N,)));
         let handoff = module_global::<i32>(Some("mk_handoff"), N, AddressSpace::Gmem, None, false);
         let calls = module_global::<i32>(Some("mk_calls"), 1, AddressSpace::Gmem, None, false);
-        let tile = make_smem_tensor::<i32>(Layout::col_major((N,)));
+        let tile = make_shared_memory_tensor::<i32>(Layout::col_major((N,)));
         let i = thread_idx().x;
         tile.store(i, x.load(i) * 3 + 1);
         sync_threads();
@@ -32,11 +32,11 @@ pub fn consumer() -> Kernel {
 /// [`consumer`] scaled by `scale` (another kernel, for the cache tests).
 pub fn consumer_with(scale: i32) -> Kernel {
     Kernel::builder("mk_consumer").max_threads([256, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((N,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((N,)));
         let bias = param_scalar::<i32>("bias");
         let handoff = module_global::<i32>(Some("mk_handoff"), N, AddressSpace::Gmem, None, false);
         let calls = module_global::<i32>(Some("mk_calls"), 1, AddressSpace::Gmem, None, false);
-        let tile = make_smem_tensor::<i32>(Layout::col_major((N,)));
+        let tile = make_shared_memory_tensor::<i32>(Layout::col_major((N,)));
         let i = thread_idx().x;
         if_(i.lt(N as i32), || tile.store(i, handoff.load(i) + bias));
         sync_threads();

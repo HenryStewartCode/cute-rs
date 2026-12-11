@@ -44,9 +44,9 @@ pub fn build() -> Kernel {
         // (N, K), so that is N-major: stride 1 along N, N along K.
         // =====================================================
 
-        let a = param_tensor::<F16>("a", Layout::row_major((M, K)));
-        let b = param_tensor::<F16>("b", Layout::new((N, K), (1, N)));
-        let d = param_tensor::<f32>("d", Layout::row_major((M, N)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((M, K)));
+        let b = global_parameter_tensor::<F16>("b", Layout::new((N, K), (1, N)));
+        let d = global_parameter_tensor::<f32>("d", Layout::row_major((M, N)));
 
         // One (M, K_TILE) tile of A and one (N, K_TILE) tile of B per K step:
         // a_tiles is (M, K_TILE, k), b_tiles is (N, K_TILE, k).
@@ -66,8 +66,8 @@ pub fn build() -> Kernel {
         // ...
         // =====================================================
 
-        let shared_a = make_smem_tensor::<F16>(Layout::new((M, K_TILE, 2), (K_TILE, 1, M * K_TILE)));
-        let shared_b = make_smem_tensor::<F16>(Layout::new((N, K_TILE, 2), (1, N, N * K_TILE)));
+        let shared_a = make_shared_memory_tensor::<F16>(Layout::new((M, K_TILE, 2), (K_TILE, 1, M * K_TILE)));
+        let shared_b = make_shared_memory_tensor::<F16>(Layout::new((N, K_TILE, 2), (1, N, N * K_TILE)));
 
         // =====================================================
         // GLOBAL -> SHARED COPIES
@@ -90,12 +90,12 @@ pub fn build() -> Kernel {
             &Layout::col_major((2, 16)),
             &Layout::col_major((4, 1)),
         );
-        let thr_copy_a = copy_a.get_slice(lane_id);
-        let thr_copy_b = copy_b.get_slice(lane_id);
-        let global_a = thr_copy_a.partition_s(&a_tiles);
-        let global_b = thr_copy_b.partition_s(&b_tiles);
-        let staged_a = thr_copy_a.partition_d(&shared_a);
-        let staged_b = thr_copy_b.partition_d(&shared_b);
+        let thr_copy_a = copy_a.copy_thread_view(lane_id);
+        let thr_copy_b = copy_b.copy_thread_view(lane_id);
+        let global_a = thr_copy_a.create_source_view_for_thread(&a_tiles);
+        let global_b = thr_copy_b.create_source_view_for_thread(&b_tiles);
+        let staged_a = thr_copy_a.create_destination_view_for_thread(&shared_a);
+        let staged_b = thr_copy_b.create_destination_view_for_thread(&shared_b);
 
         let issue = |k_tile: usize| {
             let stage = k_tile % 2;
@@ -109,21 +109,24 @@ pub fn build() -> Kernel {
         // MMA SETUP
         // =====================================================
 
-        let mma = make_tiled_mma(make_mma_atom(MmaOp::Sm80(MmaKind::M16N8K16F32F16)), Layout::col_major((1, 1, 1)));
-        let thread_mma = mma.get_slice(lane_id);
-        let a_fragment = thread_mma.partition_fragment_a::<F16, _>(&shared_a.slice((.., .., 0)));
-        let b_fragment = thread_mma.partition_fragment_b::<F16, _>(&shared_b.slice((.., .., 0)));
-        let accumulator = thread_mma.partition_fragment_c::<f32, _>(&d);
+        let mma = make_tiled_mma(
+            make_mma_atom(MmaOp::Sm80_Pre_Hopper(PreHopperMmaKind::M16N8K16F32F16)),
+            Layout::col_major((1, 1, 1)),
+        );
+        let thread_mma = mma.create_mma_thread_view(lane_id);
+        let a_fragment = thread_mma.create_fragment_tensor_for_a::<F16, _>(&shared_a.slice((.., .., 0)));
+        let b_fragment = thread_mma.create_fragment_tensor_for_b::<F16, _>(&shared_b.slice((.., .., 0)));
+        let accumulator = thread_mma.create_fragment_c::<f32, _>(&d);
         accumulator.fill(0.0);
 
         let load_a = make_tiled_copy_a(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false }), &mma);
         let load_b = make_tiled_copy_b(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 2, trans: true }), &mma);
-        let thr_load_a = load_a.get_slice(lane_id);
-        let thr_load_b = load_b.get_slice(lane_id);
-        let shared_a_rows = thr_load_a.partition_s(&shared_a);
-        let shared_b_rows = thr_load_b.partition_s(&shared_b);
-        let a_fragment_view = thr_load_a.retile_d(&a_fragment);
-        let b_fragment_view = thr_load_b.retile_d(&b_fragment);
+        let thr_load_a = load_a.copy_thread_view(lane_id);
+        let thr_load_b = load_b.copy_thread_view(lane_id);
+        let shared_a_rows = thr_load_a.create_source_view_for_thread(&shared_a);
+        let shared_b_rows = thr_load_b.create_source_view_for_thread(&shared_b);
+        let a_fragment_view = thr_load_a.retile_destination(&a_fragment);
+        let b_fragment_view = thr_load_b.retile_destination(&b_fragment);
 
         // =====================================================
         // PIPELINE PROLOGUE
@@ -231,7 +234,7 @@ pub fn build() -> Kernel {
         // STORE FINAL RESULT
         // =====================================================
 
-        autovec_copy(&accumulator, &thread_mma.partition_c(&d));
+        autovec_copy(&accumulator, &thread_mma.create_thread_view_c(&d));
     })
 }
 

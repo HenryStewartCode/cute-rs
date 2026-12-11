@@ -46,7 +46,7 @@ const MODES: [(u32, u32); 3] = [(1, 0), (0, 1), (1, 1)];
 fn signal_kernel(cm: usize, cn: usize) -> Kernel {
     Kernel::builder(format!("arrive_signal_{cm}x{cn}")).block_dim([64, 1, 1]).build(move || {
         let size = cm * cn;
-        let out = param_tensor::<i32>("out", Layout::col_major(size * 64 * 6));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(size * 64 * 6));
         let vmnk = Layout::col_major((1usize, cm, cn, 1usize));
         let t = thread_idx().x;
         let at = (block_idx_in_cluster() * 64 + t) * 6;
@@ -102,7 +102,7 @@ fn signalling_lanes_follow_the_multicast_modes() {
 #[test]
 fn a_single_cta_signals_from_lane_zero() {
     let kernel = Kernel::builder("arrive_signal_1").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64 * 2));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64 * 2));
         let t = thread_idx().x;
         let (dst, sig) =
             init_empty_barrier_arrive_signal(&Layout::col_major((1usize, 1usize, 1usize, 1usize)), t, (1, 1));

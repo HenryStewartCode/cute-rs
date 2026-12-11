@@ -15,9 +15,9 @@ use crate::ir::{
     AsmConstraint, AsmInput, AtomicKind, AtomicType, BarrierKind, BinaryOp, BufferId, BulkCompletion, BulkDirection,
     CacheEvictionPriority, CacheOperator, CarryFn, CarryOp, CmpPred, CvtFn, DType, FenceScope, FloatFn, FloatMode,
     HalfFn, HalfModifiers, HalfType, IntFn, KernelIr, L2PrefetchSize, LdMatrixForm, Literal, Loc, LoopOptions,
-    MbarrierExtKind, MbarrierWaitKind, MemAttrs, MemScopeKind, MemSpace, MemoryOrder, MmaKind, Op, PackedOp, Param,
-    PrefetchCacheLevel, ProxyKind, ReduxKind, Region, SharedMemoryLayout, SpecialReg, StMatrixForm, Tcgen05Inst,
-    UnaryOp, ValueId, VoteKind, asm_constraints, asm_empty_constraint, asm_operand_refs, asm_register,
+    MbarrierExtKind, MbarrierWaitKind, MemAttrs, MemScopeKind, MemSpace, MemoryOrder, Op, PackedOp, Param,
+    PreHopperMmaKind, PrefetchCacheLevel, ProxyKind, ReduxKind, Region, SharedMemoryLayout, SpecialReg, StMatrixForm,
+    Tcgen05Inst, UnaryOp, ValueId, VoteKind, asm_constraints, asm_empty_constraint, asm_operand_refs, asm_register,
     carry_flag_breaker, float_inst_name, half_inst_name, int_inst_name, redux_inst_name,
 };
 use crate::ir::{UmmaDataKind, UmmaKind};
@@ -2824,7 +2824,7 @@ fn block_scaled_mma_what(kind: crate::ir::BlockScaledMmaKind) -> &'static str {
 /// What an `mma.sync` or `mma.sp` needs (PTX ISA, "mma" and "mma.sp"): FP8
 /// operands sm_89 and PTX 8.4, and PTX 8.7 for the m16n8k16 shape or an f16
 /// accumulator; `mma.sp::ordered_metadata` PTX 8.5.
-fn mma_requirement(kind: MmaKind) -> Option<TargetRequirement> {
+fn mma_requirement(kind: PreHopperMmaKind) -> Option<TargetRequirement> {
     let need = |sm, ptx, what| Some(TargetRequirement { sm, ptx, what, arch_specific: None, older_ptx: None });
     if kind.is_fp8() {
         let (_, _, k) = kind.shape_mnk();

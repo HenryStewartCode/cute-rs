@@ -153,7 +153,7 @@ fn ptxas_failures_and_old_toolkits_are_reported() {
     let t = t.with_cuda_tools(CudaTools { ptxas: Some(tool), ..CudaTools::default() });
     // The fake refuses PTX that contains FAIL, and a kernel named FAIL_kernel puts it there.
     let failing = Kernel::builder("FAIL_kernel").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(32));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(32));
         a.store(thread_idx().x, 1.0f32);
     });
     let e = failing.compile_with(&t, &CompileOptions::new().gpu_arch(Arch::Sm80).use_ptxas(true)).unwrap_err();
@@ -284,8 +284,8 @@ fn real_tools(t: &Toolchain) -> Option<CudaTools> {
 /// ignores `--maxrregcount`) that keeps 80 loaded values live at once.
 fn register_hog() -> Kernel {
     Kernel::build("register_hog", || {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(4096));
-        let out = param_tensor::<f32>("out", Layout::col_major(64));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(4096));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let loaded: Vec<Float32> = (0..80).map(|i| xs.load(t + i * 40)).collect();
         let mut sum = loaded[79];

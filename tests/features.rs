@@ -99,7 +99,7 @@ fn every_feature_compiles_to_ptx() {
 #[test]
 fn runaway_while_loop_is_reported() {
     let kernel = Kernel::builder("spin").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let n = while_carry(Int32::from(0), |n| n.ge(0), |n| n & 1);
         out.store(thread_idx().x, n);
     });
@@ -114,7 +114,7 @@ fn runaway_while_loop_is_reported() {
 #[test]
 fn shuffle_from_inactive_lane_is_reported() {
     let kernel = Kernel::builder("bad_shuffle").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         if_(t.lt(4), || out.store(t, shuffle_sync(t, 20)));
     });
@@ -127,7 +127,7 @@ fn shuffle_from_inactive_lane_is_reported() {
 #[test]
 fn uninitialised_stack_array_is_reported() {
     let kernel = Kernel::builder("bad_stack").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         let table = make_rmem_tensor::<i32>(Layout::col_major(4));
         out.store(t, table.load(t % 4));
@@ -141,7 +141,7 @@ fn uninitialised_stack_array_is_reported() {
 #[test]
 fn inline_ptx_needs_a_simulation() {
     let kernel = Kernel::builder("opaque").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         let bits: Uint32 = inline_ptx("popc.b32 $0, $1;", &[t.into()]);
         out.store(t, bits);
@@ -155,8 +155,8 @@ fn inline_ptx_needs_a_simulation() {
 #[test]
 fn clusters_run_blocks_together() {
     let kernel = Kernel::builder("cluster").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(4 * 32));
-        let smem = make_smem_tensor::<i32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4 * 32));
+        let smem = make_shared_memory_tensor::<i32>(Layout::col_major(32));
         let t = thread_idx().x;
         let id = block_idx().x;
         smem.store(t, id * 100 + block_in_cluster_idx().x * 10 + cluster_idx().x);
@@ -174,8 +174,8 @@ fn clusters_run_blocks_together() {
 
 fn bulk_copy_kernel() -> Kernel {
     Kernel::builder("bulk_copy").block_dim([64, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(16));
-        let out = param_tensor::<u32>("out", Layout::col_major(16));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(16));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(16));
         let t = thread_idx().x;
         let barrier = alloc_smem::<u64>(1, 8);
         let data = alloc_smem::<u32>(16, 64);
@@ -327,7 +327,7 @@ fn gpu_only_kernels_compile_but_do_not_simulate() {
 #[test]
 fn dynamic_region_layout() {
     let kernel = Kernel::builder("regions").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         let words = alloc_smem::<u32>(25, 4);
         let wide = get_dyn_smem::<u64>(None);
@@ -549,8 +549,12 @@ fn tensor_metadata() {
     assert_eq!(AddressSpace::Dsmem.to_string(), "dsmem");
     Kernel::build("tensor_metadata", || {
         let k = param_extent("k", 4);
-        let g = param_tensor::<f32>("g", Layout::with_strides((8, 16), (k, 1)));
-        let s = make_smem_tensor::<F16>(make_composed_layout(make_swizzle(3, 3, 3), 0, Layout::row_major((8, 64))));
+        let g = global_parameter_tensor::<f32>("g", Layout::with_strides((8, 16), (k, 1)));
+        let s = make_shared_memory_tensor::<F16>(make_composed_layout(
+            make_swizzle(3, 3, 3),
+            0,
+            Layout::row_major((8, 64)),
+        ));
         let r = make_fragment::<i32>((4, 2));
         let stack = make_rmem_tensor::<f32>(Layout::col_major(8));
         assert_eq!(
@@ -607,7 +611,7 @@ fn parameter_protocol_kernels_match_rust() {
 #[test]
 fn shuffle_deadlock_reports_warps_in_the_same_state_together() {
     let kernel = Kernel::builder("bad_shuffle_two_warps").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         if_(lane_idx().lt(4), || out.store(t, shuffle_sync(t, 20)));
     });
@@ -623,8 +627,8 @@ fn shuffle_deadlock_reports_warps_in_the_same_state_together() {
 fn global_sectors_count_coalesced_and_strided_accesses() {
     let run = |stride: usize| {
         let kernel = Kernel::builder("sectors").block_dim([32, 1, 1]).build(move || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32 * 8));
-            let out = param_tensor::<f32>("out", Layout::col_major(32));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32 * 8));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
             let t = thread_idx().x;
             out.store(t, x.load(t * stride as i32));
         });

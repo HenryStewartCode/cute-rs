@@ -63,10 +63,10 @@ fn host_floats(t: i32, x: f32, y: i32, scale: f32) -> [f32; NF] {
 
 fn ops_kernel() -> Kernel {
     Kernel::builder("ops").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(T));
-        let int_out = param_tensor::<i32>("int_out", Layout::row_major((T, NI)));
-        let float_out = param_tensor::<f32>("float_out", Layout::row_major((T, NF)));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(T));
+        let int_out = global_parameter_tensor::<i32>("int_out", Layout::row_major((T, NI)));
+        let float_out = global_parameter_tensor::<f32>("float_out", Layout::row_major((T, NF)));
         let scale = param_scalar::<f32>("scale");
         let t = thread_idx().x;
         let (x, y) = (xs.load(t), ys.load(t));

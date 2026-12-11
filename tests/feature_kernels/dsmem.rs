@@ -41,9 +41,9 @@ pub fn dsmem_ring(n: usize, clusters: usize) -> Case {
     let name: &'static str = Box::leak(format!("dsmem_ring_{n}x1").into_boxed_str());
     let kernel = Kernel::builder(name).block_dim([TH as u32, 1, 1]).build(move || {
         let total = n * clusters * TH;
-        let x = param_tensor::<i32>("x", Layout::col_major(total));
-        let out = param_tensor::<i32>("out", Layout::col_major(total));
-        let back = param_tensor::<i32>("back", Layout::col_major(total));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(total));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(total));
+        let back = global_parameter_tensor::<i32>("back", Layout::col_major(total));
         let buf = make_smem_tensor_aligned::<i32>(Layout::col_major(TH), 16);
         let (t, b) = (thread_idx().x, block_idx().x);
         let rank = block_idx_in_cluster();
@@ -92,8 +92,8 @@ fn check_ring(args: &[KernelArg], n: usize) {
 pub fn dsmem_cluster_reduce(n: usize) -> Case {
     let name: &'static str = Box::leak(format!("dsmem_cluster_reduce_{n}x1").into_boxed_str());
     let kernel = Kernel::builder(name).block_dim([TH as u32, 1, 1]).build(move || {
-        let x = param_tensor::<i32>("x", Layout::col_major(n * TH));
-        let out = param_tensor::<i32>("out", Layout::col_major(TH + 2));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(n * TH));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(TH + 2));
         let acc = make_smem_tensor_aligned::<i32>(Layout::col_major(TH), 16);
         let counter = alloc_smem::<i32>(1, 4);
         let tickets = alloc_smem::<i32>(n, 4);
@@ -159,9 +159,9 @@ const HV: usize = 4;
 pub fn dsmem_s2r_r2s(n: usize) -> Case {
     let name: &'static str = Box::leak(format!("dsmem_s2r_r2s_{n}x1").into_boxed_str());
     let kernel = Kernel::builder(name).block_dim([TH as u32, 1, 1]).build(move || {
-        let x = param_tensor::<i32>("x", Layout::col_major(n * TH * HV));
-        let got = param_tensor::<i32>("got", Layout::col_major(n * TH * HV));
-        let peer_out = param_tensor::<i32>("peer", Layout::col_major(n * TH * HV));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(n * TH * HV));
+        let got = global_parameter_tensor::<i32>("got", Layout::col_major(n * TH * HV));
+        let peer_out = global_parameter_tensor::<i32>("peer", Layout::col_major(n * TH * HV));
         let inbox = make_smem_tensor_aligned::<i32>(Layout::col_major(TH * HV), 16);
         let flag = alloc_smem::<i32>(1, 4);
         let t = thread_idx().x;
@@ -243,8 +243,8 @@ pub fn dsmem_s2r_r2s(n: usize) -> Case {
 fn dsmem_store_atom<T: Numeric>(name: &'static str, bits: usize, n: usize) -> Kernel {
     let e = 128 / T::DTYPE.bits();
     Kernel::builder(name).block_dim([TH as u32, 1, 1]).build(move || {
-        let x = param_tensor::<T>("x", Layout::col_major(n * TH * e));
-        let out = param_tensor::<T>("out", Layout::col_major(n * TH * e));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n * TH * e));
+        let out = global_parameter_tensor::<T>("out", Layout::col_major(n * TH * e));
         let slots = make_smem_tensor_aligned::<T>(Layout::col_major(TH * e), 16);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;

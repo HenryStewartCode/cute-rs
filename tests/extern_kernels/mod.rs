@@ -52,8 +52,8 @@ pub fn ext_load(bc: &Path, inline: bool) -> ExternFn {
 pub fn bitcode_kernel(bc: &Path, inline: bool) -> Kernel {
     let (scale, load) = (ext_scale(bc, inline), ext_load(bc, false));
     Kernel::builder(if inline { "ext_inline" } else { "ext_called" }).block_dim([N as u32, 1, 1]).build(move || {
-        let x = param_tensor::<f32>("x", Layout::col_major(N));
-        let y = param_tensor::<f32>("y", Layout::col_major(N));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(N));
         let t = thread_idx().x;
         let a = scale.call_value::<f32>(&[x.load(t).into()]);
         let b = load.call_value::<f32>(&[(&y.ptr()).into(), t.into()]);
@@ -83,8 +83,8 @@ pub fn scale_in_place() -> DeviceFunction {
 pub fn axpy_caller() -> Kernel {
     let (f, g) = (axpy(), scale_in_place());
     Kernel::builder("axpy_caller").block_dim([N as u32, 1, 1]).build(move || {
-        let x = param_tensor::<f32>("x", Layout::col_major(N));
-        let y = param_tensor::<f32>("y", Layout::col_major(N));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(N));
         let a = param_scalar::<f32>("a");
         let t = thread_idx().x;
         let r = f.call(&[a.into(), x.load(t).into(), y.load(t).into()]).expect("a result");

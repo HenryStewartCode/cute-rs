@@ -29,8 +29,8 @@ fn cfg() -> LaunchConfig {
 /// `[s0, s1, s2, s3, s0 + 10, -5, s2 + 10, -5]`.
 pub fn masked_load_store() -> Case {
     let kernel = Kernel::builder("masked_load_store").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let src = param_tensor::<f32>("src", Layout::col_major(4 * THREADS));
-        let dst = param_tensor::<f32>("dst", Layout::col_major(8 * THREADS));
+        let src = global_parameter_tensor::<f32>("src", Layout::col_major(4 * THREADS));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::col_major(8 * THREADS));
         let t = thread_idx().x;
         let src_ptr = src.ptr() + t * 4;
         let dst_ptr = dst.ptr() + t * 8;
@@ -60,9 +60,9 @@ pub fn masked_load_store() -> Case {
 /// Lane `i` of thread `t` is on when `i < n[t] & 7`.
 pub fn masked_tensor_ssa() -> Case {
     let kernel = Kernel::builder("masked_tensor_ssa").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((8, THREADS)));
-        let n = param_tensor::<i32>("n", Layout::col_major(THREADS));
-        let out = param_tensor::<f32>("out", Layout::col_major((8, 6, THREADS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, THREADS)));
+        let n = global_parameter_tensor::<i32>("n", Layout::col_major(THREADS));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((8, 6, THREADS)));
         let t = thread_idx().x;
         let k = n.load(t) & 7;
         let lanes = TensorSsa::new(8, (0..8).map(Int32::constant).collect());
@@ -73,7 +73,7 @@ pub fn masked_tensor_ssa() -> Case {
         let a = src.load_ssa_masked(&mask, None);
         dst(0).store_ssa(&where_(&mask, &a, -1.0));
         dst(1).store_ssa(&src.load_ssa_masked(&mask, Some(&full::<f32>(8, -2.0))));
-        let smem = make_smem_tensor::<f32>(Layout::col_major((8, THREADS)));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major((8, THREADS)));
         smem.slice((.., t)).store_ssa(&src.load_ssa());
         dst(2).store_ssa(&smem.slice((.., t)).load_ssa_masked(&!mask.clone(), Some(&full::<f32>(8, -3.0))));
         let frag = make_fragment_like::<f32, f32>(&src);
@@ -117,13 +117,13 @@ const GS: usize = 160;
 /// memory and to a fragment.
 pub fn gather_scatter() -> Case {
     let kernel = Kernel::builder("gather_scatter").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x2 = param_tensor::<f32>("x2", Layout::col_major((8, 4, THREADS)));
-        let x3 = param_tensor::<f32>("x3", Layout::col_major((4, 3, 2, THREADS)));
-        let i32s = param_tensor::<i32>("i32s", Layout::col_major((3, 4, THREADS)));
-        let i64s = param_tensor::<i64>("i64s", Layout::col_major((8, 2, THREADS)));
-        let u8s = param_tensor::<u8>("u8s", Layout::col_major((2, 3, 2, THREADS)));
-        let u8b = param_tensor::<u8>("u8b", Layout::col_major((4, 2, 2, THREADS)));
-        let out = param_tensor::<f32>("out", Layout::col_major((GS, THREADS)));
+        let x2 = global_parameter_tensor::<f32>("x2", Layout::col_major((8, 4, THREADS)));
+        let x3 = global_parameter_tensor::<f32>("x3", Layout::col_major((4, 3, 2, THREADS)));
+        let i32s = global_parameter_tensor::<i32>("i32s", Layout::col_major((3, 4, THREADS)));
+        let i64s = global_parameter_tensor::<i64>("i64s", Layout::col_major((8, 2, THREADS)));
+        let u8s = global_parameter_tensor::<u8>("u8s", Layout::col_major((2, 3, 2, THREADS)));
+        let u8b = global_parameter_tensor::<u8>("u8b", Layout::col_major((4, 2, 2, THREADS)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((GS, THREADS)));
         let t = thread_idx().x;
         let a = x2.slice((.., .., t));
         let b = x3.slice((.., .., .., t));
@@ -213,9 +213,9 @@ const PTR_OUT: usize = 28;
 /// and ordered, volatile, non-coherent and cache-hinted accesses.
 pub fn pointer_api() -> Case {
     let kernel = Kernel::builder("pointer_api").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(8 * THREADS));
-        let offs = param_tensor::<i32>("offs", Layout::col_major(4 * THREADS));
-        let out = param_tensor::<f32>("out", Layout::col_major(PTR_OUT * THREADS));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(8 * THREADS));
+        let offs = global_parameter_tensor::<i32>("offs", Layout::col_major(4 * THREADS));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(PTR_OUT * THREADS));
         let t = thread_idx().x;
         let p = x.ptr() + t * 8;
         let o = out.ptr() + t * PTR_OUT as i32;
@@ -279,8 +279,8 @@ pub fn pointer_api() -> Case {
 /// which need sm_90.
 pub fn pointer_cluster_scope() -> Case {
     let kernel = Kernel::builder("pointer_cluster_scope").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(4 * THREADS));
-        let out = param_tensor::<u32>("out", Layout::col_major(4 * THREADS));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(4 * THREADS));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(4 * THREADS));
         let t = thread_idx().x;
         let cluster = Some(MemoryScope::Cluster);
         let relaxed = LoadOptions { sem: MemoryOrder::Relaxed, scope: cluster, ..Default::default() };

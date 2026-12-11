@@ -25,12 +25,13 @@
 use std::panic::Location;
 
 use crate::builder;
-use crate::ir::{DType, MmaKind, Op};
+use crate::ir::{DType, Op, PreHopperMmaKind};
 use crate::layout::{Coord, IndexExpr, Layout, Shape, Tiler, Tree};
-use crate::tensor::{Tensor, make_fragment_with_layout, require_static_fragment_shape};
+use crate::tensor::{Tensor, make_register_fragment_with_layout, require_static_fragment_shape};
 use crate::value::{Numeric, Value};
 
 /// The instruction an MMA atom issues.
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MmaOp {
     /// One thread computing `d = a * b + c` on scalars of the given float
@@ -39,18 +40,18 @@ pub enum MmaOp {
     /// A warp-wide tensor core `mma.sync` (SM80, or SM89 for FP8) or sparse
     /// `mma.sp`. [`MmaF16BF16Op`], [`MmaTF32Op`], [`MmaFP8Op`] and
     /// [`MmaF16BF16SparseOp`] pick the kind from CuTe DSL's parameters.
-    Sm80(MmaKind),
+    Sm80_Pre_Hopper(PreHopperMmaKind),
     /// A warpgroup MMA (`wgmma.mma_async`, sm_90a) with A and B in shared
     /// memory; [`warpgroup::MmaF16BF16Op`](crate::nvgpu::warpgroup::MmaF16BF16Op)
     /// picks it.
-    Sm90(crate::ir::WgmmaKind),
+    Sm90_Hopper(crate::ir::WgmmaKind),
     /// A tcgen05 MMA (`tcgen05.mma`, sm_100a) with A and B in shared memory
     /// and D in tensor memory;
     /// [`tcgen05::MmaF16BF16Op`](crate::nvgpu::tcgen05::MmaF16BF16Op) picks it.
-    Sm100(crate::ir::UmmaKind),
+    Sm100_Blackwell(crate::ir::UmmaKind),
     /// A warp-level block-scaled `mma.sync` (sm_120a); the `cute_rs::warp` operations
     /// ([`MmaMXF4Op`](crate::warp::MmaMXF4Op) and the others) pick it.
-    Sm120(crate::ir::BlockScaledMmaKind),
+    Sm120_Blackwell(crate::ir::BlockScaledMmaKind),
 }
 
 /// CuTe DSL's `cute.nvgpu.warp.MmaF16BF16Op(ab_dtype, acc_dtype, shape_mnk)`:
@@ -62,17 +63,17 @@ pub enum MmaOp {
 /// | F16  | F16, F32    | (16, 8, 8), (16, 8, 16) |
 /// | BF16 | F32         | (16, 8, 8), (16, 8, 16) |
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct MmaF16BF16Op {
+pub struct PreHopperMmaF16BF16Op {
     ab_dtype: DType,
     acc_dtype: DType,
     shape_mnk: (usize, usize, usize),
 }
 
-impl MmaF16BF16Op {
+impl PreHopperMmaF16BF16Op {
     /// The operation, or a panic naming the unsupported parameter (as CuTe
     /// DSL raises at construction).
     #[track_caller]
-    pub fn new(ab_dtype: DType, acc_dtype: DType, shape_mnk: (usize, usize, usize)) -> MmaF16BF16Op {
+    pub fn new(ab_dtype: DType, acc_dtype: DType, shape_mnk: (usize, usize, usize)) -> PreHopperMmaF16BF16Op {
         assert!(
             matches!(ab_dtype, DType::F16 | DType::BF16),
             "cute: MmaF16BF16Op takes Float16 or BFloat16 A and B operands, but 'ab_dtype' is {ab_dtype}"
@@ -90,7 +91,7 @@ impl MmaF16BF16Op {
             matches!(shape_mnk, (16, 8, 8) | (16, 8, 16)),
             "cute: MmaF16BF16Op has no instruction of 'shape_mnk' {shape_mnk:?}; its shapes are (16,8,8) and (16,8,16)"
         );
-        MmaF16BF16Op { ab_dtype, acc_dtype, shape_mnk }
+        PreHopperMmaF16BF16Op { ab_dtype, acc_dtype, shape_mnk }
     }
 
     pub fn ab_dtype(&self) -> DType {
@@ -106,14 +107,14 @@ impl MmaF16BF16Op {
     }
 
     /// The `mma.sync` instruction it issues.
-    pub fn kind(&self) -> MmaKind {
+    pub fn kind(&self) -> PreHopperMmaKind {
         match (self.ab_dtype, self.acc_dtype, self.shape_mnk.2) {
-            (DType::F16, DType::F32, 16) => MmaKind::M16N8K16F32F16,
-            (DType::F16, DType::F32, _) => MmaKind::M16N8K8F32F16,
-            (DType::F16, _, 16) => MmaKind::M16N8K16F16F16,
-            (DType::F16, _, _) => MmaKind::M16N8K8F16F16,
-            (_, _, 16) => MmaKind::M16N8K16F32BF16,
-            _ => MmaKind::M16N8K8F32BF16,
+            (DType::F16, DType::F32, 16) => PreHopperMmaKind::M16N8K16F32F16,
+            (DType::F16, DType::F32, _) => PreHopperMmaKind::M16N8K8F32F16,
+            (DType::F16, _, 16) => PreHopperMmaKind::M16N8K16F16F16,
+            (DType::F16, _, _) => PreHopperMmaKind::M16N8K8F16F16,
+            (_, _, 16) => PreHopperMmaKind::M16N8K16F32BF16,
+            _ => PreHopperMmaKind::M16N8K8F32BF16,
         }
     }
 }
@@ -144,8 +145,8 @@ impl MmaTF32Op {
     }
 
     /// The `mma.sync` instruction it issues.
-    pub fn kind(&self) -> MmaKind {
-        if self.shape_mnk.2 == 4 { MmaKind::M16N8K4Tf32 } else { MmaKind::M16N8K8Tf32 }
+    pub fn kind(&self) -> PreHopperMmaKind {
+        if self.shape_mnk.2 == 4 { PreHopperMmaKind::M16N8K4Tf32 } else { PreHopperMmaKind::M16N8K8Tf32 }
     }
 }
 
@@ -198,8 +199,8 @@ impl MmaFP8Op {
     }
 
     /// The `mma.sync` instruction it issues.
-    pub fn kind(&self) -> MmaKind {
-        use MmaKind::*;
+    pub fn kind(&self) -> PreHopperMmaKind {
+        use PreHopperMmaKind::*;
         let e4m3 = self.ab_dtype == DType::F8E4M3FN;
         match (e4m3, self.acc_dtype == DType::F32, self.shape_mnk.2 == 32) {
             (true, true, true) => M16N8K32F32E4M3,
@@ -293,8 +294,8 @@ impl MmaF16BF16SparseOp {
     }
 
     /// The `mma.sp` instruction it issues.
-    pub fn kind(&self) -> MmaKind {
-        use MmaKind::*;
+    pub fn kind(&self) -> PreHopperMmaKind {
+        use PreHopperMmaKind::*;
         match (self.ab_dtype, self.acc_dtype, self.shape_mnk.2) {
             (DType::F16, DType::F32, 16) => SpM16N8K16F32F16,
             (DType::F16, DType::F32, _) => SpM16N8K32F32F16,
@@ -359,13 +360,13 @@ pub fn sparse_compress<T: Copy + PartialEq>(dense: &[T], k: usize, zero: T) -> (
 
 impl From<MmaFP8Op> for MmaOp {
     fn from(op: MmaFP8Op) -> MmaOp {
-        MmaOp::Sm80(op.kind())
+        MmaOp::Sm80_Pre_Hopper(op.kind())
     }
 }
 
 impl From<MmaF16BF16SparseOp> for MmaOp {
     fn from(op: MmaF16BF16SparseOp) -> MmaOp {
-        MmaOp::Sm80(op.kind())
+        MmaOp::Sm80_Pre_Hopper(op.kind())
     }
 }
 
@@ -381,21 +382,21 @@ impl From<MmaF16BF16SparseOp> for MmaAtom {
     }
 }
 
-impl From<MmaKind> for MmaOp {
-    fn from(kind: MmaKind) -> MmaOp {
-        MmaOp::Sm80(kind)
+impl From<PreHopperMmaKind> for MmaOp {
+    fn from(kind: PreHopperMmaKind) -> MmaOp {
+        MmaOp::Sm80_Pre_Hopper(kind)
     }
 }
 
-impl From<MmaF16BF16Op> for MmaOp {
-    fn from(op: MmaF16BF16Op) -> MmaOp {
-        MmaOp::Sm80(op.kind())
+impl From<PreHopperMmaF16BF16Op> for MmaOp {
+    fn from(op: PreHopperMmaF16BF16Op) -> MmaOp {
+        MmaOp::Sm80_Pre_Hopper(op.kind())
     }
 }
 
 impl From<MmaTF32Op> for MmaOp {
     fn from(op: MmaTF32Op) -> MmaOp {
-        MmaOp::Sm80(op.kind())
+        MmaOp::Sm80_Pre_Hopper(op.kind())
     }
 }
 
@@ -409,7 +410,7 @@ pub(crate) enum Operand {
 /// One MMA instruction's shape and fragment layouts.
 #[derive(Clone, Debug)]
 pub struct MmaAtom {
-    op: MmaOp,
+    mma_op: MmaOp,
     shape_mnk: [usize; 3],
     thr_id: Layout,
     a: Layout,
@@ -428,7 +429,7 @@ impl MmaAtom {
                 assert!(t.is_float(), "UniversalFma needs a float type, not {t}");
                 let one = Layout::new((1, 1), (0, 0));
                 MmaAtom {
-                    op,
+                    mma_op: op,
                     shape_mnk: [1, 1, 1],
                     thr_id: Layout::new(1, 0),
                     a: one.clone(),
@@ -437,62 +438,78 @@ impl MmaAtom {
                     fields: Default::default(),
                 }
             }
-            MmaOp::Sm80(kind) => {
+            MmaOp::Sm80_Pre_Hopper(kind) => {
                 let (m, n, k) = kind.shape_mnk();
                 // CuTe's `MMA_Traits<SM80_16x8x*_*_TN>`: thread `(t, g)` is
                 // lane `t + 4 * g`; layouts map to the colexicographic index
                 // into `M x K`, `N x K` and `M x N`.
                 let (a, b) = match kind {
-                    MmaKind::M16N8K16F32F16 | MmaKind::M16N8K16F16F16 | MmaKind::M16N8K16F32BF16 => (
+                    PreHopperMmaKind::M16N8K16F32F16
+                    | PreHopperMmaKind::M16N8K16F16F16
+                    | PreHopperMmaKind::M16N8K16F32BF16 => (
                         Layout::new(((4, 8), (2, 2, 2)), ((32, 1), (16, 8, 128))),
                         Layout::new(((4, 8), (2, 2)), ((16, 1), (8, 64))),
                     ),
-                    MmaKind::M16N8K8F32F16 | MmaKind::M16N8K8F16F16 | MmaKind::M16N8K8F32BF16 => {
+                    PreHopperMmaKind::M16N8K8F32F16
+                    | PreHopperMmaKind::M16N8K8F16F16
+                    | PreHopperMmaKind::M16N8K8F32BF16 => {
                         (Layout::new(((4, 8), (2, 2)), ((32, 1), (16, 8))), Layout::new(((4, 8), 2), ((16, 1), 8)))
                     }
-                    MmaKind::M16N8K4Tf32 => {
+                    PreHopperMmaKind::M16N8K4Tf32 => {
                         (Layout::new(((4, 8), 2), ((16, 1), 8)), Layout::new(((4, 8), 1), ((8, 1), 0)))
                     }
-                    MmaKind::M16N8K8Tf32 => {
+                    PreHopperMmaKind::M16N8K8Tf32 => {
                         (Layout::new(((4, 8), (2, 2)), ((16, 1), (8, 64))), Layout::new(((4, 8), 2), ((8, 1), 32)))
                     }
-                    MmaKind::M8N8K4F64 => {
+                    PreHopperMmaKind::M8N8K4F64 => {
                         (Layout::new(((4, 8), 1), ((8, 1), 0)), Layout::new(((4, 8), 1), ((8, 1), 0)))
                     }
                     // CuTe's `MMA_Traits<SM89_16x8x32_*_TN>` (the .s8 layouts
                     // of SM80_16x8x32), and the PTX ISA's m16n8k16 FP8
                     // fragments.
-                    MmaKind::M16N8K32F32E4M3
-                    | MmaKind::M16N8K32F16E4M3
-                    | MmaKind::M16N8K32F32E5M2
-                    | MmaKind::M16N8K32F16E5M2 => (
+                    PreHopperMmaKind::M16N8K32F32E4M3
+                    | PreHopperMmaKind::M16N8K32F16E4M3
+                    | PreHopperMmaKind::M16N8K32F32E5M2
+                    | PreHopperMmaKind::M16N8K32F16E5M2 => (
                         Layout::new(((4, 8), (4, 2, 2)), ((64, 1), (16, 8, 256))),
                         Layout::new(((4, 8), (4, 2)), ((32, 1), (8, 128))),
                     ),
-                    MmaKind::M16N8K16F32E4M3
-                    | MmaKind::M16N8K16F16E4M3
-                    | MmaKind::M16N8K16F32E5M2
-                    | MmaKind::M16N8K16F16E5M2 => {
+                    PreHopperMmaKind::M16N8K16F32E4M3
+                    | PreHopperMmaKind::M16N8K16F16E4M3
+                    | PreHopperMmaKind::M16N8K16F32E5M2
+                    | PreHopperMmaKind::M16N8K16F16E5M2 => {
                         (Layout::new(((4, 8), (4, 2)), ((64, 1), (16, 8))), Layout::new(((4, 8), 4), ((32, 1), 8)))
                     }
                     // Sparse: A is the compressed `16 x K/2` tile, held as
                     // the dense f16 A of half the K (PTX ISA's sparse
                     // fragment tables); B as the dense m16n8k16 B, with
                     // four pairs of rows for m16n8k32.
-                    MmaKind::SpM16N8K16F32F16 | MmaKind::SpM16N8K16F16F16 | MmaKind::SpM16N8K16F32BF16 => (
+                    PreHopperMmaKind::SpM16N8K16F32F16
+                    | PreHopperMmaKind::SpM16N8K16F16F16
+                    | PreHopperMmaKind::SpM16N8K16F32BF16 => (
                         Layout::new(((4, 8), (2, 2)), ((32, 1), (16, 8))),
                         Layout::new(((4, 8), (2, 2)), ((16, 1), (8, 64))),
                     ),
-                    MmaKind::SpM16N8K32F32F16 | MmaKind::SpM16N8K32F16F16 | MmaKind::SpM16N8K32F32BF16 => (
+                    PreHopperMmaKind::SpM16N8K32F32F16
+                    | PreHopperMmaKind::SpM16N8K32F16F16
+                    | PreHopperMmaKind::SpM16N8K32F32BF16 => (
                         Layout::new(((4, 8), (2, 2, 2)), ((32, 1), (16, 8, 128))),
                         Layout::new(((4, 8), (2, 4)), ((16, 1), (8, 64))),
                     ),
                 };
                 let c = match kind {
-                    MmaKind::M8N8K4F64 => Layout::new(((4, 8), 2), ((16, 1), 8)),
+                    PreHopperMmaKind::M8N8K4F64 => Layout::new(((4, 8), 2), ((16, 1), 8)),
                     _ => Layout::new(((4, 8), (2, 2)), ((32, 1), (16, 8))),
                 };
-                MmaAtom { op, shape_mnk: [m, n, k], thr_id: Layout::new(32, 1), a, b, c, fields: Default::default() }
+                MmaAtom {
+                    mma_op: op,
+                    shape_mnk: [m, n, k],
+                    thr_id: Layout::new(32, 1),
+                    a,
+                    b,
+                    c,
+                    fields: Default::default(),
+                }
             }
             // CuTe's `MMA_Traits<SM90_64xNx16_*_SS>`: every thread of the
             // warpgroup sees the whole of A and B (descriptors), `ABLayout<M,
@@ -505,7 +522,7 @@ impl MmaAtom {
             // 16-bit types and `ALayout_64x32 = ((4, 8, 4), (4, 2, 2)) : ((256,
             // 1, 16), (64, 8, 1024))` for 8-bit ones: four stacked `mma.sync`
             // A fragments, one 16-row slab per warp. 8-bit types have K = 32.
-            MmaOp::Sm90(kind) => {
+            MmaOp::Sm90_Hopper(kind) => {
                 let (n, k) = (kind.n as usize, kind.k());
                 let a = match (kind.a_regs, k) {
                     (false, _) => Layout::new((128, (64, k)), (0, (1, 64))),
@@ -513,7 +530,7 @@ impl MmaAtom {
                     (true, _) => Layout::new(((4, 8, 4), (4, 2, 2)), ((256, 1, 16), (64, 8, 1024))),
                 };
                 MmaAtom {
-                    op,
+                    mma_op: op,
                     shape_mnk: [64, n, k],
                     thr_id: Layout::new(128, 1),
                     a,
@@ -535,7 +552,7 @@ impl MmaAtom {
             // CuTe's `MMA_Traits<SM120::BLOCKSCALED::SM120_16x8x64_TN_VS>` (FP4,
             // packed) and `SM120_16x8x32_TN_VS` (8-bit containers: the layouts
             // of `SM80_16x8x32_S32S8S8S32_TN`).
-            MmaOp::Sm120(kind) => {
+            MmaOp::Sm120_Blackwell(kind) => {
                 let (m, n, k) = kind.shape_mnk();
                 let (a, b) = if kind.is_fp4_packed() {
                     (
@@ -549,7 +566,7 @@ impl MmaAtom {
                     )
                 };
                 MmaAtom {
-                    op,
+                    mma_op: op,
                     shape_mnk: [m, n, k],
                     thr_id: Layout::new(32, 1),
                     a,
@@ -558,7 +575,7 @@ impl MmaAtom {
                     fields: super::fields::MmaFields::taking(&[crate::MmaField::SFA, crate::MmaField::SFB]),
                 }
             }
-            MmaOp::Sm100(kind) => {
+            MmaOp::Sm100_Blackwell(kind) => {
                 let (m, n, k) = kind.shape_mnk();
                 // A CTA pair (ThrID 2) holds the upper and lower halves of A's,
                 // B's and C's rows (CUTLASS's SM100_MMA_*_2x1SM_SS traits).
@@ -570,7 +587,7 @@ impl MmaAtom {
                     Layout::new((v, (r, cols)), (r, (1, rows)))
                 };
                 MmaAtom {
-                    op,
+                    mma_op: op,
                     shape_mnk: [m, n, k],
                     thr_id: Layout::new(v, if v == 1 { 0 } else { 1 }),
                     // A sparse A is partitioned in logical K (CuTe DSL's sparse atoms).
@@ -613,25 +630,25 @@ impl MmaAtom {
     /// shared-memory descriptor fragments and whose accumulators are in
     /// tensor memory.
     pub fn is_tcgen05(&self) -> bool {
-        matches!(self.op, MmaOp::Sm100(_))
+        matches!(self.mma_op, MmaOp::Sm100_Blackwell(_))
     }
 
     /// Whether the atom is a warpgroup MMA (WGMMA), whose B (and A, unless
     /// it comes from registers) are shared-memory descriptor fragments.
     pub fn is_warpgroup(&self) -> bool {
-        matches!(self.op, MmaOp::Sm90(_))
+        matches!(self.mma_op, MmaOp::Sm90_Hopper(_))
     }
 
     /// Whether the atom is a warpgroup MMA whose A comes from registers
     /// ([`OperandSource::RMEM`](crate::nvgpu::warpgroup::OperandSource::RMEM)).
     pub fn is_warpgroup_register_a(&self) -> bool {
-        matches!(self.op, MmaOp::Sm90(kind) if kind.a_regs)
+        matches!(self.mma_op, MmaOp::Sm90_Hopper(kind) if kind.a_regs)
     }
 
     /// Whether the atom is a tcgen05 MMA whose A comes from tensor memory
     /// ([`OperandSource::TMEM`](crate::nvgpu::tcgen05::OperandSource::TMEM)).
     pub fn is_tcgen05_tmem_a(&self) -> bool {
-        matches!(self.op, MmaOp::Sm100(kind) if kind.a_tmem)
+        matches!(self.mma_op, MmaOp::Sm100_Blackwell(kind) if kind.a_tmem)
     }
 
     /// Whether operand `which` of this atom is a descriptor fragment.
@@ -642,7 +659,7 @@ impl MmaAtom {
 
     /// The instruction this atom issues.
     pub fn op(&self) -> MmaOp {
-        self.op
+        self.mma_op
     }
 
     /// `[M, N, K]` of one instruction.
@@ -678,12 +695,12 @@ impl MmaAtom {
 
     /// Element types of A, B and C/D.
     pub fn dtypes(&self) -> (DType, DType, DType) {
-        match self.op {
+        match self.mma_op {
             MmaOp::UniversalFma(t) => (t, t, t),
-            MmaOp::Sm80(kind) => kind.dtypes(),
-            MmaOp::Sm90(kind) => (kind.a, kind.b, kind.acc),
-            MmaOp::Sm100(kind) => (kind.a, kind.b, kind.acc),
-            MmaOp::Sm120(kind) => (kind.a, kind.b, DType::F32),
+            MmaOp::Sm80_Pre_Hopper(kind) => kind.dtypes(),
+            MmaOp::Sm90_Hopper(kind) => (kind.a, kind.b, kind.acc),
+            MmaOp::Sm100_Blackwell(kind) => (kind.a, kind.b, kind.acc),
+            MmaOp::Sm120_Blackwell(kind) => (kind.a, kind.b, DType::F32),
         }
     }
 
@@ -696,9 +713,9 @@ impl MmaAtom {
     /// `float_e2m1_unpacksmem_t` and its FP6 peers).
     fn takes_operand(&self, expected: DType, ty: DType) -> bool {
         ty == expected
-            || ty == DType::TF32 && matches!(self.op, MmaOp::Sm80(kind) if kind.is_tf32())
-            || match self.op {
-                MmaOp::Sm100(kind) => match kind.kind {
+            || ty == DType::TF32 && matches!(self.mma_op, MmaOp::Sm80_Pre_Hopper(kind) if kind.is_tf32())
+            || match self.mma_op {
+                MmaOp::Sm100_Blackwell(kind) => match kind.kind {
                     crate::ir::UmmaDataKind::Tf32 => ty == DType::F32,
                     crate::ir::UmmaDataKind::F8F6F4 | crate::ir::UmmaDataKind::Mxf8f6f4 => {
                         expected.bits() < 8 && ty == DType::U8
@@ -712,15 +729,16 @@ impl MmaAtom {
     /// Whether the atom is a sparse `mma.sp` (or
     /// `tcgen05.mma.sp`), whose A operand is the compressed `M x K/2` tile.
     pub fn is_sparse(&self) -> bool {
-        matches!(self.op, MmaOp::Sm80(kind) if kind.is_sparse()) || matches!(self.op, MmaOp::Sm100(kind) if kind.sparse)
+        matches!(self.mma_op, MmaOp::Sm80_Pre_Hopper(kind) if kind.is_sparse())
+            || matches!(self.mma_op, MmaOp::Sm100_Blackwell(kind) if kind.sparse)
     }
 
-    fn operand(&self, which: Operand) -> (&Layout, usize, usize) {
+    fn operand(&self, operand_abc: Operand) -> (&Layout, usize, usize) {
         let [m, n, k] = self.shape_mnk;
-        match which {
+        match operand_abc {
             // A warp-level sparse A is partitioned compressed (half of K); a tcgen05 one in
             // logical K, as CuTe DSL's sparse atoms do.
-            Operand::A if self.is_sparse() && !matches!(self.op, MmaOp::Sm100(_)) => (&self.a, m, k / 2),
+            Operand::A if self.is_sparse() && !matches!(self.mma_op, MmaOp::Sm100_Blackwell(_)) => (&self.a, m, k / 2),
             Operand::A => (&self.a, m, k),
             Operand::B => (&self.b, n, k),
             Operand::C => (&self.c, m, n),
@@ -740,14 +758,14 @@ impl From<MmaOp> for MmaAtom {
     }
 }
 
-impl From<MmaKind> for MmaAtom {
-    fn from(kind: MmaKind) -> MmaAtom {
-        MmaAtom::new(MmaOp::Sm80(kind))
+impl From<PreHopperMmaKind> for MmaAtom {
+    fn from(kind: PreHopperMmaKind) -> MmaAtom {
+        MmaAtom::new(MmaOp::Sm80_Pre_Hopper(kind))
     }
 }
 
-impl From<MmaF16BF16Op> for MmaAtom {
-    fn from(op: MmaF16BF16Op) -> MmaAtom {
+impl From<PreHopperMmaF16BF16Op> for MmaAtom {
+    fn from(op: PreHopperMmaF16BF16Op) -> MmaAtom {
         MmaAtom::new(op.into())
     }
 }
@@ -761,7 +779,7 @@ impl From<MmaTF32Op> for MmaAtom {
 /// An MMA atom repeated over a layout of atoms.
 #[derive(Clone, Debug)]
 pub struct TiledMma {
-    pub(crate) atom: MmaAtom,
+    pub(crate) mma_atom: MmaAtom,
     /// `(atom_thread, atom_m, atom_n, atom_k) -> thread index`.
     thr_layout_vmnk: Layout,
     permutation: [Option<Layout>; 3],
@@ -783,7 +801,7 @@ pub fn make_tiled_mma(atom: impl Into<MmaAtom>, atom_layout: Layout) -> TiledMma
         let stride = m.static_stride().map(&mut |&d| d * t);
         modes.push(Layout::new(m.shape().clone(), stride));
     }
-    TiledMma { atom, thr_layout_vmnk: Layout::from_modes(modes), permutation: [None, None, None] }
+    TiledMma { mma_atom: atom, thr_layout_vmnk: Layout::from_modes(modes), permutation: [None, None, None] }
 }
 
 impl TiledMma {
@@ -797,7 +815,7 @@ impl TiledMma {
 
     /// The tiled atom.
     pub fn atom(&self) -> &MmaAtom {
-        &self.atom
+        &self.mma_atom
     }
 
     /// This tiling (thread layout, permutations and the atom's runtime
@@ -805,8 +823,12 @@ impl TiledMma {
     /// collector variants of a Rubin tiled MMA).
     pub(crate) fn with_op(&self, op: MmaOp) -> TiledMma {
         let mut atom = MmaAtom::new(op);
-        atom.fields = self.atom.fields.clone();
-        TiledMma { atom, thr_layout_vmnk: self.thr_layout_vmnk.clone(), permutation: self.permutation.clone() }
+        atom.fields = self.mma_atom.fields.clone();
+        TiledMma {
+            mma_atom: atom,
+            thr_layout_vmnk: self.thr_layout_vmnk.clone(),
+            permutation: self.permutation.clone(),
+        }
     }
 
     /// The permutation layouts of M, N and K given with
@@ -824,7 +846,7 @@ impl TiledMma {
     /// The atom's thread id layout (CuTe DSL's `tiled_mma.thr_id`), as
     /// [`MmaAtom::thr_id`].
     pub fn thr_id(&self) -> &Layout {
-        self.atom.thr_id()
+        self.mma_atom.thr_id()
     }
 
     /// `(atom thread, atom m, atom n, atom k) ->` thread index.
@@ -836,7 +858,7 @@ impl TiledMma {
     pub fn tile_size(&self, i: usize) -> usize {
         match &self.permutation[i] {
             Some(p) => p.size(),
-            None => self.atom.shape_mnk[i] * self.thr_layout_vmnk.mode(i + 1).size(),
+            None => self.mma_atom.shape_mnk[i] * self.thr_layout_vmnk.mode(i + 1).size(),
         }
     }
 
@@ -850,9 +872,9 @@ impl TiledMma {
 
     /// `((ThrV, (ThrM, ThrK)), (FrgV, (RestM, RestK, ...)))` for A, and the
     /// equivalents for B and C (CuTe's `thrfrg_A/B/C`).
-    pub(crate) fn thrfrg(&self, layout: &Layout, which: Operand) -> Layout {
-        let (atom_tv, ai, aj) = self.atom.operand(which);
-        self.thrfrg_with_atom(layout, which, &atom_tv.clone(), ai, aj)
+    pub(crate) fn make_thread_fragment_layout(&self, layout: &Layout, operand_abc: Operand) -> Layout {
+        let (atom_tv, ai, aj) = self.mma_atom.operand(operand_abc);
+        self.thrfrg_with_atom(layout, operand_abc, &atom_tv.clone(), ai, aj)
     }
 
     /// [`thrfrg`](Self::thrfrg) with another `(thread, value)` atom layout
@@ -884,10 +906,10 @@ impl TiledMma {
     fn layout_tv(&self, which: Operand) -> Layout {
         let (i, j) = Self::modes_of(which);
         // A warp-level sparse A tile is compressed: half the K.
-        let sm100 = matches!(self.atom.op, MmaOp::Sm100(_));
-        let halve = if which == Operand::A && self.atom.is_sparse() && !sm100 { 2 } else { 1 };
+        let sm100 = matches!(self.mma_atom.mma_op, MmaOp::Sm100_Blackwell(_));
+        let halve = if which == Operand::A && self.mma_atom.is_sparse() && !sm100 { 2 } else { 1 };
         let reference = Layout::col_major((self.tile_size(i), self.tile_size(j) / halve));
-        let frg = self.thrfrg(&reference, which);
+        let frg = self.make_thread_fragment_layout(&reference, which);
         self.layout_tv_of(frg, which)
     }
 
@@ -933,8 +955,8 @@ impl TiledMma {
     /// partition `p`.
     #[track_caller]
     fn make_desc<T: Numeric>(&self, p: &Tensor<T>, which: Operand, what: &str) -> Tensor<T> {
-        use crate::nvgpu::OperandMajorMode::{K, MN};
-        if let MmaOp::Sm100(kind) = self.atom.op {
+        use crate::nvgpu::MN_Major_Or_K_Major::{K_Major, MN_Major};
+        if let MmaOp::Sm100_Blackwell(kind) = self.mma_atom.mma_op {
             // Each CTA of a pair holds half of A's and of B's rows.
             let v = if kind.two_cta { 2 } else { 1 };
             let (mn, trans, name) = if which == Operand::A {
@@ -942,7 +964,7 @@ impl TiledMma {
             } else {
                 (kind.n as usize / v, kind.trans_b, "b")
             };
-            let what = format!("{what}_{name} of {:?}", self.atom.op);
+            let what = format!("{what}_{name} of {:?}", self.mma_atom.mma_op);
             // FP6/FP4 operands are read from their padded image
             // (except the packed FP4 of .kind::mxf4 and mxf4nvf4).
             let packed = matches!(kind.kind, crate::ir::UmmaDataKind::Mxf4 | crate::ir::UmmaDataKind::Mxf4Nvf4);
@@ -971,19 +993,19 @@ impl TiledMma {
             return crate::nvgpu::tcgen05::mma::make_umma_desc_fragment(
                 p,
                 mn,
-                if trans { MN } else { K },
+                if trans { MN_Major } else { K_Major },
                 &what,
                 halve_k,
                 kind.sm107.is_some(),
             );
         }
-        let MmaOp::Sm90(kind) = self.atom.op else { unreachable!("a warpgroup MMA") };
+        let MmaOp::Sm90_Hopper(kind) = self.mma_atom.mma_op else { unreachable!("a warpgroup MMA") };
         let (mn, trans, name) = match which {
             Operand::A => (64, kind.trans_a, "A"),
             _ => (kind.n as usize, kind.trans_b, "B"),
         };
-        let what = format!("{what}_{} of {:?}", name.to_lowercase(), self.atom.op);
-        crate::nvgpu::warpgroup::make_desc_fragment(p, mn, if trans { MN } else { K }, &what)
+        let what = format!("{what}_{} of {:?}", name.to_lowercase(), self.mma_atom.mma_op);
+        crate::nvgpu::warpgroup::make_desc_fragment(p, mn, if trans { MN_Major } else { K_Major }, &what)
     }
 
     /// The A fragment of `input`, this thread's partition of A
@@ -1017,8 +1039,8 @@ impl TiledMma {
     /// MMA and `ty` 2 logical elements in 1 physical one of its A type.
     #[track_caller]
     fn check_sparse_a_type(&self, what: &str, ty: crate::SparseElemType) {
-        let name = match self.atom.op {
-            MmaOp::Sm100(kind) if kind.sparse => {
+        let name = match self.mma_atom.mma_op {
+            MmaOp::Sm100_Blackwell(kind) if kind.sparse => {
                 if kind.kind == crate::ir::UmmaDataKind::F8F6F4 {
                     "MmaFP8SparseOp"
                 } else {
@@ -1027,10 +1049,10 @@ impl TiledMma {
             }
             _ => panic!(
                 "cute: {what}: {:?} is not a sparse tcgen05 MMA, so its A is not a sparse-typed tensor",
-                self.atom.op
+                self.mma_atom.mma_op
             ),
         };
-        let (a, _, _) = self.atom.dtypes();
+        let (a, _, _) = self.mma_atom.dtypes();
         assert!(
             ty.num_logical() == 2 && ty.num_phys() == 1 && ty.elem_type() == a,
             "cute: tcgen05.{name}: {what}: A is a {ty} tensor; the 2:4 sparse MMA's A is 2 logical elements in 1 \
@@ -1047,24 +1069,24 @@ impl TiledMma {
 
     #[track_caller]
     fn make_fragment_ab<T: Numeric>(&self, input: &Tensor<T>, which: Operand) -> Tensor<T> {
-        let (a, b, _) = self.atom.dtypes();
+        let (a, b, _) = self.mma_atom.dtypes();
         let want = if which == Operand::A { a } else { b };
         assert!(
-            self.atom.takes_operand(want, T::DTYPE),
+            self.mma_atom.takes_operand(want, T::DTYPE),
             "{which:?} fragments of {:?} hold {want}, not {}",
-            self.atom.op,
+            self.mma_atom.mma_op,
             T::DTYPE
         );
-        if self.atom.takes_descriptor(which) {
+        if self.mma_atom.takes_descriptor(which) {
             return self.make_desc(input, which, "make_fragment");
         }
-        if which == Operand::A && self.atom.is_tcgen05_tmem_a() {
+        if which == Operand::A && self.mma_atom.is_tcgen05_tmem_a() {
             return self.make_tmem_fragment_a(input);
         }
         let what = if which == Operand::A { "make_fragment_a" } else { "make_fragment_b" };
         require_static_fragment_shape(input, what);
-        let frag = make_fragment_with_layout::<T>(operand_fragment_layout(input));
-        if self.atom.is_warpgroup() {
+        let frag = make_register_fragment_with_layout::<T>(make_register_fragment_layout(input));
+        if self.mma_atom.is_warpgroup() {
             crate::nvgpu::warpgroup::mark_a_fragment(frag.register_storage().expect("a register fragment"), T::DTYPE);
         }
         frag
@@ -1080,13 +1102,13 @@ impl TiledMma {
     /// [`wait_group`](crate::nvgpu::warpgroup::wait_group).
     #[track_caller]
     pub fn make_fragment_c<T: Numeric>(&self, input: &impl MmaFragmentInput) -> Tensor<T> {
-        let (_, _, c) = self.atom.dtypes();
-        assert!(T::DTYPE == c, "C fragments of {:?} hold {c}, not {}", self.atom.op, T::DTYPE);
-        if self.atom.is_tcgen05() {
+        let (_, _, c) = self.mma_atom.dtypes();
+        assert!(T::DTYPE == c, "C fragments of {:?} hold {c}, not {}", self.mma_atom.mma_op, T::DTYPE);
+        if self.mma_atom.is_tcgen05() {
             return self.make_tmem_fragment::<T>(&input.fragment_layout("make_fragment_c"), "make_fragment_c");
         }
-        let frag = crate::tensor::make_fragment_with_layout::<T>(input.fragment_layout("make_fragment_c"));
-        if self.atom.is_warpgroup() {
+        let frag = crate::tensor::make_register_fragment_with_layout::<T>(input.fragment_layout("make_fragment_c"));
+        if self.mma_atom.is_warpgroup() {
             crate::nvgpu::warpgroup::mark_accumulators(frag.register_storage().expect("a register fragment"), T::DTYPE);
         }
         frag
@@ -1106,14 +1128,14 @@ impl TiledMma {
     #[track_caller]
     pub fn make_tmem_fragment_a<T: Numeric>(&self, input: &impl MmaFragmentInput) -> Tensor<T> {
         let what = "make_fragment_a";
-        let MmaOp::Sm100(kind) = self.atom.op else {
-            panic!("cute: {what}: {:?} is not a tcgen05 MMA with A in tensor memory", self.atom.op)
+        let MmaOp::Sm100_Blackwell(kind) = self.mma_atom.mma_op else {
+            panic!("cute: {what}: {:?} is not a tcgen05 MMA with A in tensor memory", self.mma_atom.mma_op)
         };
         assert!(kind.a_tmem, "cute: {what}: {} takes A from shared memory (a_src=OperandSource.SMEM)", kind.ptx());
         assert!(
-            self.atom.takes_operand(kind.a, T::DTYPE) && T::DTYPE.bits() >= 8,
+            self.mma_atom.takes_operand(kind.a, T::DTYPE) && T::DTYPE.bits() >= 8,
             "A fragments of {:?} hold {}, not {}",
-            self.atom.op,
+            self.mma_atom.mma_op,
             kind.a,
             T::DTYPE
         );
@@ -1123,7 +1145,7 @@ impl TiledMma {
             shape.mode(0).size() == m * k,
             "cute: {what} of {:?}: the shape {} is not ((M, K), MMA_M, MMA_K, ...) for the {m} x {k} A tile (use \
              partition_shape_a)",
-            self.atom.op,
+            self.mma_atom.mma_op,
             shape.shape()
         );
         let rest = tmem_rest_leaves(&shape);
@@ -1140,7 +1162,7 @@ impl TiledMma {
     /// frag.layout())`), as CuTe DSL kernels do.
     #[track_caller]
     fn make_tmem_fragment<T: Numeric>(&self, shape: &Layout, what: &str) -> Tensor<T> {
-        let MmaOp::Sm100(kind) = self.atom.op else { unreachable!("a tcgen05 MMA") };
+        let MmaOp::Sm100_Blackwell(kind) = self.mma_atom.mma_op else { unreachable!("a tcgen05 MMA") };
         // One CTA's half of a pair's accumulator, M / 2 rows.
         let m = kind.m as usize / if kind.two_cta { 2 } else { 1 };
         let n = kind.n as usize;
@@ -1148,7 +1170,7 @@ impl TiledMma {
         assert!(
             first.size() == m * n,
             "cute: {what} of {:?}: the shape {} is not ((M, N), MMA_M, MMA_N, ...) for the {m} x {n} instruction              (use partition_shape_c)",
-            self.atom.op,
+            self.mma_atom.mma_op,
             shape.shape()
         );
         let rest = tmem_rest_leaves(shape);
@@ -1193,38 +1215,44 @@ impl TiledMma {
     #[track_caller]
     fn partition_shape(&self, shape: Shape, which: Operand) -> Shape {
         let t = crate::tensor::make_identity_tensor(shape);
-        let p = self.get_slice(0).partition(&t, which).shape().clone();
+        let p = self.create_mma_thread_view(0).create_small_view_of_tensor_for_thread(&t, which).shape().clone();
         let modes: Vec<Shape> =
             (0..p.rank()).map(|i| if i == 0 { p.mode(i).clone() } else { Tree::Leaf(p.mode(i).product()) }).collect();
         Tree::Branch(modes)
     }
 
     /// Thread `thr_idx`'s view.
-    pub fn get_slice(&self, thr_idx: impl Into<IndexExpr>) -> ThrMma {
+    pub fn create_mma_thread_view(&self, thr_idx: impl Into<IndexExpr>) -> MmaThreadView {
         let coord = self.thr_layout_vmnk.coord_of(thr_idx);
-        ThrMma { mma: self.clone(), thr_vmnk: coord }
+        MmaThreadView { tiled_mma_object: self.clone(), thr_vmnk: coord }
     }
 }
 
 /// One thread's slice of a [`TiledMma`].
 #[derive(Clone, Debug)]
-pub struct ThrMma {
-    mma: TiledMma,
+pub struct MmaThreadView {
+    tiled_mma_object: TiledMma,
     thr_vmnk: Coord,
 }
 
-impl ThrMma {
+impl MmaThreadView {
     /// The tiled MMA this is a slice of.
     pub fn tiled_mma(&self) -> &TiledMma {
-        &self.mma
+        &self.tiled_mma_object
     }
 
     #[track_caller]
-    fn partition<U>(&self, t: &Tensor<U>, which: Operand) -> Tensor<U> {
-        let mma = self.mma.clone();
-        let layout = mma.thrfrg(t.layout(), which);
-        let viewed = crate::layout::Tileable::map_layout(t, layout, move |l| mma.thrfrg(l, which));
-        let coord = self.thrfrg_coord(viewed.layout(), which);
+    fn create_small_view_of_tensor_for_thread<U>(
+        &self,
+        original_tensor: &Tensor<U>,
+        operand_abc: Operand,
+    ) -> Tensor<U> {
+        let tiled_mma = self.tiled_mma_object.clone();
+        let layout = tiled_mma.make_thread_fragment_layout(original_tensor.layout(), operand_abc);
+        let viewed = crate::layout::Tileable::map_layout(original_tensor, layout, move |l| {
+            tiled_mma.make_thread_fragment_layout(l, operand_abc)
+        });
+        let coord = self.thrfrg_coord(viewed.layout(), operand_abc);
         viewed.slice(coord)
     }
 
@@ -1252,8 +1280,8 @@ impl ThrMma {
     /// The tensor may have runtime extents, which the modes after `MMA`
     /// then have.
     #[track_caller]
-    pub fn partition_a<U>(&self, t: &Tensor<U>) -> Tensor<U> {
-        self.partition(t, Operand::A)
+    pub fn create_thread_view_a<U>(&self, t: &Tensor<U>) -> Tensor<U> {
+        self.create_small_view_of_tensor_for_thread(t, Operand::A)
     }
 
     /// This thread's part of a sparse-typed `(M, K, ...)` tile of A (counted
@@ -1262,8 +1290,8 @@ impl ThrMma {
     /// checked as [`TiledMma::make_fragment_a_sparse`] does.
     #[track_caller]
     pub fn partition_a_sparse<T: Numeric>(&self, t: &crate::SparseTensor<T>) -> crate::SparseTensor<T> {
-        self.mma.check_sparse_a_type("partition_a_sparse", t.ty());
-        let layout = self.mma.thrfrg(t.layout(), Operand::A);
+        self.tiled_mma_object.check_sparse_a_type("partition_a_sparse", t.ty());
+        let layout = self.tiled_mma_object.make_thread_fragment_layout(t.layout(), Operand::A);
         let coord = self.thrfrg_coord(&layout, Operand::A);
         let (part, off) = layout.slice_checked(&coord, "partition_a_sparse");
         let ratio = t.ty().num_logical() / t.ty().num_phys();
@@ -1278,72 +1306,94 @@ impl ThrMma {
 
     /// This thread's part of an `(N, K, ...)` tile: `(MMA, MMA_N, MMA_K, ...)`.
     #[track_caller]
-    pub fn partition_b<U>(&self, t: &Tensor<U>) -> Tensor<U> {
-        self.partition(t, Operand::B)
+    pub fn create_thread_view_b<U>(&self, t: &Tensor<U>) -> Tensor<U> {
+        self.create_small_view_of_tensor_for_thread(t, Operand::B)
     }
 
     /// This thread's part of an `(M, N, ...)` tile: `(MMA, MMA_M, MMA_N, ...)`.
     #[track_caller]
-    pub fn partition_c<U>(&self, t: &Tensor<U>) -> Tensor<U> {
-        self.partition(t, Operand::C)
+    pub fn create_thread_view_c<U>(&self, t: &Tensor<U>) -> Tensor<U> {
+        self.create_small_view_of_tensor_for_thread(t, Operand::C)
     }
 
     #[track_caller]
-    fn fragment<T: Numeric, U>(&self, t: &Tensor<U>, which: Operand) -> Tensor<T> {
-        if which == Operand::C && self.mma.atom.is_tcgen05() {
-            let (_, _, c) = self.mma.atom.dtypes();
-            assert!(T::DTYPE == c, "C fragments of {:?} hold {c}, not {}", self.mma.atom.op, T::DTYPE);
-            let p = self.partition(t, which);
-            return self.mma.make_tmem_fragment::<T>(&Layout::col_major(p.shape().clone()), "partition_fragment_c");
+    fn make_tensor_fragment_from_other_tensor<T: Numeric, U>(
+        &self,
+        original_tensor: &Tensor<U>,
+        operand_abc: Operand,
+    ) -> Tensor<T> {
+        if operand_abc == Operand::C && self.tiled_mma_object.mma_atom.is_tcgen05() {
+            let (_, _, c) = self.tiled_mma_object.mma_atom.dtypes();
+            assert!(
+                T::DTYPE == c,
+                "C fragments of {:?} hold {c}, not {}",
+                self.tiled_mma_object.mma_atom.mma_op,
+                T::DTYPE
+            );
+            let p = self.create_small_view_of_tensor_for_thread(original_tensor, operand_abc);
+            return self
+                .tiled_mma_object
+                .make_tmem_fragment::<T>(&Layout::col_major(p.shape().clone()), "partition_fragment_c");
         }
         // A tcgen05 MMA with A in tensor memory takes its A fragment there too,
         // as `make_fragment_a` gives it (C++ CuTe's `partition_fragment_A`
         // is `make_fragment_A(partition_A(t))`).
-        if which == Operand::A && self.mma.atom.is_tcgen05_tmem_a() {
-            let p = self.partition(t, which);
-            return self.mma.make_tmem_fragment_a::<T>(&Layout::col_major(p.shape().clone()));
+        if operand_abc == Operand::A && self.tiled_mma_object.mma_atom.is_tcgen05_tmem_a() {
+            let p = self.create_small_view_of_tensor_for_thread(original_tensor, operand_abc);
+            return self.tiled_mma_object.make_tmem_fragment_a::<T>(&Layout::col_major(p.shape().clone()));
         }
-        if self.mma.atom.takes_descriptor(which) {
+        if self.tiled_mma_object.mma_atom.takes_descriptor(operand_abc) {
             // A warpgroup MMA's A and B are descriptors of the operand in
             // shared memory, which must hold the operand's type.
-            let (a, b, _) = self.mma.atom.dtypes();
-            let want = if which == Operand::A { a } else { b };
+            let (a, b, _) = self.tiled_mma_object.mma_atom.dtypes();
+            let want = if operand_abc == Operand::A { a } else { b };
             assert!(
                 T::DTYPE == want,
-                "{which:?} fragments of {:?} describe {want} operands, not {}",
-                self.mma.atom.op,
+                "{operand_abc:?} fragments of {:?} describe {want} operands, not {}",
+                self.tiled_mma_object.mma_atom.mma_op,
                 T::DTYPE
             );
-            let p = self.partition(&t.retyped::<T>(), which);
-            return self.mma.make_desc(&p, which, "partition_fragment");
+            let p = self.create_small_view_of_tensor_for_thread(&original_tensor.retyped::<T>(), operand_abc);
+            return self.tiled_mma_object.make_desc(&p, operand_abc, "partition_fragment");
         }
-        let (a, b, c) = self.mma.atom.dtypes();
-        let expected = match which {
+        let (a, b, c) = self.tiled_mma_object.mma_atom.dtypes();
+        let expected = match operand_abc {
             Operand::A => a,
             Operand::B => b,
             Operand::C => c,
         };
-        let fits =
-            if which == Operand::C { T::DTYPE == expected } else { self.mma.atom.takes_operand(expected, T::DTYPE) };
-        assert!(fits, "{which:?} fragments of {:?} hold {expected}, not {}", self.mma.atom.op, T::DTYPE);
-        let p = self.partition(t, which);
-        let what = match which {
+        let fits = if operand_abc == Operand::C {
+            T::DTYPE == expected
+        } else {
+            self.tiled_mma_object.mma_atom.takes_operand(expected, T::DTYPE)
+        };
+        assert!(
+            fits,
+            "{operand_abc:?} fragments of {:?} hold {expected}, not {}",
+            self.tiled_mma_object.mma_atom.mma_op,
+            T::DTYPE
+        );
+        let view_of_original_tensor = self.create_small_view_of_tensor_for_thread(original_tensor, operand_abc);
+        let partition_fragment_a_b_or_c = match operand_abc {
             Operand::A => "partition_fragment_a",
             Operand::B => "partition_fragment_b",
             Operand::C => "partition_fragment_c",
         };
-        require_static_fragment_shape(&p, what);
+        require_static_fragment_shape(&view_of_original_tensor, partition_fragment_a_b_or_c);
         // A and B as C++ CuTe's `make_fragment_A/B` (`make_fragment_like`): the
         // atom's values first, the other modes ordered by the partition's
         // strides. C as `make_fragment_C` (`make_tensor(shape(partition))`):
         // compact column-major. CuTe DSL gives both.
-        let layout =
-            if which == Operand::C { compact_col_major(p.shape().clone()) } else { operand_fragment_layout(&p) };
-        let frag = make_fragment_with_layout::<T>(layout);
-        if which == Operand::C && self.mma.atom.is_warpgroup() {
+        let layout = if operand_abc == Operand::C {
+            compact_col_major(view_of_original_tensor.shape().clone())
+        } else {
+            make_register_fragment_layout(&view_of_original_tensor)
+        };
+        let frag = make_register_fragment_with_layout::<T>(layout);
+        if operand_abc == Operand::C && self.tiled_mma_object.mma_atom.is_warpgroup() {
             crate::nvgpu::warpgroup::mark_accumulators(frag.register_storage().expect("a register fragment"), T::DTYPE);
         }
-        if which == Operand::A && self.mma.atom.is_warpgroup() {
+        if operand_abc == Operand::A && self.tiled_mma_object.mma_atom.is_warpgroup() {
             crate::nvgpu::warpgroup::mark_a_fragment(frag.register_storage().expect("a register fragment"), T::DTYPE);
         }
         frag
@@ -1352,15 +1402,15 @@ impl ThrMma {
     /// A register fragment for this thread's A operand of tile `t`, which
     /// must have static extents.
     #[track_caller]
-    pub fn partition_fragment_a<T: Numeric, U>(&self, t: &Tensor<U>) -> Tensor<T> {
-        self.fragment(t, Operand::A)
+    pub fn create_fragment_tensor_for_a<T: Numeric, U>(&self, original_tensor: &Tensor<U>) -> Tensor<T> {
+        self.make_tensor_fragment_from_other_tensor(original_tensor, Operand::A)
     }
 
     /// A register fragment for this thread's B operand of tile `t`, which
     /// must have static extents.
     #[track_caller]
-    pub fn partition_fragment_b<T: Numeric, U>(&self, t: &Tensor<U>) -> Tensor<T> {
-        self.fragment(t, Operand::B)
+    pub fn create_fragment_tensor_for_b<T: Numeric, U>(&self, original_tensor: &Tensor<U>) -> Tensor<T> {
+        self.make_tensor_fragment_from_other_tensor(original_tensor, Operand::B)
     }
 
     /// A Uint32 register fragment for this thread's sparse-MMA metadata over
@@ -1368,8 +1418,12 @@ impl ThrMma {
     /// MMA_K, ...)`, one register per MMA, for [`gemm_sparse`].
     #[track_caller]
     pub fn partition_fragment_e<U>(&self, t: &Tensor<U>) -> Tensor<u32> {
-        assert!(self.mma.atom.is_sparse(), "partition_fragment_e: {:?} is not a sparse MMA", self.mma.atom.op);
-        let p = self.partition(t, Operand::A);
+        assert!(
+            self.tiled_mma_object.mma_atom.is_sparse(),
+            "partition_fragment_e: {:?} is not a sparse MMA",
+            self.tiled_mma_object.mma_atom.mma_op
+        );
+        let p = self.create_small_view_of_tensor_for_thread(t, Operand::A);
         require_static_fragment_shape(&p, "partition_fragment_e");
         let rest: Vec<usize> = (1..p.shape().rank()).map(|i| p.shape().mode(i).size()).collect();
         let shape: Vec<usize> = std::iter::once(1).chain(rest).collect();
@@ -1379,8 +1433,8 @@ impl ThrMma {
     /// A register fragment for this thread's accumulators of tile `t`,
     /// which must have static extents.
     #[track_caller]
-    pub fn partition_fragment_c<T: Numeric, U>(&self, t: &Tensor<U>) -> Tensor<T> {
-        self.fragment(t, Operand::C)
+    pub fn create_fragment_c<T: Numeric, U>(&self, t: &Tensor<U>) -> Tensor<T> {
+        self.make_tensor_fragment_from_other_tensor(t, Operand::C)
     }
 }
 
@@ -1396,11 +1450,11 @@ impl ThrMma {
 #[track_caller]
 pub fn gemm<A: GemmOperand, B: GemmOperand, TC: Numeric>(mma: &TiledMma, d: &Tensor<TC>, a: A, b: B, c: &Tensor<TC>) {
     let ((a, sfa), (b, sfb)) = (a.split(), b.split());
-    if let MmaOp::Sm120(_) = mma.atom.op {
+    if let MmaOp::Sm120_Blackwell(_) = mma.mma_atom.mma_op {
         return gemm_block_scaled(mma, d, &a, sfa, &b, sfb, c);
     }
     // A's companion is the metadata.
-    if let MmaOp::Sm100(kind) = mma.atom.op
+    if let MmaOp::Sm100_Blackwell(kind) = mma.mma_atom.mma_op
         && (kind.scale.is_some() || kind.sparse)
     {
         return gemm_tcgen05(mma, d, &a, &b, c, (sfa, sfb));
@@ -1408,18 +1462,18 @@ pub fn gemm<A: GemmOperand, B: GemmOperand, TC: Numeric>(mma: &TiledMma, d: &Ten
     assert!(
         sfa.is_none() && sfb.is_none(),
         "gemm: {:?} takes no scale factors: pass the A and B fragments alone",
-        mma.atom.op
+        mma.mma_atom.mma_op
     );
     let (a, b) = (&a, &b);
     assert!(
-        !mma.atom.is_sparse(),
+        !mma.mma_atom.is_sparse(),
         "gemm: {:?} is a sparse MMA, which takes a metadata operand: call gemm_sparse",
-        mma.atom.op
+        mma.mma_atom.mma_op
     );
-    if mma.atom.is_warpgroup() {
+    if mma.mma_atom.is_warpgroup() {
         return gemm_warpgroup(mma, d, a, b, c);
     }
-    if mma.atom.is_tcgen05() {
+    if mma.mma_atom.is_tcgen05() {
         return gemm_tcgen05(mma, d, a, b, c, (None, None));
     }
     gemm_impl(mma, d, a, None, b, c)
@@ -1506,11 +1560,11 @@ fn compact_col_major(shape: Shape) -> Layout {
 /// coordinate tensor) gives the compact column-major layout of its shape.
 ///
 /// [`make_fragment_like_layout`]: crate::make_fragment_like_layout
-fn operand_fragment_layout<U>(p: &Tensor<U>) -> Layout {
-    if p.layout().stride().first_basis().is_some() {
-        compact_col_major(p.shape().clone())
+fn make_register_fragment_layout<U>(tensor: &Tensor<U>) -> Layout {
+    if tensor.layout().stride().first_basis().is_some() {
+        compact_col_major(tensor.shape().clone())
     } else {
-        crate::layout::make_fragment_like_layout(p)
+        crate::layout::make_fragment_like_layout(tensor)
     }
 }
 
@@ -1530,12 +1584,12 @@ fn gemm_warpgroup<TA: Numeric, TB: Numeric, TC: Numeric>(
     c: &Tensor<TC>,
 ) {
     let loc = Location::caller();
-    let MmaOp::Sm90(kind) = mma.atom.op else { unreachable!("a warpgroup MMA") };
-    let (ta, tb, tc) = mma.atom.dtypes();
+    let MmaOp::Sm90_Hopper(kind) = mma.mma_atom.mma_op else { unreachable!("a warpgroup MMA") };
+    let (ta, tb, tc) = mma.mma_atom.dtypes();
     assert!(
         TA::DTYPE == ta && TB::DTYPE == tb && TC::DTYPE == tc,
         "gemm operand types do not match {:?}: {:?} given, {:?} expected",
-        mma.atom.op,
+        mma.mma_atom.mma_op,
         (TA::DTYPE, TB::DTYPE, TC::DTYPE),
         (ta, tb, tc)
     );
@@ -1546,7 +1600,7 @@ fn gemm_warpgroup<TA: Numeric, TB: Numeric, TC: Numeric>(
             "gemm: operand A of the warpgroup MMA {:?} comes from registers (OperandSource::RMEM): pass the register \
              fragment TiledMma::make_fragment_a (or ThrMma::partition_fragment_a) makes, filled before \
              warpgroup::fence",
-            mma.atom.op
+            mma.mma_atom.mma_op
         );
         crate::nvgpu::warpgroup::mark_a_fragment(a.register_storage().expect("a register fragment"), TA::DTYPE);
     }
@@ -1557,7 +1611,7 @@ fn gemm_warpgroup<TA: Numeric, TB: Numeric, TC: Numeric>(
             t,
             "gemm: operand {name} of the warpgroup MMA {:?} must be the descriptor fragment that \
              TiledMma::make_fragment_{} (or ThrMma::partition_fragment_{}) makes of its shared-memory tile",
-            mma.atom.op,
+            mma.mma_atom.mma_op,
             name.to_lowercase(),
             name.to_lowercase()
         );
@@ -1624,7 +1678,7 @@ fn gemm_warpgroup<TA: Numeric, TB: Numeric, TC: Numeric>(
                                 panic!(
                                     "gemm: register {slot} of the A fragment of the warpgroup MMA {:?} was never \
                                      written: fill the fragment (before warpgroup::fence) first",
-                                    mma.atom.op
+                                    mma.mma_atom.mma_op
                                 )
                             })
                         })
@@ -1682,7 +1736,7 @@ fn gemm_tcgen05<TA: Numeric, TB: Numeric, TC: Numeric>(
     (sfa, sfb): (Option<ScaleOperand>, Option<ScaleOperand>),
 ) {
     let loc = Location::caller();
-    let MmaOp::Sm100(kind) = mma.atom.op else { unreachable!("a tcgen05 MMA") };
+    let MmaOp::Sm100_Blackwell(kind) = mma.mma_atom.mma_op else { unreachable!("a tcgen05 MMA") };
     // No published source gives the descriptor format of UE5M3 operands.
     assert!(
         kind.a != DType::F8E5M3FNU && kind.b != DType::F8E5M3FNU,
@@ -1690,11 +1744,11 @@ fn gemm_tcgen05<TA: Numeric, TB: Numeric, TC: Numeric>(
          format code (no published source gives it), so it cannot issue this MMA",
         kind.ptx()
     );
-    let (ta, tb, tc) = mma.atom.dtypes();
+    let (ta, tb, tc) = mma.mma_atom.dtypes();
     assert!(
-        mma.atom.takes_operand(ta, TA::DTYPE) && mma.atom.takes_operand(tb, TB::DTYPE) && TC::DTYPE == tc,
+        mma.mma_atom.takes_operand(ta, TA::DTYPE) && mma.mma_atom.takes_operand(tb, TB::DTYPE) && TC::DTYPE == tc,
         "gemm operand types do not match {:?}: {:?} given, {:?} expected",
-        mma.atom.op,
+        mma.mma_atom.mma_op,
         (TA::DTYPE, TB::DTYPE, TC::DTYPE),
         (ta, tb, tc)
     );
@@ -1704,14 +1758,14 @@ fn gemm_tcgen05<TA: Numeric, TB: Numeric, TC: Numeric>(
             a.memory_space() == Some(crate::ir::MemSpace::Raw(crate::tensor::AddressSpace::Tmem)),
             "gemm: operand A of the tcgen05 MMA {:?} comes from tensor memory (a_src=OperandSource.TMEM): pass the \
              TMEM tensor make_fragment_a's layout gives over the TMEM columns holding A",
-            mma.atom.op
+            mma.mma_atom.mma_op
         );
     }
     for (name, t) in [("A", tmem_a || a.engine_is_desc()), ("B", b.engine_is_desc())] {
         assert!(
             t,
             "gemm: operand {name} of the tcgen05 MMA {:?} must be the descriptor fragment that TiledMma::make_fragment_{} makes of its shared-memory tile",
-            mma.atom.op,
+            mma.mma_atom.mma_op,
             name.to_lowercase()
         );
     }
@@ -1772,7 +1826,7 @@ fn gemm_tcgen05<TA: Numeric, TB: Numeric, TC: Numeric>(
     let idesc = if kind.scale.is_some() { None } else { negated.map(|v| v.checked()) };
     // The metadata's TMEM tensor (A's companion, or the METADATA field).
     let metadata = kind.sparse.then(|| {
-        let Some(e) = sfa.clone().or_else(|| mma.atom.fields.tensors[0].clone()) else {
+        let Some(e) = sfa.clone().or_else(|| mma.mma_atom.fields.tensors[0].clone()) else {
             panic!(
                 "gemm: the sparse MMA {} reads A's sparsity metadata from tensor memory, and none was given: pass \
                  (&a, &e) as A, or set the atom's METADATA field with set_tensor",
@@ -1796,7 +1850,7 @@ fn gemm_tcgen05<TA: Numeric, TB: Numeric, TC: Numeric>(
     }
     // The scale factors' TMEM tensors.
     let scales = kind.scale.map(|sc| {
-        let field = |i: usize| mma.atom.fields.tensors[i].clone();
+        let field = |i: usize| mma.mma_atom.fields.tensors[i].clone();
         let (Some(sfa), Some(sfb)) = (sfa.or_else(|| field(0)), sfb.or_else(|| field(1))) else {
             panic!(
                 "gemm: the block-scaled MMA {} needs scale factors in tensor memory for A and B: pass (&a, &sfa) and \
@@ -1823,7 +1877,7 @@ fn gemm_tcgen05<TA: Numeric, TB: Numeric, TC: Numeric>(
         }
         (sfa, sfb)
     });
-    let disable_lane: Vec<_> = mma.atom.disable_output_lane().map(<[_]>::to_vec).unwrap_or_default();
+    let disable_lane: Vec<_> = mma.mma_atom.disable_output_lane().map(<[_]>::to_vec).unwrap_or_default();
     let elect = crate::arch::elect_one().checked();
     // The TMEM address and the scale-factor ID (the byte within the column) of a scale-factor
     // tensor at the MMA's (MN, K) block: sliced when the tensor has those modes.
@@ -1919,9 +1973,9 @@ pub fn gemm_sparse<TA: Numeric, TB: Numeric, TC: Numeric>(
     b: &Tensor<TB>,
     c: &Tensor<TC>,
 ) {
-    assert!(mma.atom.is_sparse(), "gemm_sparse: {:?} is not a sparse MMA: call gemm", mma.atom.op);
+    assert!(mma.mma_atom.is_sparse(), "gemm_sparse: {:?} is not a sparse MMA: call gemm", mma.mma_atom.mma_op);
     // A tcgen05 sparse MMA's metadata tensor is in TMEM.
-    if mma.atom.is_tcgen05() {
+    if mma.mma_atom.is_tcgen05() {
         return gemm_tcgen05(mma, d, a, b, c, (Some(ScaleOperand::of(e)), None));
     }
     gemm_impl(mma, d, a, Some(e), b, c)
@@ -1937,11 +1991,11 @@ fn gemm_impl<TA: Numeric, TB: Numeric, TC: Numeric>(
     c: &Tensor<TC>,
 ) {
     let loc = Location::caller();
-    let (ta, tb, tc) = mma.atom.dtypes();
+    let (ta, tb, tc) = mma.mma_atom.dtypes();
     assert!(
-        mma.atom.takes_operand(ta, TA::DTYPE) && mma.atom.takes_operand(tb, TB::DTYPE) && TC::DTYPE == tc,
+        mma.mma_atom.takes_operand(ta, TA::DTYPE) && mma.mma_atom.takes_operand(tb, TB::DTYPE) && TC::DTYPE == tc,
         "gemm operand types do not match {:?}: {:?} given, {:?} expected",
-        mma.atom.op,
+        mma.mma_atom.mma_op,
         (TA::DTYPE, TB::DTYPE, TC::DTYPE),
         (ta, tb, tc)
     );
@@ -1985,7 +2039,7 @@ fn gemm_impl<TA: Numeric, TB: Numeric, TC: Numeric>(
                 // Serpentine over N so consecutive MMAs share an A fragment.
                 let nn = if mm % 2 == 0 { step } else { n - 1 - step };
                 let cv = c.slice(at(c.shape(), [mm, nn])).values();
-                let dv = emit_mma(&mma.atom, a_frag, ev[mm], &bv[nn], &cv, loc);
+                let dv = emit_mma(&mma.mma_atom, a_frag, ev[mm], &bv[nn], &cv, loc);
                 d.slice(at(d.shape(), [mm, nn])).store_values(&dv);
             }
         }
@@ -2014,16 +2068,16 @@ fn emit_mma<TA: Numeric, TB: Numeric, TC: Numeric>(
     c: &[Value<TC>],
     loc: crate::ir::Loc,
 ) -> Vec<Value<TC>> {
-    match atom.op {
+    match atom.mma_op {
         MmaOp::UniversalFma(_) => {
             assert!(a.len() == 1 && b.len() == 1 && c.len() == 1, "UniversalFma fragments hold one value");
             let (a, b, c) = (a[0].checked(), b[0].checked(), c[0].checked());
             vec![Value::from_id(builder::with(|bs| bs.fma(a, b, c, loc)))]
         }
-        MmaOp::Sm90(_) => unreachable!("gemm_warpgroup issues warpgroup MMAs"),
-        MmaOp::Sm100(_) => unreachable!("gemm_tcgen05 issues tcgen05 MMAs"),
-        MmaOp::Sm120(_) => unreachable!("gemm_block_scaled issues block-scaled MMAs"),
-        MmaOp::Sm80(kind) => {
+        MmaOp::Sm90_Hopper(_) => unreachable!("gemm_warpgroup issues warpgroup MMAs"),
+        MmaOp::Sm100_Blackwell(_) => unreachable!("gemm_tcgen05 issues tcgen05 MMAs"),
+        MmaOp::Sm120_Blackwell(_) => unreachable!("gemm_block_scaled issues block-scaled MMAs"),
+        MmaOp::Sm80_Pre_Hopper(kind) => {
             let (na, nb, nc) = kind.fragment_sizes();
             assert_eq!(
                 (a.len(), b.len(), c.len()),
@@ -2104,21 +2158,23 @@ impl MmaAtom {
     #[track_caller]
     pub fn set_tensor<S: Numeric>(&mut self, field: crate::MmaField, value: &Tensor<S>) {
         // The METADATA of a sparse tcgen05 MMA (in the first slot).
-        if let MmaOp::Sm100(crate::ir::UmmaKind { sparse: true, .. }) = self.op {
+        if let MmaOp::Sm100_Blackwell(crate::ir::UmmaKind { sparse: true, .. }) = self.mma_op {
             assert!(
                 field == crate::MmaField::METADATA,
                 "cute: set_tensor({field}) on the sparse MMA atom {:?}: its tensor field is METADATA",
-                self.op
+                self.mma_op
             );
             self.fields.tensors[0] = Some(ScaleOperand::of(value));
             return;
         }
         assert!(
-            matches!(self.op, MmaOp::Sm120(_) | MmaOp::Sm100(crate::ir::UmmaKind { scale: Some(_), .. }))
-                && matches!(field, crate::MmaField::SFA | crate::MmaField::SFB),
+            matches!(
+                self.mma_op,
+                MmaOp::Sm120_Blackwell(_) | MmaOp::Sm100_Blackwell(crate::ir::UmmaKind { scale: Some(_), .. })
+            ) && matches!(field, crate::MmaField::SFA | crate::MmaField::SFB),
             "cute: set_tensor({field}) on the {:?} MMA atom: only the SFA and SFB fields of a block-scaled warp or tcgen05 MMA \
              take tensors here",
-            self.op
+            self.mma_op
         );
         self.fields.tensors[(field == crate::MmaField::SFB) as usize] = Some(ScaleOperand::of(value));
     }
@@ -2128,7 +2184,7 @@ impl TiledMma {
     /// [`MmaAtom::set_tensor`] on the tiled atom.
     #[track_caller]
     pub fn set_tensor<S: Numeric>(&mut self, field: crate::MmaField, value: &Tensor<S>) {
-        self.atom.set_tensor(field, value)
+        self.mma_atom.set_tensor(field, value)
     }
 }
 
@@ -2156,17 +2212,17 @@ pub fn gemm_block_scaled<TA: Numeric, TB: Numeric, TC: Numeric>(
     c: &Tensor<TC>,
 ) {
     let loc = Location::caller();
-    let MmaOp::Sm120(kind) = mma.atom.op else {
-        panic!("gemm_block_scaled: {:?} is not a block-scaled warp MMA", mma.atom.op)
+    let MmaOp::Sm120_Blackwell(kind) = mma.mma_atom.mma_op else {
+        panic!("gemm_block_scaled: {:?} is not a block-scaled warp MMA", mma.mma_atom.mma_op)
     };
     assert!(
         TA::DTYPE == kind.a && TB::DTYPE == kind.b && TC::DTYPE == DType::F32,
         "gemm operand types do not match {:?}: {:?} given, {:?} expected",
-        mma.atom.op,
+        mma.mma_atom.mma_op,
         (TA::DTYPE, TB::DTYPE, TC::DTYPE),
         (kind.a, kind.b, DType::F32)
     );
-    let field = |i: usize| mma.atom.fields.tensors[i].clone();
+    let field = |i: usize| mma.mma_atom.fields.tensors[i].clone();
     let (Some(sfa), Some(sfb)) = (sfa.or_else(|| field(0)), sfb.or_else(|| field(1))) else {
         panic!(
             "gemm: the block-scaled MMA {} needs scale factors for A and B: pass (&a, &sfa) and (&b, &sfb), or set \
@@ -2306,8 +2362,8 @@ pub fn gemm_block_scaled<TA: Numeric, TB: Numeric, TC: Numeric>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nvgpu::OperandMajorMode::{K, MN};
-    use crate::nvgpu::tcgen05::{self, CtaGroup, OperandSource};
+    use crate::nvgpu::MN_Major_Or_K_Major::{K_Major, MN_Major};
+    use crate::nvgpu::tcgen05::{self, MmaNumberOfBlocksInvolved, TMEM_or_SMEM};
 
     fn tiled(op: impl Into<MmaOp>, atoms: Layout) -> TiledMma {
         make_tiled_mma(make_mma_atom(op), atoms)
@@ -2324,7 +2380,8 @@ mod tests {
         assert_eq!(fp8.layout_c_tv().to_string(), "((4,8,4,2),((2,2),(1,1))):((128,1,16,512),((64,8),(0,0)))");
 
         // A row-major layout of atoms keeps the warp's lanes nested.
-        let bf16 = tiled(MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)), Layout::new((2, 2, 1), (2, 1, 0)));
+        let bf16 =
+            tiled(PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)), Layout::new((2, 2, 1), (2, 1, 0)));
         assert_eq!(bf16.layout_a_tv().to_string(), "(((4,8),2,2),((2,2),(1,1))):(((64,1),0,16),((32,8),(0,0)))");
         assert_eq!(bf16.layout_b_tv().to_string(), "(((4,8),2,2),(2,(1,1))):(((32,1),8,0),(16,(0,0)))");
         assert_eq!(bf16.layout_c_tv().to_string(), "(((4,8),2,2),((2,2),(1,1))):(((64,1),256,16),((32,8),(0,0)))");
@@ -2336,14 +2393,14 @@ mod tests {
 
         // A CTA pair tiled twice along M: the four CTAs' halves coalesce into one mode.
         let pair = tiled(
-            tcgen05::MmaF16BF16Op::new(
+            tcgen05::BlackwellMmaF16BF16Op::new(
                 DType::BF16,
                 DType::F32,
                 (256, 80, 16),
-                CtaGroup::TWO,
-                OperandSource::SMEM,
-                K,
-                K,
+                MmaNumberOfBlocksInvolved::TWO,
+                TMEM_or_SMEM::SMEM,
+                K_Major,
+                K_Major,
             ),
             Layout::new((2, 1, 1), (1, 0, 0)),
         )
@@ -2351,14 +2408,14 @@ mod tests {
         assert_eq!(pair.layout_a_tv().to_string(), "(4,((128,16),(1,2))):(128,((1,1024),(0,512)))");
         assert_eq!(pair.layout_c_tv().to_string(), "(4,((128,80),(1,1))):(128,((1,512),(0,0)))");
         let pair_n = tiled(
-            tcgen05::MmaF16BF16Op::new(
+            tcgen05::BlackwellMmaF16BF16Op::new(
                 DType::BF16,
                 DType::F32,
                 (128, 16, 16),
-                CtaGroup::TWO,
-                OperandSource::SMEM,
-                MN,
-                K,
+                MmaNumberOfBlocksInvolved::TWO,
+                TMEM_or_SMEM::SMEM,
+                MN_Major,
+                K_Major,
             ),
             Layout::new((1, 2, 1), (0, 1, 0)),
         )
@@ -2372,14 +2429,14 @@ mod tests {
     #[test]
     fn tmem_a_partition_fragment_is_in_tensor_memory() {
         let mma = tiled(
-            tcgen05::MmaF16BF16Op::new(
+            tcgen05::BlackwellMmaF16BF16Op::new(
                 DType::BF16,
                 DType::F32,
                 (64, 232, 16),
-                CtaGroup::ONE,
-                OperandSource::TMEM,
-                K,
-                K,
+                MmaNumberOfBlocksInvolved::ONE,
+                TMEM_or_SMEM::TMEM,
+                K_Major,
+                K_Major,
             ),
             Layout::new((2, 1, 1), (1, 0, 0)),
         )
@@ -2391,7 +2448,7 @@ mod tests {
         let t = crate::make_tensor(0usize, Layout::new((256, 32), (1, 256)));
         let mut text = String::new();
         crate::Kernel::build("tmem_a_fragment", || {
-            let f = mma.get_slice(0).partition_fragment_a::<crate::BF16, _>(&t);
+            let f = mma.create_mma_thread_view(0).create_fragment_tensor_for_a::<crate::BF16, _>(&t);
             assert_eq!(f.memspace(), crate::tensor::AddressSpace::Tmem);
             text = f.layout().to_string();
         });
@@ -2399,7 +2456,7 @@ mod tests {
     }
 
     fn bf16_perm() -> TiledMma {
-        tiled(MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)), Layout::new((4, 2, 1), (1, 4, 0)))
+        tiled(PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)), Layout::new((4, 2, 1), (1, 4, 0)))
             .with_permutation_mnk([
                 Some(Layout::new(64, 1)),
                 Some(Layout::new(16, 1)),

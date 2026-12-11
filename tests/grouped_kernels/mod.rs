@@ -196,9 +196,9 @@ pub fn grouped_enumeration_kernel(p: &GroupedProblem, mode: SearchMode) -> Kerne
         SearchMode::Helper => "grouped_enumeration_helper",
     };
     Kernel::builder(name).block_dim([ENUM_THREADS, 1, 1]).build(move || {
-        let shapes = param_tensor::<i32>("problem_shape_mnkl", Layout::row_major((groups, 4)));
-        let records = param_tensor::<i32>("records", Layout::row_major((rows, RECORD)));
-        let count = param_tensor::<i32>("count", Layout::col_major(ctas));
+        let shapes = global_parameter_tensor::<i32>("problem_shape_mnkl", Layout::row_major((groups, 4)));
+        let records = global_parameter_tensor::<i32>("records", Layout::row_major((rows, RECORD)));
+        let count = global_parameter_tensor::<i32>("count", Layout::col_major(ctas));
         let b = block_idx();
         let cta = b.x + b.y * cm as i32 + b.z * (cm * cn) as i32;
         let rank = b.x + b.y * cm as i32;
@@ -420,8 +420,8 @@ pub fn contiguous_search_kernel(p: &ContiguousProblem) -> Kernel {
     let tiles = p.tiles;
     let tile = p.tile;
     Kernel::builder("contiguous_search").block_dim([32, 1, 1]).build(move || {
-        let cumsum = param_tensor::<i32>("cumsum", Layout::col_major(groups + 1));
-        let records = param_tensor::<i32>("records", Layout::row_major((tiles, CONTIG_RECORD)));
+        let cumsum = global_parameter_tensor::<i32>("cumsum", Layout::col_major(groups + 1));
+        let records = global_parameter_tensor::<i32>("records", Layout::row_major((tiles, CONTIG_RECORD)));
         let lane = lane_idx();
         let n = tiles as i32;
         let start = (lane, create_initial_contiguous_group_search_state());

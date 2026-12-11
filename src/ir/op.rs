@@ -207,7 +207,7 @@ pub enum Op {
     /// `mma.sync`, or with a sparse kind `mma.sp::ordered_metadata.sync`,
     /// whose `e` is the 32-bit metadata register (sparsity selector 0).
     Mma {
-        kind: MmaKind,
+        kind: PreHopperMmaKind,
         d: Vec<ValueId>,
         a: Vec<ValueId>,
         b: Vec<ValueId>,

@@ -536,24 +536,24 @@ fn kernel<T: Numeric>(
     let tiled_copy_w = make_tiled_copy(&copy_atom_load_w, tv_layout, tiler_mn);
     let tiled_copy_store = make_tiled_copy(&copy_atom_store, tv_layout, tiler_mn);
 
-    let thr_copy_x = tiled_copy_load.get_slice(tidx);
-    let thr_copy_w = tiled_copy_w.get_slice(tidx);
-    let thr_copy_o = tiled_copy_store.get_slice(tidx);
+    let thr_copy_x = tiled_copy_load.copy_thread_view(tidx);
+    let thr_copy_w = tiled_copy_w.copy_thread_view(tidx);
+    let thr_copy_o = tiled_copy_store.copy_thread_view(tidx);
 
     // Partition tensors.
-    let t_xg_x = thr_copy_x.partition_s(&g_x);
-    let t_xs_x = thr_copy_x.partition_d(&s_x);
-    let t_xg_o = thr_copy_o.partition_d(&g_o);
-    let t_xc_x = thr_copy_x.partition_s(&c_x);
+    let t_xg_x = thr_copy_x.create_source_view_for_thread(&g_x);
+    let t_xs_x = thr_copy_x.create_destination_view_for_thread(&s_x);
+    let t_xg_o = thr_copy_o.create_destination_view_for_thread(&g_o);
+    let t_xc_x = thr_copy_x.create_source_view_for_thread(&c_x);
 
     // Register fragments.
     let t_xr_x = make_fragment_like::<T, _>(&t_xg_x);
     let t_xr_o = make_fragment_like::<T, _>(&t_xg_o);
 
     let weight = g_w.as_ref().map(|g_w| {
-        let t_wg_w = thr_copy_w.partition_s(g_w);
+        let t_wg_w = thr_copy_w.create_source_view_for_thread(g_w);
         let t_wr_w = make_fragment_like::<T, _>(&t_wg_w);
-        let t_xr_w = thr_copy_x.retile_d(&t_wr_w);
+        let t_xr_w = thr_copy_x.retile_destination(&t_wr_w);
         (t_wg_w, t_wr_w, t_xr_w)
     });
 
@@ -572,7 +572,7 @@ fn kernel<T: Numeric>(
 
     // Load weight while waiting.
     if let Some((t_wg_w, t_wr_w, _)) = &weight {
-        let t_wp_w = predicate_k(&thr_copy_w.partition_s(&c_x), cfg.n, Boolean::constant(true));
+        let t_wp_w = predicate_k(&thr_copy_w.create_source_view_for_thread(&c_x), cfg.n, Boolean::constant(true));
         t_wr_w.store_ssa(&zeros_like::<T>(t_wr_w));
         copy_if(&copy_atom_load_w, &t_wp_w, t_wg_w, t_wr_w);
     }

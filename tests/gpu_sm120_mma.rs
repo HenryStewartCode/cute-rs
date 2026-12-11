@@ -58,8 +58,8 @@ fn cases() -> [Case; 5] {
 fn kernel(c: Case) -> Kernel {
     let name = format!("sm120_sp_probe_{:?}_{}{}{}{}", c.kind, c.ids.0, c.ids.1, c.ids.2, c.ids.3);
     Kernel::builder(name).block_dim([32, 1, 1]).target(Arch::Sm120a).build(move || {
-        let regs = param_tensor::<u32>("regs", Layout::col_major(32 * 11));
-        let out = param_tensor::<f32>("out", Layout::col_major(32 * 4));
+        let regs = global_parameter_tensor::<u32>("regs", Layout::col_major(32 * 11));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32 * 4));
         let l = lane_idx();
         let r = |i: i32| regs.load(l * 11 + i);
         let (k, dt) = if c.fp4 { (128, DType::F4E2M1FN) } else { (64, DType::F8E4M3FN) };

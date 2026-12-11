@@ -19,7 +19,7 @@ use crate::builder;
 use crate::ir::{BufferDecl, DType, MemSpace};
 use crate::layout::{IndexExpr, IntTuple, Layout, Shape, StrideLeaf, Tree};
 use crate::sim::KernelArg;
-use crate::tensor::{AddressSpace, Engine, Tensor, storage_decl};
+use crate::tensor::{AddressSpace, Tensor, TensorStorageKind, storage_decl};
 use crate::value::Numeric;
 
 /// The description of a tensor parameter (CuTe DSL's `cute.Tensor[dtype,
@@ -127,7 +127,10 @@ impl TensorSpec {
     /// runtime leaf of the same width with at least the divisibility of each
     /// dynamic one, in global memory (or any memory for a `Generic` spec).
     pub fn isinstance<T: Numeric>(&self, t: &Tensor<T>) -> bool {
-        if T::DTYPE != self.dtype || t.swizzle().is_some() || matches!(t.engine, Engine::ArithTuple(_)) {
+        if T::DTYPE != self.dtype
+            || t.swizzle().is_some()
+            || matches!(t.tensor_storage_kind, TensorStorageKind::CoordinateOriginOffset(_))
+        {
             return false;
         }
         if self.memspace != AddressSpace::Generic && t.memspace() != self.memspace {
@@ -280,7 +283,7 @@ pub(crate) fn declare_tensor<T: Numeric>(name: &str, spec: &TensorSpec) -> Tenso
     });
     let shape = declare_tree(&format!("{name}_shape"), &spec.shape);
     let stride = declare_tree(&format!("{name}_stride"), &spec.stride).map(&mut |e| StrideLeaf::Int(e.clone()));
-    Tensor::new(Engine::Memory { buffer, space: MemSpace::Global, peer: None }, Layout::new(shape, stride))
+    Tensor::new(TensorStorageKind::Memory { buffer, space: MemSpace::Global, peer: None }, Layout::new(shape, stride))
 }
 
 /// What marking a [`HostTensor`] or making a spec refused, with CuTe DSL's

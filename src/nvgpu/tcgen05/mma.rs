@@ -31,22 +31,23 @@
 //! asynchronous: [`commit`] makes an mbarrier arrival once they complete,
 //! and D may be read (`tcgen05.ld`) only after a wait on that mbarrier.
 
-pub use super::super::cpasync::CtaGroup;
+pub use super::super::cpasync::MmaNumberOfBlocksInvolved;
 pub use crate::atom::fields::MmaField as Field;
 use crate::atom::mma::{MmaAtom, MmaOp};
 use crate::builder;
 use crate::ir::{DType, Op, UmmaDataKind, UmmaKind};
 use crate::layout::Layout;
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::warpgroup::InstructionShape;
-use crate::tensor::{AddressSpace, Engine, Ptr, Tensor, TensorInner};
+use crate::tensor::{AddressSpace, Ptr, SwizzlingOptions, Tensor, TensorStorageKind};
 use crate::value::{Int16, Numeric, Value};
 
 /// Where the A operand of a tcgen05 MMA comes from (CuTe DSL's
 /// `tcgen05.OperandSource`): shared memory through a descriptor, or tensor
 /// memory (the `_TS` forms).
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum OperandSource {
+pub enum TMEM_or_SMEM {
     TMEM,
     SMEM,
 }
@@ -69,17 +70,19 @@ pub enum OperandSource {
 /// of B's rows in its shared memory and its half of D in its TMEM. With `OperandSource::TMEM` A is
 /// a K-major TMEM tensor ([`TiledMma::make_fragment_a`](crate::TiledMma::make_fragment_a)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct MmaF16BF16Op {
+#[allow(non_snake_case)]
+pub struct BlackwellMmaF16BF16Op {
     ab_dtype: DType,
     acc_dtype: DType,
     shape_mnk: (usize, usize, usize),
-    cta_group: CtaGroup,
-    a_src: OperandSource,
-    a_major_mode: OperandMajorMode,
-    b_major_mode: OperandMajorMode,
+    number_of_blocks_involved: MmaNumberOfBlocksInvolved,
+    memory_source_for_A: TMEM_or_SMEM,
+    a_mn_major_or_k_major: MN_Major_Or_K_Major,
+    b_mn_major_or_k_major: MN_Major_Or_K_Major,
 }
 
-impl MmaF16BF16Op {
+#[allow(non_snake_case)]
+impl BlackwellMmaF16BF16Op {
     /// The operation, or a panic naming the parameter no instruction takes
     /// (as CuTe DSL raises at construction).
     #[track_caller]
@@ -87,34 +90,48 @@ impl MmaF16BF16Op {
         ab_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
-    ) -> MmaF16BF16Op {
+        number_of_blocks_involved: MmaNumberOfBlocksInvolved,
+        memory_source_for_A: TMEM_or_SMEM,
+        a_mn_major_or_k_major: MN_Major_Or_K_Major,
+        b_mn_major_or_k_major: MN_Major_Or_K_Major,
+    ) -> BlackwellMmaF16BF16Op {
         let (m, n, k) = instruction_shape.mnk();
         assert!(
             matches!(ab_dtype, DType::F16 | DType::BF16),
-            "cute: tcgen05.MmaF16BF16Op: 'ab_dtype' is {ab_dtype}; its A and B operands are Float16 or BFloat16"
+            "cute: tcgen05.BlackwellMmaF16BF16Op: 'ab_dtype' is {ab_dtype}; its A and B operands are Float16 or BFloat16"
         );
         assert!(
             matches!(acc_dtype, DType::F16 | DType::F32),
-            "cute: tcgen05.MmaF16BF16Op: 'acc_dtype' is {acc_dtype}; it accumulates in Float16 or Float32"
+            "cute: tcgen05.BlackwellMmaF16BF16Op: 'acc_dtype' is {acc_dtype}; it accumulates in Float16 or Float32"
         );
         assert!(
             ab_dtype != DType::BF16 || acc_dtype == DType::F32,
-            "cute: tcgen05.MmaF16BF16Op: BFloat16 operands ('ab_dtype') accumulate in Float32 only, and 'acc_dtype' \
+            "cute: tcgen05.BlackwellMmaF16BF16Op: BFloat16 operands ('ab_dtype') accumulate in Float32 only, and 'acc_dtype' \
              is {acc_dtype}"
         );
         let k = k.unwrap_or(16);
         assert!(
             k == 16,
-            "cute: tcgen05.MmaF16BF16Op: the instruction shape's K is {k}; Float16 and BFloat16 MMAs have K = 16"
+            "cute: tcgen05.BlackwellMmaF16BF16Op: the instruction shape's K is {k}; Float16 and BFloat16 MMAs have K = 16"
         );
-        check_pair_a_source("MmaF16BF16Op", cta_group, a_src);
-        check_instruction_shape("MmaF16BF16Op", (m, n), cta_group, ab_dtype, b_major_mode);
-        check_a_source("MmaF16BF16Op", a_src, a_major_mode, ab_dtype);
-        MmaF16BF16Op { ab_dtype, acc_dtype, shape_mnk: (m, n, k), cta_group, a_src, a_major_mode, b_major_mode }
+        check_pair_a_source("BlackwellMmaF16BF16Op", number_of_blocks_involved, memory_source_for_A);
+        check_instruction_shape(
+            "BlackwellMmaF16BF16Op",
+            (m, n),
+            number_of_blocks_involved,
+            ab_dtype,
+            b_mn_major_or_k_major,
+        );
+        check_a_source("BlackwellMmaF16BF16Op", memory_source_for_A, a_mn_major_or_k_major, ab_dtype);
+        BlackwellMmaF16BF16Op {
+            ab_dtype,
+            acc_dtype,
+            shape_mnk: (m, n, k),
+            number_of_blocks_involved,
+            memory_source_for_A,
+            a_mn_major_or_k_major,
+            b_mn_major_or_k_major,
+        }
     }
 
     pub fn ab_dtype(&self) -> DType {
@@ -129,20 +146,20 @@ impl MmaF16BF16Op {
         self.shape_mnk
     }
 
-    pub fn cta_group(&self) -> CtaGroup {
-        self.cta_group
+    pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+        self.number_of_blocks_involved
     }
 
-    pub fn a_src(&self) -> OperandSource {
-        self.a_src
+    pub fn a_src(&self) -> TMEM_or_SMEM {
+        self.memory_source_for_A
     }
 
-    pub fn a_major_mode(&self) -> OperandMajorMode {
-        self.a_major_mode
+    pub fn a_major_mode(&self) -> MN_Major_Or_K_Major {
+        self.a_mn_major_or_k_major
     }
 
-    pub fn b_major_mode(&self) -> OperandMajorMode {
-        self.b_major_mode
+    pub fn b_major_mode(&self) -> MN_Major_Or_K_Major {
+        self.b_mn_major_or_k_major
     }
 
     /// The instruction it issues.
@@ -154,10 +171,10 @@ impl MmaF16BF16Op {
             a: self.ab_dtype,
             b: self.ab_dtype,
             acc: self.acc_dtype,
-            trans_a: self.a_major_mode == OperandMajorMode::MN,
-            trans_b: self.b_major_mode == OperandMajorMode::MN,
-            two_cta: self.cta_group == CtaGroup::TWO,
-            a_tmem: self.a_src == OperandSource::TMEM,
+            trans_a: self.a_mn_major_or_k_major == MN_Major_Or_K_Major::MN_Major,
+            trans_b: self.b_mn_major_or_k_major == MN_Major_Or_K_Major::MN_Major,
+            two_cta: self.number_of_blocks_involved == MmaNumberOfBlocksInvolved::TWO,
+            a_tmem: self.memory_source_for_A == TMEM_or_SMEM::TMEM,
             scale: None,
             sparse: false,
             sm107: None,
@@ -176,11 +193,11 @@ impl MmaF16BF16Op {
 pub(super) fn check_instruction_shape(
     name: &str,
     (m, n): (usize, usize),
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     b_dtype: DType,
-    b_major_mode: OperandMajorMode,
+    b_major_mode: MN_Major_Or_K_Major,
 ) -> (usize, usize) {
-    let wide_b = b_dtype.bits() == 8 && b_major_mode == OperandMajorMode::MN;
+    let wide_b = b_dtype.bits() == 8 && b_major_mode == MN_Major_Or_K_Major::MN_Major;
     check_instruction_shape_steps(name, (m, n), cta_group, wide_b)
 }
 
@@ -190,11 +207,12 @@ pub(super) fn check_instruction_shape(
 pub(super) fn check_instruction_shape_steps(
     name: &str,
     (m, n): (usize, usize),
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     wide_b: bool,
 ) -> (usize, usize) {
-    let pair = cta_group == CtaGroup::TWO;
-    let (ms, group) = if pair { ([128, 256], "CtaGroup.TWO") } else { ([64, 128], "CtaGroup.ONE") };
+    let pair = cta_group == MmaNumberOfBlocksInvolved::TWO;
+    let (ms, group) =
+        if pair { ([128, 256], "MmaNumberOfBlocksInvolved.TWO") } else { ([64, 128], "MmaNumberOfBlocksInvolved.ONE") };
     assert!(
         ms.contains(&m),
         "cute: tcgen05.{name}: the instruction shape's M is {m}; with {group}, M is {} or {}",
@@ -215,11 +233,11 @@ pub(super) fn check_instruction_shape_steps(
 /// 2-SM MMAs with A in tensor memory duplicate A in both CTAs' TMEM, a
 /// layout cute-rs does not model yet.)
 #[track_caller]
-pub(super) fn check_pair_a_source(name: &str, cta_group: CtaGroup, a_src: OperandSource) {
+pub(super) fn check_pair_a_source(name: &str, cta_group: MmaNumberOfBlocksInvolved, a_src: TMEM_or_SMEM) {
     assert!(
-        cta_group == CtaGroup::ONE || a_src == OperandSource::SMEM,
-        "cute: tcgen05.{name}: cta_group=CtaGroup.TWO with a_src=OperandSource.TMEM: cute-rs models CTA-pair MMAs \
-         with A in shared memory only (OperandSource.SMEM)"
+        cta_group == MmaNumberOfBlocksInvolved::ONE || a_src == TMEM_or_SMEM::SMEM,
+        "cute: tcgen05.{name}: cta_group=MmaNumberOfBlocksInvolved.TWO with a_src=TMEM_or_SMEM.TMEM: cute-rs models CTA-pair MMAs \
+         with A in shared memory only (TMEM_or_SMEM.SMEM)"
     );
 }
 
@@ -227,30 +245,30 @@ pub(super) fn check_pair_a_source(name: &str, cta_group: CtaGroup, a_src: Operan
 /// `[a-tmem]` form): A is K-major there (a transposed A comes from shared
 /// memory), and of the F8F6F4 formats only 8-bit A is modelled in TMEM.
 #[track_caller]
-pub(super) fn check_a_source(name: &str, a_src: OperandSource, a_major_mode: OperandMajorMode, a_dtype: DType) {
-    if a_src != OperandSource::TMEM {
+pub(super) fn check_a_source(name: &str, a_src: TMEM_or_SMEM, a_major_mode: MN_Major_Or_K_Major, a_dtype: DType) {
+    if a_src != TMEM_or_SMEM::TMEM {
         return;
     }
     assert!(
-        a_major_mode == OperandMajorMode::K,
-        "cute: tcgen05.{name}: a_src=OperandSource.TMEM with an MN-major A: A in tensor memory is always K-major, so \
-         a transposed A must come from shared memory (OperandSource.SMEM)"
+        a_major_mode == MN_Major_Or_K_Major::K_Major,
+        "cute: tcgen05.{name}: a_src=TMEM_or_SMEM.TMEM with an MN-major A: A in tensor memory is always K-major, so \
+         a transposed A must come from shared memory (TMEM_or_SMEM.SMEM)"
     );
     assert!(
         a_dtype.bits() >= 8,
-        "cute: tcgen05.{name}: a_src=OperandSource.TMEM with a {a_dtype} A: cute-rs models FP6 and FP4 A operands in \
-         shared memory only; pass A through OperandSource.SMEM"
+        "cute: tcgen05.{name}: a_src=TMEM_or_SMEM.TMEM with a {a_dtype} A: cute-rs models FP6 and FP4 A operands in \
+         shared memory only; pass A through TMEM_or_SMEM.SMEM"
     );
 }
 
-impl From<MmaF16BF16Op> for MmaOp {
-    fn from(op: MmaF16BF16Op) -> MmaOp {
-        MmaOp::Sm100(op.kind())
+impl From<BlackwellMmaF16BF16Op> for MmaOp {
+    fn from(op: BlackwellMmaF16BF16Op) -> MmaOp {
+        MmaOp::Sm100_Blackwell(op.kind())
     }
 }
 
-impl From<MmaF16BF16Op> for MmaAtom {
-    fn from(op: MmaF16BF16Op) -> MmaAtom {
+impl From<BlackwellMmaF16BF16Op> for MmaAtom {
+    fn from(op: BlackwellMmaF16BF16Op) -> MmaAtom {
         MmaAtom::new(op.into())
     }
 }
@@ -269,7 +287,7 @@ impl From<MmaF16BF16Op> for MmaAtom {
 /// naming both CTAs of the pair so that each CTA's mbarrier hears of the
 /// completion (without the peer's bit the peer's waiters wait forever).
 #[track_caller]
-pub fn commit(mbar_ptr: &Ptr<u64>, mask: Option<Int16>, cta_group: CtaGroup) {
+pub fn commit(mbar_ptr: &Ptr<u64>, mask: Option<Int16>, cta_group: MmaNumberOfBlocksInvolved) {
     let loc = std::panic::Location::caller();
     assert!(
         mbar_ptr.memspace() == AddressSpace::Smem,
@@ -279,7 +297,7 @@ pub fn commit(mbar_ptr: &Ptr<u64>, mask: Option<Int16>, cta_group: CtaGroup) {
     let (buffer, offset) = mbar_ptr.parts();
     let index = crate::tensor::index_operand(offset);
     let mask = mask.map(|m| m.checked());
-    let two_cta = cta_group == CtaGroup::TWO;
+    let two_cta = cta_group == MmaNumberOfBlocksInvolved::TWO;
     builder::with(|b| b.push(Op::Tcgen05Commit { buffer, index, mask, two_cta }, loc));
 }
 
@@ -294,32 +312,33 @@ pub fn commit(mbar_ptr: &Ptr<u64>, mask: Option<Int16>, cta_group: CtaGroup) {
 pub(crate) fn make_umma_desc_fragment<T: Numeric>(
     input: &Tensor<T>,
     mn: usize,
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     what: &str,
     halve_k: bool,
     sm107: bool,
 ) -> Tensor<T> {
     use super::smem_desc::{UmmaDescEncoding, UmmaLayoutType, umma_desc_fields};
     let fail = |why: String| -> ! { panic!("cute: {what}: {why}") };
-    let Engine::Memory { buffer, space: crate::ir::MemSpace::Shared, peer: None } = input.engine else {
+    let TensorStorageKind::Memory { buffer, space: crate::ir::MemSpace::Shared, peer: None } =
+        input.tensor_storage_kind
+    else {
         fail(format!(
             "a tcgen05 MMA reads this operand from shared memory through a descriptor, but the tensor {:?} is not in \
              shared memory",
             input
         ))
     };
-    let layout_type = match &input.inner {
-        TensorInner::Identity => UmmaLayoutType::SwizzleNone,
-        TensorInner::Swizzle { bytes: Some(sw), elem, .. } => {
-            UmmaLayoutType::from_byte_swizzle(*sw).unwrap_or_else(|| {
+    let layout_type = match &input.swizzling_options {
+        SwizzlingOptions::Identity_NoSwizzle => UmmaLayoutType::SwizzleNone,
+        SwizzlingOptions::Swizzle { bytes: Some(sw), elem, .. } => UmmaLayoutType::from_byte_swizzle(*sw)
+            .unwrap_or_else(|| {
                 fail(format!(
                     "the operand is swizzled by {elem} (on elements), which is no UMMA swizzle: build it from a \
                      tcgen05::make_smem_layout_atom atom"
                 ))
-            })
-        }
-        TensorInner::Swizzle { elem, .. } => fail(format!("the operand's swizzle {elem} acts within bytes")),
-        TensorInner::Layout { .. } => fail("the operand is over a composed layout with a layout inner".into()),
+            }),
+        SwizzlingOptions::Swizzle { elem, .. } => fail(format!("the operand's swizzle {elem} acts within bytes")),
+        SwizzlingOptions::Layout { .. } => fail("the operand is over a composed layout with a layout inner".into()),
     };
     let layout = input.layout();
     let tile = layout.mode(0);
@@ -372,7 +391,7 @@ pub(crate) fn make_umma_desc_fragment<T: Numeric>(
     let mask = (1u64 << enc.address_bits()) - 1;
     let start = (addr.to::<u64>() >> 4u64) & mask;
     let desc = start | fields.encode(enc);
-    Tensor::new(Engine::SmemDesc { desc: desc.checked() }, Layout::from_modes(modes))
+    Tensor::new(TensorStorageKind::SmemDesc { desc: desc.checked() }, Layout::from_modes(modes))
 }
 
 /// The column-major layout of the MMA tiles `rest`, starting at a stride of
@@ -468,15 +487,20 @@ mod tests {
     #[test]
     fn instruction_descriptor_fields() {
         let op = |ab, acc, m, n, a, b| {
-            MmaF16BF16Op::new(ab, acc, (m, n), CtaGroup::ONE, OperandSource::SMEM, a, b).kind().idesc()
+            BlackwellMmaF16BF16Op::new(ab, acc, (m, n), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM, a, b)
+                .kind()
+                .idesc()
         };
-        use OperandMajorMode::{K, MN};
+        use MN_Major_Or_K_Major::{K_Major, MN_Major};
         // F16 x F16 -> F32, 128 x 256, both K-major: c_format 1, N>>3 = 32, M>>4 = 8.
-        assert_eq!(op(DType::F16, DType::F32, 128, 256, K, K), 1 << 4 | 32 << 17 | 8 << 24);
+        assert_eq!(op(DType::F16, DType::F32, 128, 256, K_Major, K_Major), 1 << 4 | 32 << 17 | 8 << 24);
         // BF16 -> F32, 64 x 8, A MN-major.
-        assert_eq!(op(DType::BF16, DType::F32, 64, 8, MN, K), 1 << 4 | 1 << 7 | 1 << 10 | 1 << 15 | 1 << 17 | 4 << 24);
+        assert_eq!(
+            op(DType::BF16, DType::F32, 64, 8, MN_Major, K_Major),
+            1 << 4 | 1 << 7 | 1 << 10 | 1 << 15 | 1 << 17 | 4 << 24
+        );
         // F16 -> F16, B MN-major.
-        assert_eq!(op(DType::F16, DType::F16, 128, 128, K, MN), 1 << 16 | 16 << 17 | 8 << 24);
+        assert_eq!(op(DType::F16, DType::F16, 128, 128, K_Major, MN_Major), 1 << 16 | 16 << 17 | 8 << 24);
     }
 
     #[test]

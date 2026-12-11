@@ -37,9 +37,9 @@ pub fn build(m: usize, n: usize, k: usize) -> Kernel {
         "problem size must be a multiple of the tile size"
     );
     Kernel::builder("sgemm_nt").block_dim([256, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major((m, k)));
-        let b = param_tensor::<f32>("b", Layout::col_major((n, k)));
-        let c = param_tensor::<f32>("c", Layout::col_major((m, n)));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major((m, k)));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major((n, k)));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major((m, n)));
         let alpha = param_scalar::<f32>("alpha");
         let beta = param_scalar::<f32>("beta");
         let tid = thread_idx().x;
@@ -51,27 +51,27 @@ pub fn build(m: usize, n: usize, k: usize) -> Kernel {
         let g_b = local_tile_proj(&b, (BM, BN, BK), cta_coord, &[false, true, true]);
         let g_c = local_tile_proj(&c, (BM, BN, BK), cta_coord, &[true, true, false]);
 
-        let s_a = make_smem_tensor::<f32>(Layout::col_major((BM, BK)));
-        let s_b = make_smem_tensor::<f32>(Layout::col_major((BN, BK)));
+        let s_a = make_shared_memory_tensor::<f32>(Layout::col_major((BM, BK)));
+        let s_b = make_shared_memory_tensor::<f32>(Layout::col_major((BN, BK)));
 
         // Global -> shared: 32 x 8 threads, 4 contiguous M (or N) values each.
         let copy_atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
         let copy_a = make_tiled_copy_tv(&copy_atom, &Layout::col_major((32, 8)), &Layout::col_major((4, 1)));
         let copy_b = copy_a.clone();
-        let thr_copy_a = copy_a.get_slice(tid);
-        let thr_copy_b = copy_b.get_slice(tid);
-        let t_a_g = thr_copy_a.partition_s(&g_a); // (CPY, CPY_M, CPY_K, k)
-        let t_a_s = thr_copy_a.partition_d(&s_a); // (CPY, CPY_M, CPY_K)
-        let t_b_g = thr_copy_b.partition_s(&g_b);
-        let t_b_s = thr_copy_b.partition_d(&s_b);
+        let thr_copy_a = copy_a.copy_thread_view(tid);
+        let thr_copy_b = copy_b.copy_thread_view(tid);
+        let t_a_g = thr_copy_a.create_source_view_for_thread(&g_a); // (CPY, CPY_M, CPY_K, k)
+        let t_a_s = thr_copy_a.create_destination_view_for_thread(&s_a); // (CPY, CPY_M, CPY_K)
+        let t_b_g = thr_copy_b.create_source_view_for_thread(&g_b);
+        let t_b_s = thr_copy_b.create_destination_view_for_thread(&s_b);
 
         // 16 x 16 threads of scalar FMAs.
         let mma = make_tiled_mma(make_mma_atom(MmaOp::UniversalFma(DType::F32)), Layout::col_major((16, 16, 1)));
-        let thr_mma = mma.get_slice(tid);
-        let t_c_sa = thr_mma.partition_a(&s_a); // (MMA, MMA_M, MMA_K)
-        let t_c_sb = thr_mma.partition_b(&s_b); // (MMA, MMA_N, MMA_K)
-        let t_c_gc = thr_mma.partition_c(&g_c); // (MMA, MMA_M, MMA_N)
-        let acc = thr_mma.partition_fragment_c::<f32, _>(&g_c);
+        let thr_mma = mma.create_mma_thread_view(tid);
+        let t_c_sa = thr_mma.create_thread_view_a(&s_a); // (MMA, MMA_M, MMA_K)
+        let t_c_sb = thr_mma.create_thread_view_b(&s_b); // (MMA, MMA_N, MMA_K)
+        let t_c_gc = thr_mma.create_thread_view_c(&g_c); // (MMA, MMA_M, MMA_N)
+        let acc = thr_mma.create_fragment_c::<f32, _>(&g_c);
         acc.fill(0.0);
 
         let acc = for_range_carry(0, k / BK, 1, acc, |k_tile, acc| {

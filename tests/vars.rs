@@ -50,8 +50,8 @@ fn mlir_compiles(kernel: &Kernel) {
 #[test]
 fn vars_become_iter_args_and_if_results() {
     let kernel = Kernel::builder("carried").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let sum = Var::new(xs.load(t));
         let flag = Var::new(Int32::from(0));
@@ -87,8 +87,8 @@ fn vars_become_iter_args_and_if_results() {
 #[test]
 fn vars_only_read_in_a_loop_are_not_results() {
     let kernel = Kernel::builder("read_only").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let scale = Var::new(xs.load(t));
         let unchanged = Var::new(Int32::from(5));
@@ -118,8 +118,8 @@ fn vars_only_read_in_a_loop_are_not_results() {
 #[test]
 fn vars_and_explicit_results_together() {
     let kernel = Kernel::builder("mixed_if").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let x = xs.load(t);
         let side = Var::new(Int32::from(-1));
@@ -164,8 +164,8 @@ fn vars_and_explicit_results_together() {
 #[test]
 fn vars_of_vectors_in_nested_loops() {
     let kernel = Kernel::builder("vector_var").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let x = xs.load(t);
         let lanes = Var::new(vec![x, x + 1, x + 2]);
@@ -212,8 +212,8 @@ fn vars_of_vectors_in_nested_loops() {
 #[test]
 fn vars_only_set_in_a_loop() {
     let kernel = Kernel::builder("set_only").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let x = xs.load(t);
         let first_negative = Var::new(Int32::from(-1));
@@ -233,7 +233,7 @@ fn vars_only_set_in_a_loop() {
 #[test]
 fn loop_hints_in_the_listing_and_mlir() {
     let kernel = Kernel::builder("hints").block_dim([T as u32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let acc = Var::new(t);
         for_range_with(0, t, 1, LoopOptions::unroll(4), |i| acc.set(acc.get() + i));
@@ -284,8 +284,8 @@ fn loop_hints_in_the_listing_and_mlir() {
 #[test]
 fn vectorize_hint() {
     let kernel = Kernel::builder("vectorized").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T * 8));
-        let out = param_tensor::<f32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T * 8));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let opts = LoopOptions { vectorize: true, unroll: Some(2), ..LoopOptions::default() };
         let sum = for_range_carry_with(0, 8, 1, opts, Float32::from(0.0), |i, acc| acc + xs.load(t * 8 + i));
@@ -308,8 +308,8 @@ fn vectorize_hint() {
 #[test]
 fn var_local_to_a_while_condition() {
     let kernel = Kernel::builder("condition_local").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let n = Var::new(xs.load(t).abs());
         let tries = while_carry(
@@ -345,8 +345,8 @@ fn var_local_to_a_while_condition() {
 #[test]
 fn register_fragments_in_loops() {
     let kernel = Kernel::builder("fragments_in_loops").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, 2)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, 2)));
         let t = thread_idx().x;
         let x = xs.load(t);
         let n = t % 6;
@@ -375,8 +375,8 @@ fn register_fragments_in_loops() {
 
         // Copy 4 values of a row into registers in each iteration, under a
         // predicate, and store them back under the same predicate.
-        let row = param_tensor::<i32>("row", Layout::row_major((T, 4)));
-        let dst = param_tensor::<i32>("dst", Layout::row_major((T, 4)));
+        let row = global_parameter_tensor::<i32>("row", Layout::row_major((T, 4)));
+        let dst = global_parameter_tensor::<i32>("dst", Layout::row_major((T, 4)));
         let regs = make_fragment::<i32>(4);
         regs.fill(-1);
         let atom = make_copy_atom::<i32>(CopyOp::Universal { bits: 32 });
@@ -417,9 +417,9 @@ fn register_fragments_in_loops() {
 #[test]
 fn results_keep_what_is_known() {
     let kernel = Kernel::builder("known_results").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::row_major((T, 4)));
-        let big = param_tensor::<i32>("big", Layout::col_major(512));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((T, 4)));
+        let big = global_parameter_tensor::<i32>("big", Layout::col_major(512));
         let t = thread_idx().x;
         let x = xs.load(t);
         let index = |k: usize, c: usize| (IndexExpr::from(t) * k + c).into_value();

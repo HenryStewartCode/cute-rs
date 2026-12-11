@@ -9,7 +9,7 @@ use crate::builder::{self, user_panic};
 use crate::ir::{BufferDecl, BufferId, MemAttrs, MemSpace, Op};
 use crate::layout::Layout;
 use crate::params::NativeLayout;
-use crate::tensor::{AddressSpace, Engine, Tensor};
+use crate::tensor::{AddressSpace, Tensor, TensorStorageKind};
 use crate::value::{Numeric, Value};
 
 /// A by-value kernel parameter: a C struct ([`NativeLayout`]) or raw bytes (a 128-byte TMA
@@ -232,7 +232,7 @@ pub fn module_global<T: Numeric>(
         };
         b.declare_module_global(decl, bytes, readonly)
     });
-    Tensor::new(Engine::Memory { buffer, space: mem, peer: None }, Layout::col_major((len,)))
+    Tensor::new(TensorStorageKind::Memory { buffer, space: mem, peer: None }, Layout::col_major((len,)))
 }
 
 /// CuTe DSL's `extern=True` module globals, declared here and defined in another module,

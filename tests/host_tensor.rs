@@ -331,7 +331,7 @@ fn prepare_tensors_for_gemm_makes_k_major_operands() {
     assert_eq!((shapes(&g.a), strides(&g.a)), (vec![8, 32, 2], vec![32, 1, 256]));
     assert_eq!((shapes(&g.b), strides(&g.b)), (vec![16, 32, 2], vec![32, 1, 512]));
     assert_eq!((shapes(&g.c), strides(&g.c)), (vec![8, 16, 2], vec![16, 1, 128]));
-    assert_eq!(operand_major_mode(&g.a.layout()), Some(OperandMajorMode::K));
+    assert_eq!(operand_major_mode(&g.a.layout()), Some(MN_Major_Or_K_Major::K_Major));
     // The references hold what the tensors hold.
     for (t, r) in [(&g.a, &g.a_ref), (&g.b, &g.b_ref), (&g.c, &g.c_ref)] {
         let dt = t.element_type();

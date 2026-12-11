@@ -26,8 +26,9 @@ use cute_rs::pipeline::{
 };
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld16x64bOp, Ld32x32bOp, MmaF16BF16Op, OperandSource, Pack, Repetition, SmemLayoutAtomKind,
-    St16x32bx2Op, St32x32bOp, TmemPacking, Unpack, make_tmem_copy,
+    self, BlackwellMmaF16BF16Op, Field, Ld16x64bOp, Ld32x32bOp, MmaNumberOfBlocksInvolved,
+    MmaSharedMemoryLayoutPattern, Pack, Repetition, St16x32bx2Op, St32x32bOp, TMEM_or_SMEM, TmemPacking, Unpack,
+    make_tmem_copy,
 };
 
 /// Rows of C (one 128-row MMA tile).
@@ -83,20 +84,20 @@ struct Faults {
 }
 
 fn umma_op() -> TiledMma {
-    let op = MmaF16BF16Op::new(
+    let op = BlackwellMmaF16BF16Op::new(
         DType::F16,
         DType::F32,
         (M, NT),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
     );
     make_tiled_mma(op, Layout::col_major((1, 1, 1)))
 }
 
 fn staged(mn: usize) -> ComposedLayout {
-    let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+    let atom = tcgen05::make_smem_layout_atom::<F16>(MmaSharedMemoryLayoutPattern::K_SW128);
     tile_to_shape_swizzled(&atom, (mn, KT, AB_STAGES))
 }
 
@@ -115,7 +116,7 @@ fn mma_warp<P>(
 ) where
     P: PipelineBarriers,
 {
-    let thr = mma.get_slice(0);
+    let thr = mma.create_mma_thread_view(0);
     let (_, ab_c) = ab.make_participants();
     let (acc_p, _) = acc_pipe.make_participants();
     let (_, mut acc_p) = for_range_carry(0, N_TILES as i32, 1, (ab_c, acc_p), |_, (mut abc, mut accp)| {
@@ -125,14 +126,14 @@ fn mma_warp<P>(
         m.set(Field::ACCUMULATE, false);
         for _ in 0..K_TILES {
             let h = abc.wait_and_advance(None);
-            let fa = mma.make_fragment_a(&thr.partition_a(&sa.slice((.., .., h.index()))));
-            let fb = mma.make_fragment_b(&thr.partition_b(&sb.slice((.., .., h.index()))));
+            let fa = mma.make_fragment_a(&thr.create_thread_view_a(&sa.slice((.., .., h.index()))));
+            let fb = mma.make_fragment_b(&thr.create_thread_view_b(&sb.slice((.., .., h.index()))));
             for kb in 0..KT / 16 {
                 gemm(&m, &acc, &fa.slice((.., .., kb)), &fb.slice((.., .., kb)), &acc);
                 m.set(Field::ACCUMULATE, true);
             }
             if faults.commit_without_elect {
-                tcgen05::commit(&h.barrier(), None, CtaGroup::ONE);
+                tcgen05::commit(&h.barrier(), None, MmaNumberOfBlocksInvolved::ONE);
             } else if !faults.no_ab_release {
                 h.release();
             }
@@ -161,8 +162,8 @@ fn epilogue(acc_pipe: &PipelineUmmaAsync, c: &Tensor<f32>, acc0: &Tensor<f32>, s
         let tile = make_tensor(acc.ptr(), Layout::from_modes([block.mode(0), block.mode(1)]));
         let ctile = local_tile(c, (M, NT), (0, n));
         let tiled = make_tmem_copy(&make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X64)), &tile);
-        let thr = tiled.get_slice(t);
-        let (src, dst) = (thr.partition_s(&tile), thr.partition_d(&ctile));
+        let thr = tiled.copy_thread_view(t);
+        let (src, dst) = (thr.create_source_view_for_thread(&tile), thr.create_destination_view_for_thread(&ctile));
         let frag = make_fragment_like::<f32, _>(&dst);
         copy(&tiled, &src, &frag);
         if faults.release_before_fence {
@@ -184,7 +185,7 @@ fn gemm_kernel(name: &'static str, producer: Producer, faults: Faults) -> Kernel
     Kernel::builder(name).block_dim([threads as u32, 1, 1]).target(Arch::Sm100a).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((M, K), (K, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((N, K), (K, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
         let mma = umma_op();
         let (a_staged, b_staged) = (staged(M), staged(NT));
         let tma = (producer == Producer::Tma).then(|| {
@@ -272,11 +273,13 @@ fn gemm_kernel(name: &'static str, producer: Producer, faults: Faults) -> Kernel
                     let pt = thread_idx().x - (EPI + 32) as i32;
                     let atom = make_copy_atom::<F16>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
                     let tiled = make_tiled_copy_tv(&atom, &Layout::row_major((8, 8)), &Layout::row_major((1, 8)));
-                    let thr = tiled.get_slice(pt);
+                    let thr = tiled.copy_thread_view(pt);
                     let ga = local_tile(&a, (M, KT), (0, ..));
                     let gb = local_tile(&b, (NT, KT), (.., ..));
-                    let (ta_g, ta_s) = (thr.partition_s(&ga), thr.partition_d(&sa));
-                    let (tb_g, tb_s) = (thr.partition_s(&gb), thr.partition_d(&sb));
+                    let (ta_g, ta_s) =
+                        (thr.create_source_view_for_thread(&ga), thr.create_destination_view_for_thread(&sa));
+                    let (tb_g, tb_s) =
+                        (thr.create_source_view_for_thread(&gb), thr.create_destination_view_for_thread(&sb));
                     let mut p = for_range_carry(0, N_TILES as i32, 1, ab.make_producer(), |n, mut p| {
                         for kt in 0..K_TILES {
                             let h = p.acquire_and_advance(None);
@@ -410,7 +413,7 @@ fn pipeline_misuses_are_reported() {
 /// handshake on the peers' mbarriers before `tcgen05.dealloc.cta_group::2`.
 fn two_cta_kernel(skip_free_on_rank_1: bool) -> Kernel {
     Kernel::builder("tmem_two_cta").block_dim([64, 1, 1]).target(Arch::Sm100a).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(2));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(2));
         let mut tmem = TmemAllocator::new(
             NamedBarrier::new(1, 64),
             TmemAllocatorOptions { is_two_cta: true, arch: Arch::Sm100a, ..Default::default() },

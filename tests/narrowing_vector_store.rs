@@ -35,8 +35,8 @@ fn compile(kernel: &Kernel, tc: &Toolchain) -> CompiledKernel {
 /// builder proves keeps 16-byte vectors aligned but LLVM cannot.
 fn converted_row_to_shared(cols: usize) -> Kernel {
     Kernel::builder(format!("converted_row_to_shared_{cols}")).block_dim([32, 1, 1]).build(move || {
-        let x = param_tensor::<f32>("x", Layout::row_major((32usize, cols)));
-        let y = param_tensor::<F16>("y", Layout::row_major((32usize, cols)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((32usize, cols)));
+        let y = global_parameter_tensor::<F16>("y", Layout::row_major((32usize, cols)));
         let t = thread_idx().x;
         let row = local_tile(&x, (1usize, cols), (t, 0));
         let acc = make_fragment_like::<f32, f32>(&row);
@@ -44,7 +44,7 @@ fn converted_row_to_shared(cols: usize) -> Kernel {
         let half = make_fragment_like::<F16, f32>(&row);
         half.store_ssa(&acc.load_ssa().to::<F16>());
         let k = param_extent("k", 8);
-        let s = make_smem_tensor::<F16>(Layout::row_major((64usize, cols)));
+        let s = make_shared_memory_tensor::<F16>(Layout::row_major((64usize, cols)));
         let strided = make_tensor(&s.ptr(), Layout::with_strides((32usize, cols), (k, 1)));
         autovec_copy(&half, &strided.slice((t, ..)));
         sync_threads();

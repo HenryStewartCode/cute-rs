@@ -16,10 +16,10 @@ const N: usize = 64;
 /// view of the same pointer.
 pub fn composed_layout_inner() -> Case {
     let kernel = Kernel::builder("composed_layout_inner").block_dim([N as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(N));
-        let y = param_tensor::<f32>("y", Layout::col_major(N));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(N));
         let composed = make_composed_layout(Layout::new((8, 8), (8, 1)), 0, Layout::col_major((8, 8)));
-        let s = make_smem_tensor::<f32>(composed);
+        let s = make_shared_memory_tensor::<f32>(composed);
         let t = thread_idx().x;
         let column = s.slice((.., t / 8));
         column.store(t % 8, x.load(t));
@@ -49,9 +49,9 @@ pub fn composed_layout_inner() -> Case {
 /// raw buffer goes out through the pointer with its swizzle dropped.
 pub fn pointer_swizzle() -> Case {
     let kernel = Kernel::builder("pointer_swizzle").block_dim([N as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::row_major((8, N)));
-        let y = param_tensor::<f32>("y", Layout::row_major((8, N)));
-        let raw = param_tensor::<f32>("raw", Layout::col_major(8 * N));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((8, N)));
+        let y = global_parameter_tensor::<f32>("y", Layout::row_major((8, N)));
+        let raw = global_parameter_tensor::<f32>("raw", Layout::col_major(8 * N));
         let base = alloc_smem::<f32>(8 * N, 512);
         let s = make_tensor(&recast_ptr::<f32, _>(&base, Some(make_swizzle(2, 4, 3))), Layout::row_major((8, N)));
         let t = thread_idx().x;

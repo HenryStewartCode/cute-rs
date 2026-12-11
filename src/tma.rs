@@ -25,7 +25,7 @@ use std::panic::Location;
 use crate::builder::{self, user_panic};
 use crate::ir::{BufferId, DType, Param, ValueId};
 use crate::layout::{IndexExpr, StrideLeaf};
-use crate::tensor::{Engine, Tensor};
+use crate::tensor::{Tensor, TensorStorageKind};
 use crate::value::{Int64, Numeric, Value};
 
 // The access modes.
@@ -1283,14 +1283,16 @@ pub fn tma_descriptor<T: Numeric>(
 ) -> TmaDescriptor {
     let loc = Location::caller();
     let fail = |m: String| -> ! { user_panic(loc, format!("cute: tma_descriptor: {m}")) };
-    let Engine::Memory { buffer, .. } = tensor.engine else { fail("the tensor is not in memory".to_string()) };
+    let TensorStorageKind::Memory { buffer, .. } = tensor.tensor_storage_kind else {
+        fail("the tensor is not in memory".to_string())
+    };
     let (is_param, decl) = builder::with(|b| {
         (b.params().iter().any(|p| matches!(p, Param::Buffer(x) if *x == buffer)), b.buffer(buffer).clone())
     });
     if !is_param {
         fail(format!("`{}` is not a tensor parameter: TMA describes a kernel argument in global memory", decl.name));
     }
-    if !matches!(tensor.inner, crate::tensor::TensorInner::Identity) {
+    if !matches!(tensor.swizzling_options, crate::tensor::SwizzlingOptions::Identity_NoSwizzle) {
         fail(format!("`{}` is swizzled or composed: TMA describes a plain strided tensor", decl.name));
     }
     let dtype = T::DTYPE;

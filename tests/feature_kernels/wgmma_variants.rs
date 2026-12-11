@@ -97,8 +97,8 @@ fn ss_kernel<TA: Numeric, TB: Numeric, TC: Numeric>(
     Kernel::builder(name).block_dim([128, 1, 1]).build(move || {
         let a = param_tensor_aligned::<TA>("a", Layout::new((64, V_K), (V_K, 1)), 16);
         let b = param_tensor_aligned::<TB>("b", Layout::new((n, V_K), (V_K, 1)), 16);
-        let c = param_tensor::<TC>("c", Layout::new((64, n), (n, 1)));
-        let k = OperandMajorMode::K;
+        let c = global_parameter_tensor::<TC>("c", Layout::new((64, n), (n, 1)));
+        let k = MN_Major_Or_K_Major::K_Major;
         let mut mma =
             make_trivial_tiled_mma(TA::DTYPE, TB::DTYPE, k, k, TC::DTYPE, (1, 1, 1), (64, n), OperandSource::SMEM);
         let kb_count = V_K / mma.atom().shape_mnk()[2];
@@ -108,9 +108,10 @@ fn ss_kernel<TA: Numeric, TB: Numeric, TC: Numeric>(
         fill(&sb, &b, n, 128);
         fence_view_async_shared();
         sync_threads();
-        let thr = mma.get_slice(thread_idx().x);
-        let (tcra, tcrb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
-        let tcgc = thr.partition_c(&c);
+        let thr = mma.create_mma_thread_view(thread_idx().x);
+        let (tcra, tcrb) =
+            (mma.make_fragment_a(&thr.create_thread_view_a(&sa)), mma.make_fragment_b(&thr.create_thread_view_b(&sb)));
+        let tcgc = thr.create_thread_view_c(&c);
         let acc = mma.make_fragment_c::<TC>(&tcgc);
         mma.set(MmaField::ACCUMULATE, false);
         warpgroup::fence();
@@ -223,8 +224,8 @@ fn rs_ldmatrix_kernel<TA: Numeric, TB: Numeric, TC: Numeric>(
     Kernel::builder(name).block_dim([threads as u32, 1, 1]).build(move || {
         let a = param_tensor_aligned::<TA>("a", Layout::new((m, V_K), (V_K, 1)), 16);
         let b = param_tensor_aligned::<TB>("b", Layout::new((n, V_K), (V_K, 1)), 16);
-        let c = param_tensor::<TC>("c", Layout::new((m, n), (n, 1)));
-        let k = OperandMajorMode::K;
+        let c = global_parameter_tensor::<TC>("c", Layout::new((m, n), (n, 1)));
+        let k = MN_Major_Or_K_Major::K_Major;
         let mut mma = make_trivial_tiled_mma(
             TA::DTYPE,
             TB::DTYPE,
@@ -243,12 +244,12 @@ fn rs_ldmatrix_kernel<TA: Numeric, TB: Numeric, TC: Numeric>(
         fence_view_async_shared();
         sync_threads();
         let t = thread_idx().x;
-        let thr = mma.get_slice(t);
-        let fa = thr.partition_fragment_a::<TA, _>(&sa);
+        let thr = mma.create_mma_thread_view(t);
+        let fa = thr.create_fragment_tensor_for_a::<TA, _>(&sa);
         let ldsm = make_tiled_copy_a(&make_copy_atom::<TA>(ldsm), &mma);
-        copy(&ldsm, &ldsm.get_slice(t).partition_s(&sa), &ldsm.retile(&fa));
-        let tcrb = mma.make_fragment_b(&thr.partition_b(&sb));
-        let tcgc = thr.partition_c(&c);
+        copy(&ldsm, &ldsm.copy_thread_view(t).create_source_view_for_thread(&sa), &ldsm.retile(&fa));
+        let tcrb = mma.make_fragment_b(&thr.create_thread_view_b(&sb));
+        let tcgc = thr.create_thread_view_c(&c);
         let acc = mma.make_fragment_c::<TC>(&tcgc);
         mma.set(MmaField::ACCUMULATE, false);
         warpgroup::fence();
@@ -277,8 +278,8 @@ pub fn wgmma_rs_pv() -> Case {
         let q = param_tensor_aligned::<F16>("q", Layout::new((64, D), (D, 1)), 16);
         let kt = param_tensor_aligned::<F16>("k", Layout::new((N1, D), (D, 1)), 16);
         let vt = param_tensor_aligned::<F16>("vt", Layout::new((N2, N1), (N1, 1)), 16);
-        let o = param_tensor::<f32>("o", Layout::new((64, N2), (N2, 1)));
-        let k = OperandMajorMode::K;
+        let o = global_parameter_tensor::<f32>("o", Layout::new((64, N2), (N2, 1)));
+        let k = MN_Major_Or_K_Major::K_Major;
         let mut qk =
             make_trivial_tiled_mma(DType::F16, DType::F16, k, k, DType::F32, (1, 1, 1), (64, N1), OperandSource::SMEM);
         let mut pv =
@@ -302,9 +303,10 @@ pub fn wgmma_rs_pv() -> Case {
         fence_view_async_shared();
         sync_threads();
         // S = Q K^T.
-        let thr = qk.get_slice(t);
-        let (tsq, tsk) = (qk.make_fragment_a(&thr.partition_a(&sq)), qk.make_fragment_b(&thr.partition_b(&sk)));
-        let acc_s = thr.partition_fragment_c::<f32, _>(&make_fragment::<f32>((64, N1)));
+        let thr = qk.create_mma_thread_view(t);
+        let (tsq, tsk) =
+            (qk.make_fragment_a(&thr.create_thread_view_a(&sq)), qk.make_fragment_b(&thr.create_thread_view_b(&sk)));
+        let acc_s = thr.create_fragment_c::<f32, _>(&make_fragment::<f32>((64, N1)));
         qk.set(MmaField::ACCUMULATE, false);
         warpgroup::fence();
         gemm(&qk, &acc_s, &tsq, &tsk, &acc_s);
@@ -312,14 +314,14 @@ pub fn wgmma_rs_pv() -> Case {
         warpgroup::wait_group(0);
         // P = Float16(S), as the A fragment of P V: value i of the accumulators is
         // value i of the A fragment (8 per k-block of 16).
-        let thr_pv = pv.get_slice(t);
-        let pa = thr_pv.partition_fragment_a::<F16, _>(&make_fragment::<F16>((64, N1)));
+        let thr_pv = pv.create_mma_thread_view(t);
+        let pa = thr_pv.create_fragment_tensor_for_a::<F16, _>(&make_fragment::<F16>((64, N1)));
         assert_eq!(pa.size(), acc_s.size());
         for i in 0..pa.size() {
             pa.store(i, acc_s.load(i).to::<F16>());
         }
-        let tsv = pv.make_fragment_b(&thr_pv.partition_b(&sv));
-        let tgo = thr_pv.partition_c(&o);
+        let tsv = pv.make_fragment_b(&thr_pv.create_thread_view_b(&sv));
+        let tgo = thr_pv.create_thread_view_c(&o);
         let acc_o = pv.make_fragment_c::<f32>(&tgo);
         pv.set(MmaField::ACCUMULATE, false);
         warpgroup::fence();

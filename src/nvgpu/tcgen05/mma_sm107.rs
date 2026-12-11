@@ -36,19 +36,19 @@
 //! collector of A needs A in shared memory (cute-rs's reading of the PTX
 //! ISA: a TMEM-sourced A is not collected).
 
-use super::mma::OperandSource;
+use super::mma::TMEM_or_SMEM;
 use crate::atom::mma::{MmaAtom, MmaOp};
 use crate::ir::{CollectorOp, DType, Sm107Umma, UmmaDataKind, UmmaKind, UmmaScale};
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::nvgpu::warpgroup::InstructionShape;
 
 /// The checks of the collector usage: A's needs A in shared memory.
 #[track_caller]
-fn check_collectors(name: &str, a_src: OperandSource, a_collector_op: CollectorOp) {
+fn check_collectors(name: &str, a_src: TMEM_or_SMEM, a_collector_op: CollectorOp) {
     assert!(
-        a_collector_op == CollectorOp::DISCARD || a_src == OperandSource::SMEM,
-        "cute: tcgen05.{name}: a_collector_op={a_collector_op:?} with a_src=OperandSource.TMEM: only an A read from \
+        a_collector_op == CollectorOp::DISCARD || a_src == TMEM_or_SMEM::SMEM,
+        "cute: tcgen05.{name}: a_collector_op={a_collector_op:?} with a_src=TMEM_or_SMEM.TMEM: only an A read from \
          shared memory goes through A's collector buffer"
     );
 }
@@ -60,16 +60,16 @@ fn check_collectors(name: &str, a_src: OperandSource, a_collector_op: CollectorO
 fn check_block_scaled_shape(
     name: &str,
     (m, n): (usize, usize),
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     b: DType,
-    b_major: OperandMajorMode,
+    b_major: MN_Major_Or_K_Major,
 ) {
-    let pair = cta_group == CtaGroup::TWO;
+    let pair = cta_group == MmaNumberOfBlocksInvolved::TWO;
     let want_m = if pair { 256 } else { 128 };
     assert!(
         m == want_m,
         "cute: tcgen05.{name}: the instruction shape's M is {m}; this block-scaled MMA has M = {want_m} with {}",
-        if pair { "CtaGroup.TWO" } else { "CtaGroup.ONE" }
+        if pair { "MmaNumberOfBlocksInvolved.TWO" } else { "MmaNumberOfBlocksInvolved.ONE" }
     );
     super::mma::check_instruction_shape(name, (m, n), cta_group, b, b_major);
 }
@@ -81,9 +81,9 @@ fn rubin_kind(
     (a, b, acc): (DType, DType, DType),
     scale: Option<UmmaScale>,
     wide_k: bool,
-    cta_group: CtaGroup,
-    a_src: OperandSource,
-    (a_major, b_major): (OperandMajorMode, OperandMajorMode),
+    cta_group: MmaNumberOfBlocksInvolved,
+    a_src: TMEM_or_SMEM,
+    (a_major, b_major): (MN_Major_Or_K_Major, MN_Major_Or_K_Major),
     (collector_a, collector_b): (CollectorOp, CollectorOp),
 ) -> UmmaKind {
     UmmaKind {
@@ -93,10 +93,10 @@ fn rubin_kind(
         a,
         b,
         acc,
-        trans_a: a_major == OperandMajorMode::MN,
-        trans_b: b_major == OperandMajorMode::MN,
-        two_cta: cta_group == CtaGroup::TWO,
-        a_tmem: a_src == OperandSource::TMEM,
+        trans_a: a_major == MN_Major_Or_K_Major::MN_Major,
+        trans_b: b_major == MN_Major_Or_K_Major::MN_Major,
+        two_cta: cta_group == MmaNumberOfBlocksInvolved::TWO,
+        a_tmem: a_src == TMEM_or_SMEM::TMEM,
         scale,
         sparse: false,
         sm107: Some(Sm107Umma { wide_k, collector_a, collector_b }),
@@ -123,20 +123,20 @@ macro_rules! rubin_accessors {
                 self.kind.shape_mnk()
             }
 
-            pub fn cta_group(&self) -> CtaGroup {
-                if self.kind.two_cta { CtaGroup::TWO } else { CtaGroup::ONE }
+            pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+                if self.kind.two_cta { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
             }
 
-            pub fn a_src(&self) -> OperandSource {
-                if self.kind.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM }
+            pub fn a_src(&self) -> TMEM_or_SMEM {
+                if self.kind.a_tmem { TMEM_or_SMEM::TMEM } else { TMEM_or_SMEM::SMEM }
             }
 
-            pub fn a_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_a { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn a_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_a { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
-            pub fn b_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_b { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn b_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_b { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
             /// CuTe DSL's `a_collector_op`.
@@ -168,7 +168,7 @@ macro_rules! rubin_accessors {
 
         impl From<$t> for MmaOp {
             fn from(op: $t) -> MmaOp {
-                MmaOp::Sm100(op.kind)
+                MmaOp::Sm100_Blackwell(op.kind)
             }
         }
 
@@ -200,10 +200,10 @@ impl SM107MmaFP8Op {
         b_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
         a_collector_op: CollectorOp,
         b_collector_op: CollectorOp,
     ) -> SM107MmaFP8Op {
@@ -278,10 +278,10 @@ impl SM107BlockScaledMmaMXF8F6F4Op {
         sf_dtype: DType,
         sf_vec_size: usize,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
         a_collector_op: CollectorOp,
         b_collector_op: CollectorOp,
     ) -> SM107BlockScaledMmaMXF8F6F4Op {
@@ -293,7 +293,7 @@ impl SM107BlockScaledMmaMXF8F6F4Op {
                  Float8E4M3FN, Float8E5M2, Float6E2M3FN, Float6E3M2FN, Float4E2M1FN and FloatNV8E5M3FNU)"
             );
             assert!(
-                t.bits() == 8 || major == OperandMajorMode::K,
+                t.bits() == 8 || major == MN_Major_Or_K_Major::K_Major,
                 "cute: tcgen05.{name}: '{what}' is {t} and MN-major; FP6 and FP4 operands are read K-major from their \
                  padded 16-byte slots"
             );
@@ -366,8 +366,8 @@ impl SM107MmaMXF4NVF4Op {
         sf_dtype: DType,
         sf_vec_size: usize,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
         a_collector_op: CollectorOp,
         b_collector_op: CollectorOp,
     ) -> SM107MmaMXF4NVF4Op {
@@ -385,10 +385,10 @@ impl SM107MmaMXF4NVF4Op {
         let k = k.unwrap_or(128);
         assert!(k == 128, "cute: tcgen05.{name}: the instruction shape's K is {k}, but this MMA has K = 128");
         let fp4 = DType::F4E2M1FN;
-        let k_major = (OperandMajorMode::K, OperandMajorMode::K);
-        check_block_scaled_shape(name, (m, n), cta_group, fp4, OperandMajorMode::K);
+        let k_major = (MN_Major_Or_K_Major::K_Major, MN_Major_Or_K_Major::K_Major);
+        check_block_scaled_shape(name, (m, n), cta_group, fp4, MN_Major_Or_K_Major::K_Major);
         super::mma::check_pair_a_source(name, cta_group, a_src);
-        super::mma::check_a_source(name, a_src, OperandMajorMode::K, fp4);
+        super::mma::check_a_source(name, a_src, MN_Major_Or_K_Major::K_Major, fp4);
         check_collectors(name, a_src, a_collector_op);
         let scale = UmmaScale { sf: sf_dtype, vec: sf_vec_size as u32, k96: false };
         let kind = rubin_kind(
@@ -422,21 +422,42 @@ rubin_accessors!(SM107MmaMXF4NVF4Op);
 mod tests {
     use super::*;
     use CollectorOp::{DISCARD, FILL, LASTUSE, USE};
-    use OperandMajorMode::K;
+    use MN_Major_Or_K_Major::K_Major;
 
     #[test]
     fn rubin_descriptors_and_ptx() {
-        let (one, two, s) = (CtaGroup::ONE, CtaGroup::TWO, OperandSource::SMEM);
+        let (one, two, s) = (MmaNumberOfBlocksInvolved::ONE, MmaNumberOfBlocksInvolved::TWO, TMEM_or_SMEM::SMEM);
         // FP8 K = 64: the dense descriptor with bit 29 (CuTe C++'s make_sm107_instr_desc).
-        let f = SM107MmaFP8Op::new(DType::F8E4M3FN, DType::F8E5M2, DType::F32, (128, 64), one, s, K, K, DISCARD, FILL)
-            .kind();
+        let f = SM107MmaFP8Op::new(
+            DType::F8E4M3FN,
+            DType::F8E5M2,
+            DType::F32,
+            (128, 64),
+            one,
+            s,
+            K_Major,
+            K_Major,
+            DISCARD,
+            FILL,
+        )
+        .kind();
         assert_eq!(f.k(), 64);
         assert_eq!(f.idesc(), 1 << 4 | 1 << 10 | 8 << 17 | 8 << 24 | 1 << 29);
         assert_eq!(f.ptx(), "tcgen05.mma.cta_group::1.kind::f8f6f4.collector::b::fill");
         // K = 32 keeps SM100's descriptor.
-        let f32k =
-            SM107MmaFP8Op::new(DType::F8E4M3FN, DType::F8E4M3FN, DType::F16, (64, 32, 32), one, s, K, K, USE, DISCARD)
-                .kind();
+        let f32k = SM107MmaFP8Op::new(
+            DType::F8E4M3FN,
+            DType::F8E4M3FN,
+            DType::F16,
+            (64, 32, 32),
+            one,
+            s,
+            K_Major,
+            K_Major,
+            USE,
+            DISCARD,
+        )
+        .kind();
         assert_eq!((f32k.k(), f32k.idesc() >> 29 & 1), (32, 0));
         assert_eq!(f32k.ptx(), "tcgen05.mma.cta_group::1.kind::f8f6f4.collector::a::use");
         // MXF8F6F4 K = 64: bit 31, UE8M0 (format 1 at bit 23), M = 128 at bit 27.
@@ -448,8 +469,8 @@ mod tests {
             (128, 128),
             one,
             s,
-            K,
-            K,
+            K_Major,
+            K_Major,
             DISCARD,
             LASTUSE,
         )

@@ -20,7 +20,7 @@ const PER_BLOCK: usize = THREADS + 4;
 fn alloc_kernel(name: &str, ncols: i32, two_cta: bool) -> Kernel {
     let two = Some(two_cta);
     Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).target(Arch::Sm100a).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(2 * PER_BLOCK));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(2 * PER_BLOCK));
         let slot = alloc_smem::<i32>(1, 4);
         let t = thread_idx().x;
         let base = block_idx().x * PER_BLOCK as i32;

@@ -265,10 +265,10 @@ const HALF_F16_COLS: usize = 24;
 pub fn half_f16() -> Case {
     const COLS: usize = (HALF_ROUNDS + 1) * HALF_F16_COLS;
     let kernel = Kernel::builder("half_f16").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(T));
-        let zs = param_tensor::<i32>("zs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(T));
+        let zs = global_parameter_tensor::<i32>("zs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let table = half_table(&F16_SPECIALS);
         let mut sets: Vec<(Int32, Int32, Int32, Boolean)> =
@@ -387,10 +387,10 @@ pub fn half_bf16() -> Case {
     const SETS: usize = HALF_ROUNDS + 2;
     const COLS: usize = SETS * HALF_BF16_COLS;
     let kernel = Kernel::builder("half_bf16").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(T));
-        let zs = param_tensor::<i32>("zs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(T));
+        let zs = global_parameter_tensor::<i32>("zs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let table = half_table(&BF16_SPECIALS);
         let mut sets: Vec<(Int32, Int32, Int32)> = (0..HALF_ROUNDS)
@@ -482,8 +482,8 @@ pub const EXP2_WORDS: usize = 32768;
 /// bound, the simulator to the correctly rounded value.
 pub fn exp2_f16x2() -> Case {
     let kernel = Kernel::builder("exp2_f16x2").block_dim([256, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(EXP2_WORDS));
-        let guarded = param_tensor::<u32>("guarded", Layout::col_major(EXP2_WORDS));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(EXP2_WORDS));
+        let guarded = global_parameter_tensor::<u32>("guarded", Layout::col_major(EXP2_WORDS));
         let g = block_idx().x * 256 + thread_idx().x;
         let word = (g * 2) | ((g * 2 + 1) << 16);
         out.store(g, exp2_packed_f16x2(word, None).bitcast::<u32>());
@@ -594,9 +594,9 @@ const CVT_COLS: usize = 5;
 pub fn cvt_floats() -> Case {
     const COLS: usize = (CVT_ROUNDS + 1) * CVT_COLS;
     let kernel = Kernel::builder("cvt_floats").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<f32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, COLS)));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<f32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let n = CVT_F32_SPECIALS.len() as i32;
         let table = make_rmem_tensor::<u32>(Layout::col_major(CVT_F32_SPECIALS.len()));
@@ -664,8 +664,8 @@ const CVT_INT8_COLS: usize = 18 + 45;
 /// has) on every length from 1 to 9 (nine consecutive values per thread).
 pub fn cvt_int8() -> Case {
     let kernel = Kernel::builder("cvt_int8").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, CVT_INT8_COLS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, CVT_INT8_COLS)));
         let t = thread_idx().x;
         let x = xs.load(t);
         let value = |k: i32, per: i32| ((t * per + k) & 0xff).to::<i8>();
@@ -740,9 +740,9 @@ const SEXT_PER_THREAD: usize = 16;
 pub fn sext_i4() -> Case {
     let words = SEXT_THREADS * SEXT_PER_THREAD;
     let kernel = Kernel::builder("sext_i4").block_dim([256, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(words));
-        let out4 = param_tensor::<i8>("out4", Layout::col_major(SEXT_THREADS * 4));
-        let out8 = param_tensor::<i8>("out8", Layout::col_major(SEXT_THREADS * 8));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(words));
+        let out4 = global_parameter_tensor::<i8>("out4", Layout::col_major(SEXT_THREADS * 4));
+        let out8 = global_parameter_tensor::<i8>("out8", Layout::col_major(SEXT_THREADS * 8));
         let g = block_idx().x * 256 + thread_idx().x;
         let word = |i: Int32| {
             let i = i.bitcast::<u32>();
@@ -788,7 +788,7 @@ pub fn sext_i4() -> Case {
 /// thread.
 pub fn cvt_i8_bf16_sm90() -> Case {
     let kernel = Kernel::builder("cvt_i8_bf16_sm90").block_dim([T as u32, 1, 1]).build(|| {
-        let out = param_tensor::<BF16>("out", Layout::col_major(4 * T));
+        let out = global_parameter_tensor::<BF16>("out", Layout::col_major(4 * T));
         let t = thread_idx().x;
         for k in 0..4 {
             let v = ((t * 4 + k) & 0xff).to::<i8>();
@@ -812,7 +812,7 @@ pub fn cvt_i8_bf16_sm90() -> Case {
 pub fn cvt_i8_bf16_s2f6x2() -> Case {
     const COLS: usize = 6 + 45;
     let kernel = Kernel::builder("cvt_i8_bf16_s2f6x2").block_dim([T as u32, 1, 1]).build(|| {
-        let out = param_tensor::<BF16>("out", Layout::row_major((T, COLS)));
+        let out = global_parameter_tensor::<BF16>("out", Layout::row_major((T, COLS)));
         let t = thread_idx().x;
         let value = |k: i32, per: i32| ((t * per + k) & 0xff).to::<i8>();
         let quad: [Int8; 4] = std::array::from_fn(|k| value(k as i32, 4));
@@ -856,9 +856,9 @@ const PACK_COLS: usize = 20;
 /// eight Int8 into a Float64, and back, on the input data's bits.
 pub fn pack_unpack() -> Case {
     let kernel = Kernel::builder("pack_unpack").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<u32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u64>("out", Layout::row_major((T, PACK_COLS)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<u32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u64>("out", Layout::row_major((T, PACK_COLS)));
         let t = thread_idx().x;
         let (x, y) = (xs.load(t), ys.load(t) * 0x9e37_79b9u32);
         let [x0, x1]: [Float16; 2] = unpack(x);
@@ -965,10 +965,10 @@ pub fn half_sweep(
     let options = options.to_vec();
     let name = format!("sweep_{}_{}_{:?}", func.ptx(), elem.name(), form).to_lowercase();
     Kernel::builder(name).block_dim([256, 1, 1]).build(move || {
-        let a = param_tensor::<i32>("a", Layout::col_major(n));
-        let b = param_tensor::<i32>("b", Layout::col_major(n));
-        let c = param_tensor::<i32>("c", Layout::col_major(n));
-        let out = param_tensor::<i32>("out", Layout::col_major(n * options.len()));
+        let a = global_parameter_tensor::<i32>("a", Layout::col_major(n));
+        let b = global_parameter_tensor::<i32>("b", Layout::col_major(n));
+        let c = global_parameter_tensor::<i32>("c", Layout::col_major(n));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(n * options.len()));
         let i = block_idx().x * 256 + thread_idx().x;
         let (x, y, z) = (a.load(i), b.load(i), c.load(i));
         let m = options.len() as i32;
@@ -1022,8 +1022,8 @@ pub enum SweepForm {
 /// `cvt_f32_tf32(x)` for `x = xs[i]`.
 pub fn cvt_sweep(n: usize) -> Kernel {
     Kernel::builder("cvt_sweep").block_dim([256, 1, 1]).build(move || {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(n));
-        let out = param_tensor::<u32>("out", Layout::col_major(3 * n));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(n));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(3 * n));
         let i = block_idx().x * 256 + thread_idx().x;
         let bits = xs.load(i);
         let (x, negated) = (bits.bitcast::<f32>(), (bits ^ 0x8000_0000u32).bitcast::<f32>());

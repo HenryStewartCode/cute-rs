@@ -471,11 +471,11 @@ pub fn kernel(cfg: Config) -> Kernel {
 
         // Warp totals of a chunk (double-buffered by chunk parity, so one barrier per chunk
         // suffices), candidate tokens, last kept tokens, and the pivot sums and counts.
-        let red = make_smem_tensor::<f32>(Layout::col_major(64)).ptr();
-        let cand = make_smem_tensor::<i32>(Layout::col_major(32)).ptr();
-        let lastv = make_smem_tensor::<i32>(Layout::col_major(32)).ptr();
-        let piv_s = make_smem_tensor::<f32>(Layout::col_major(64)).ptr();
-        let piv_c = make_smem_tensor::<i32>(Layout::col_major(64)).ptr();
+        let red = make_shared_memory_tensor::<f32>(Layout::col_major(64)).ptr();
+        let cand = make_shared_memory_tensor::<i32>(Layout::col_major(32)).ptr();
+        let lastv = make_shared_memory_tensor::<i32>(Layout::col_major(32)).ptr();
+        let piv_s = make_shared_memory_tensor::<f32>(Layout::col_major(64)).ptr();
+        let piv_c = make_shared_memory_tensor::<i32>(Layout::col_major(64)).ptr();
 
         let pass = Pass { d, chunks, nt, nwarps, tid, warp, lane, red: &red, cand: &cand };
         let block_min_max = |x: Int32, buf: &Ptr<i32>, max: bool| pass.block_min_max(x, buf, max);
@@ -506,7 +506,7 @@ pub fn kernel(cfg: Config) -> Kernel {
 
         // Sum `v` over the block (a fresh scratch each call, so no barrier is needed after).
         let block_sum = |v: Float32| -> Float32 {
-            let scratch = make_smem_tensor::<f32>(Layout::col_major(32)).ptr();
+            let scratch = make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr();
             let w = warp_reduction_sum(v, 32);
             if_(lane.eq(0), || scratch.store_at(warp, w));
             sync_threads();
@@ -701,9 +701,9 @@ pub fn logits_kernel(cfg: Config) -> Kernel {
         let dv = d / v;
         let chunks = (dv + (nt - 1)) / nt;
         let row_vec = row * dv;
-        let red = make_smem_tensor::<f32>(Layout::col_major(64)).ptr();
-        let cand = make_smem_tensor::<i32>(Layout::col_major(32)).ptr();
-        let cand2 = make_smem_tensor::<i32>(Layout::col_major(32)).ptr();
+        let red = make_shared_memory_tensor::<f32>(Layout::col_major(64)).ptr();
+        let cand = make_shared_memory_tensor::<i32>(Layout::col_major(32)).ptr();
+        let cand2 = make_shared_memory_tensor::<i32>(Layout::col_major(32)).ptr();
         let pass = Pass { d, chunks, nt, nwarps, tid, warp, lane, red: &red, cand: &cand };
 
         let load = |col: Int32| -> [Float32; VEC] {
@@ -990,7 +990,7 @@ pub fn op_kernel(cfg: OpConfig) -> Kernel {
         // Reduce `v` over the block with `f` (a butterfly per warp, then over the warp results
         // through a fresh scratch, so no barrier is needed after).
         let block_reduce = |v: Float32, f: &dyn Fn(Float32, Float32) -> Float32, id: Float32| -> Float32 {
-            let scratch = make_smem_tensor::<f32>(Layout::col_major(32)).ptr();
+            let scratch = make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr();
             let mut w = v;
             for off in [16, 8, 4, 2, 1] {
                 w = f(w, shuffle_sync_bfly(w, off));
@@ -1062,10 +1062,10 @@ pub fn op_kernel(cfg: OpConfig) -> Kernel {
         // lanes of a warp update 32 different banks whatever their digits (a shared bucket
         // would serialise the whole warp). The scan sums a bucket's 32 lane counters.
         const HIST: usize = 256 * 33;
-        let hist = make_smem_tensor::<i32>(Layout::col_major(HIST)).ptr();
-        let sel = make_smem_tensor::<i32>(Layout::col_major(4)).ptr();
-        let above = make_smem_tensor::<f32>(Layout::col_major(4)).ptr();
-        let counters = make_smem_tensor::<i32>(Layout::col_major(2)).ptr();
+        let hist = make_shared_memory_tensor::<i32>(Layout::col_major(HIST)).ptr();
+        let sel = make_shared_memory_tensor::<i32>(Layout::col_major(4)).ptr();
+        let above = make_shared_memory_tensor::<f32>(Layout::col_major(4)).ptr();
+        let counters = make_shared_memory_tensor::<i32>(Layout::col_major(2)).ptr();
         if_(tid.eq(0), || {
             counters.store_at(0, 0);
             counters.store_at(1, 0);
@@ -1115,7 +1115,7 @@ pub fn op_kernel(cfg: OpConfig) -> Kernel {
                 sum = sum + *h;
             }
             let incl = warp_inclusive_scan(sum, lane);
-            let wt = make_smem_tensor::<f32>(Layout::col_major(32)).ptr();
+            let wt = make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr();
             if_(lane.eq(31), || wt.store_at(warp, incl));
             sync_threads();
             let w = select(lane.lt(nwarps as i32), wt.load_at(lane.min(nwarps as i32 - 1)), zero);
@@ -1234,7 +1234,7 @@ fn block_reduce_fn(
     f: &dyn Fn(Float32, Float32) -> Float32,
     id: Float32,
 ) -> Float32 {
-    let scratch = make_smem_tensor::<f32>(Layout::col_major(32)).ptr();
+    let scratch = make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr();
     let mut w = v;
     for off in [16, 8, 4, 2, 1] {
         w = f(w, shuffle_sync_bfly(w, off));
@@ -1386,8 +1386,8 @@ fn split_kernel(cfg: OpConfig, stage: usize) -> Kernel {
                     select(bucket.ge(0), wsi.load_at(hbase + bucket.max(0)).to::<f32>() * unit, zero)
                 })
                 .collect();
-            let sel = make_smem_tensor::<i32>(Layout::col_major(1)).ptr();
-            let above = make_smem_tensor::<f32>(Layout::col_major(1)).ptr();
+            let sel = make_shared_memory_tensor::<i32>(Layout::col_major(1)).ptr();
+            let above = make_shared_memory_tensor::<f32>(Layout::col_major(1)).ptr();
             if_(tid.eq(0), || {
                 sel.store_at(0, 0);
                 above.store_at(0, 0.0f32);
@@ -1398,7 +1398,7 @@ fn split_kernel(cfg: OpConfig, stage: usize) -> Kernel {
                 sum = sum + *h;
             }
             let incl = warp_inclusive_scan(sum, lane);
-            let wt = make_smem_tensor::<f32>(Layout::col_major(32)).ptr();
+            let wt = make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr();
             if_(lane.eq(31), || wt.store_at(warp, incl));
             sync_threads();
             let w = select(lane.lt(nwarps as i32), wt.load_at(lane.min(nwarps as i32 - 1)), zero);
@@ -1428,7 +1428,7 @@ fn split_kernel(cfg: OpConfig, stage: usize) -> Kernel {
             let r = stage;
             let shift = 24 - 8 * r as u32;
             const HIST: usize = 256 * 33;
-            let hist = make_smem_tensor::<i32>(Layout::col_major(HIST)).ptr();
+            let hist = make_shared_memory_tensor::<i32>(Layout::col_major(HIST)).ptr();
             for i in 0..HIST.div_ceil(threads) {
                 let at = tid + (i * threads) as i32;
                 if_(at.lt(HIST as i32), || hist.store_at(at, 0i32));
@@ -1494,7 +1494,7 @@ fn split_kernel(cfg: OpConfig, stage: usize) -> Kernel {
             });
             let (tg, te) = (reduce(cg.get(), &|a, b| a + b, zero), reduce(ce.get(), &|a, b| a + b, zero));
             // [base_gt, base_eq, local_gt, local_eq]
-            let st = make_smem_tensor::<i32>(Layout::col_major(4)).ptr();
+            let st = make_shared_memory_tensor::<i32>(Layout::col_major(4)).ptr();
             if_(tid.eq(0), || {
                 st.store_at(0, atomic_add(&wsi.offset(wi + 1029), tg.to::<i32>()));
                 st.store_at(1, atomic_add(&wsi.offset(wi + 1030), te.to::<i32>()));
@@ -2217,9 +2217,9 @@ pub mod spec {
                         select(inb, r, zero)
                     })
                 };
-                let red = make_smem_tensor::<f32>(Layout::col_major(64)).ptr();
-                let cand = make_smem_tensor::<i32>(Layout::col_major(32)).ptr();
-                let lastv = make_smem_tensor::<i32>(Layout::col_major(32)).ptr();
+                let red = make_shared_memory_tensor::<f32>(Layout::col_major(64)).ptr();
+                let cand = make_shared_memory_tensor::<i32>(Layout::col_major(32)).ptr();
+                let lastv = make_shared_memory_tensor::<i32>(Layout::col_major(32)).ptr();
                 let pass = Pass { d, chunks, nt, nwarps, tid, warp, lane, red: &red, cand: &cand };
                 let part = Var::new(zero);
                 for_chunks(chunks, nt, tid, &load, &|_, x| {
@@ -2752,8 +2752,8 @@ pub mod transform {
                 block_reduce_fn(warp, lane, nwarps, x, f, id)
             };
 
-            let hist =
-                (fused || which.is_some_and(|s| s < 4)).then(|| make_smem_tensor::<i32>(Layout::col_major(HIST)).ptr());
+            let hist = (fused || which.is_some_and(|s| s < 4))
+                .then(|| make_shared_memory_tensor::<i32>(Layout::col_major(HIST)).ptr());
             // Unmapped positions past the window.
             let pad = || {
                 let pads = (top_k + (nt - 1)) / nt;
@@ -2787,8 +2787,8 @@ pub mod transform {
                             select(bucket.ge(0), count.to::<f32>(), zero)
                         })
                         .collect();
-                    let sel = make_smem_tensor::<i32>(Layout::col_major(1)).ptr();
-                    let above = make_smem_tensor::<f32>(Layout::col_major(1)).ptr();
+                    let sel = make_shared_memory_tensor::<i32>(Layout::col_major(1)).ptr();
+                    let above = make_shared_memory_tensor::<f32>(Layout::col_major(1)).ptr();
                     if_(tid.eq(0), || {
                         sel.store_at(0, 0);
                         above.store_at(0, 0.0f32);
@@ -2799,7 +2799,7 @@ pub mod transform {
                         sum = sum + *h;
                     }
                     let incl = warp_inclusive_scan(sum, lane);
-                    let wt = make_smem_tensor::<f32>(Layout::col_major(32)).ptr();
+                    let wt = make_shared_memory_tensor::<f32>(Layout::col_major(32)).ptr();
                     if_(lane.eq(31), || wt.store_at(warp, incl));
                     sync_threads();
                     let w = select(lane.lt(nwarps as i32), wt.load_at(lane.min(nwarps as i32 - 1)), zero);
@@ -2890,7 +2890,7 @@ pub mod transform {
                     let ties = rem_left.to::<i32>();
                     let n_above = top_k - ties;
                     // [base_gt, base_eq, local_gt, local_eq]
-                    let st = make_smem_tensor::<i32>(Layout::col_major(4)).ptr();
+                    let st = make_shared_memory_tensor::<i32>(Layout::col_major(4)).ptr();
                     if split > 1 {
                         // Count this slice's elements above the threshold and equal to it, then claim a
                         // range of the row's two slot counters.

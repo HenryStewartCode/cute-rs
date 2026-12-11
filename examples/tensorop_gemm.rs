@@ -238,9 +238,9 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
         builder = builder.iket(options);
     }
     builder.build(|| {
-        let a = param_tensor::<AB>("a", Layout::row_major((m, k)));
-        let b = param_tensor::<AB>("b", Layout::row_major((n, k)));
-        let c = param_tensor::<C>("c", Layout::row_major((m, n)));
+        let a = global_parameter_tensor::<AB>("a", Layout::row_major((m, k)));
+        let b = global_parameter_tensor::<AB>("b", Layout::row_major((n, k)));
+        let c = global_parameter_tensor::<C>("c", Layout::row_major((m, n)));
         let tid = thread_idx().x;
         let bid = block_idx();
 
@@ -293,22 +293,22 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
         } else if swizzle {
             let sw = make_swizzle(sw_bits, sw_base, sw_shift as i32);
             (
-                make_smem_tensor::<AB>(make_composed_layout(sw, 0, s_a_layout)),
-                make_smem_tensor::<AB>(make_composed_layout(sw, 0, s_b_layout)),
+                make_shared_memory_tensor::<AB>(make_composed_layout(sw, 0, s_a_layout)),
+                make_shared_memory_tensor::<AB>(make_composed_layout(sw, 0, s_b_layout)),
             )
         } else {
-            (make_smem_tensor::<AB>(s_a_layout), make_smem_tensor::<AB>(s_b_layout))
+            (make_shared_memory_tensor::<AB>(s_a_layout), make_shared_memory_tensor::<AB>(s_b_layout))
         };
 
         // Global -> shared with 16-byte cp.async: 32 x 4 threads, each moving
         // 8 contiguous K values (16 for FP8).
         let g2s_atom = make_copy_atom::<AB>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let g2s = make_tiled_copy_tv(&g2s_atom, &Layout::row_major((32, 4)), &Layout::row_major((1, 128 / width)));
-        let thr_g2s = g2s.get_slice(tid);
-        let t_a_g = thr_g2s.partition_s(&g_a); // (CPY, CPY_M, CPY_K, k)
-        let t_a_s = thr_g2s.partition_d(&s_a); // (CPY, CPY_M, CPY_K, stage)
-        let t_b_g = thr_g2s.partition_s(&g_b);
-        let t_b_s = thr_g2s.partition_d(&s_b);
+        let thr_g2s = g2s.copy_thread_view(tid);
+        let t_a_g = thr_g2s.create_source_view_for_thread(&g_a); // (CPY, CPY_M, CPY_K, k)
+        let t_a_s = thr_g2s.create_destination_view_for_thread(&s_a); // (CPY, CPY_M, CPY_K, stage)
+        let t_b_g = thr_g2s.create_source_view_for_thread(&g_b);
+        let t_b_s = thr_g2s.create_destination_view_for_thread(&s_b);
 
         // 2 x 2 warps of m16n8k16 tensor-core MMAs with f32 accumulators;
         // for FP8 m16n8k32 with the example's `permutation_mnk` (32, 32, 32),
@@ -320,16 +320,16 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
                 .with_permutation_mnk([perm(32), perm(32), perm(32)])
         } else if cfg.permute_n {
             let perm = |n: usize| Some(Layout::new(n, 1));
-            make_tiled_mma(MmaF16BF16Op::new(AB::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
+            make_tiled_mma(PreHopperMmaF16BF16Op::new(AB::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
                 .with_permutation_mnk([perm(32), perm(32), perm(16)])
         } else {
-            make_tiled_mma(MmaF16BF16Op::new(AB::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
+            make_tiled_mma(PreHopperMmaF16BF16Op::new(AB::DTYPE, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
         };
-        let thr_mma = mma.get_slice(tid);
-        let r_a = thr_mma.partition_fragment_a::<AB, _>(&s_a.slice((.., .., 0))); // (MMA, MMA_M, MMA_K)
-        let r_b = thr_mma.partition_fragment_b::<AB, _>(&s_b.slice((.., .., 0))); // (MMA, MMA_N, MMA_K)
-        let t_c_g = thr_mma.partition_c(&g_c); // (MMA, MMA_M, MMA_N)
-        let acc = thr_mma.partition_fragment_c::<f32, _>(&g_c);
+        let thr_mma = mma.create_mma_thread_view(tid);
+        let r_a = thr_mma.create_fragment_tensor_for_a::<AB, _>(&s_a.slice((.., .., 0))); // (MMA, MMA_M, MMA_K)
+        let r_b = thr_mma.create_fragment_tensor_for_b::<AB, _>(&s_b.slice((.., .., 0))); // (MMA, MMA_N, MMA_K)
+        let t_c_g = thr_mma.create_thread_view_c(&g_c); // (MMA, MMA_M, MMA_N)
+        let acc = thr_mma.create_fragment_c::<f32, _>(&g_c);
         acc.fill(0.0);
 
         // Shared -> registers with ldmatrix, laid out exactly like the MMA's
@@ -348,12 +348,12 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
                 ),
             )
         };
-        let thr_s2r_a = s2r_a.get_slice(tid);
-        let thr_s2r_b = s2r_b.get_slice(tid);
-        let t_a_s_view = thr_s2r_a.partition_s(&s_a); // (CPY, CPY_M, CPY_K, stage)
-        let t_b_s_view = thr_s2r_b.partition_s(&s_b);
-        let r_a_view = thr_s2r_a.retile_d(&r_a);
-        let r_b_view = thr_s2r_b.retile_d(&r_b);
+        let thr_s2r_a = s2r_a.copy_thread_view(tid);
+        let thr_s2r_b = s2r_b.copy_thread_view(tid);
+        let t_a_s_view = thr_s2r_a.create_source_view_for_thread(&s_a); // (CPY, CPY_M, CPY_K, stage)
+        let t_b_s_view = thr_s2r_b.create_source_view_for_thread(&s_b);
+        let r_a_view = thr_s2r_a.retile_destination(&r_a);
+        let r_b_view = thr_s2r_b.retile_destination(&r_b);
         let k_blocks = r_a.shape().mode(2).size();
 
         // The MMAs of K tile `k_tile`, from its stage.
@@ -416,8 +416,16 @@ fn build_typed<AB: Numeric, C: Numeric>(cfg: GemmConfig, epilogue: impl Fn(&Tens
             r_a.fill(AB::from_bits(0));
             r_b.fill(AB::from_bits(0));
             let load = |r_a: &Tensor<AB>, r_b: &Tensor<AB>, kb: usize, stage: Int32| {
-                copy(&s2r_a, &t_a_s_view.slice((.., .., kb, stage)), &thr_s2r_a.retile_d(r_a).slice((.., .., kb)));
-                copy(&s2r_b, &t_b_s_view.slice((.., .., kb, stage)), &thr_s2r_b.retile_d(r_b).slice((.., .., kb)));
+                copy(
+                    &s2r_a,
+                    &t_a_s_view.slice((.., .., kb, stage)),
+                    &thr_s2r_a.retile_destination(r_a).slice((.., .., kb)),
+                );
+                copy(
+                    &s2r_b,
+                    &t_b_s_view.slice((.., .., kb, stage)),
+                    &thr_s2r_b.retile_destination(r_b).slice((.., .., kb)),
+                );
             };
             load(&r_a, &r_b, 0, Int32::from(0));
 

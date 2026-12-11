@@ -23,8 +23,8 @@
 use cute_rs::block::block_copy;
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, Cp128x128bOp, CtaGroup, Field, Ld32x32bOp, MmaF16BF16SparseOp, MmaFP8SparseOp, OperandSource, Repetition,
-    SmemLayoutAtomKind, SparseMetadataFormat,
+    self, Cp128x128bOp, Field, Ld32x32bOp, MmaF16BF16SparseOp, MmaFP8SparseOp, MmaNumberOfBlocksInvolved,
+    MmaSharedMemoryLayoutPattern, Repetition, SparseMetadataFormat, TMEM_or_SMEM,
 };
 use cute_rs::utils::sm100::{
     make_smem_layout_b, make_sparse_a_dtype, make_sparse_e_dtype, make_sparse_gmem_layout_e, make_sparse_smem_layout_a,
@@ -90,8 +90,8 @@ struct Case {
 }
 
 fn atom_of(c: Case) -> MmaAtom {
-    let (s, tid, k) = (OperandSource::SMEM, SparseMetadataFormat::Tid, OperandMajorMode::K);
-    let group = if c.pair { CtaGroup::TWO } else { CtaGroup::ONE };
+    let (s, tid, k) = (TMEM_or_SMEM::SMEM, SparseMetadataFormat::Tid, MN_Major_Or_K_Major::K_Major);
+    let group = if c.pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     match c.fmt {
         Fmt::F16 | Fmt::BF16 => {
             MmaF16BF16SparseOp::new(c.fmt.dtype(), DType::F32, (c.m, c.n), group, s, k, k, tid).into()
@@ -132,13 +132,13 @@ fn sp_kernel_route<T: Numeric>(name: &str, c: Case, fault: Fault, typed: bool) -
     let (ma, nb) = (m / v, n / v);
     let bytes = fmt.bytes();
     let (kab, kbb) = (K / 2 * bytes, K * bytes);
-    let group = if pair { CtaGroup::TWO } else { CtaGroup::ONE };
+    let group = if pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     let e_ty = make_sparse_e_dtype(fmt.dtype());
     Kernel::builder(name).block_dim([128, 1, 1]).target(target).build(move || {
-        let ga = param_tensor::<u8>("a", Layout::new((m, kab), (kab, 1)));
-        let gb = param_tensor::<u8>("b", Layout::new((n, kbb), (kbb, 1)));
-        let ge = param_tensor::<u8>("e", Layout::col_major(v * 2048));
-        let gc = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let ga = global_parameter_tensor::<u8>("a", Layout::new((m, kab), (kab, 1)));
+        let gb = global_parameter_tensor::<u8>("b", Layout::new((n, kbb), (kbb, 1)));
+        let ge = global_parameter_tensor::<u8>("e", Layout::col_major(v * 2048));
+        let gc = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
         let sa_layout = make_sparse_smem_layout_a(&mma, (m, n, K), fmt.dtype(), 1, 2);
         let sb_layout = make_smem_layout_b(&mma, (m, n, K), fmt.dtype(), 1, None);
@@ -379,8 +379,8 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
 
 #[test]
 fn illegal_sparse_operations_panic_when_built() {
-    use OperandMajorMode::K as KM;
-    let (one, s, tid) = (CtaGroup::ONE, OperandSource::SMEM, SparseMetadataFormat::Tid);
+    use MN_Major_Or_K_Major::K_Major as KM;
+    let (one, s, tid) = (MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM, SparseMetadataFormat::Tid);
     // A missing METADATA.
     let e = panic_text(|| {
         sp_kernel::<F16>("sp_no_meta", case(128, 64, Fmt::F16), Fault::NoMetadata);
@@ -389,7 +389,7 @@ fn illegal_sparse_operations_panic_when_built() {
     // Loading one element of a sparse-typed tensor.
     let e = panic_text(|| {
         Kernel::builder("sp_deref").block_dim([32, 1, 1]).build(|| {
-            let s = make_smem_tensor::<u8>(Layout::col_major(16));
+            let s = make_shared_memory_tensor::<u8>(Layout::col_major(16));
             let sparse = recast_tensor_sparse::<u8, u8>(&s, make_sparse_e_dtype(DType::F16));
             assert_eq!(sparse.layout().size(), 128);
             sparse.load(3);
@@ -406,9 +406,9 @@ fn illegal_sparse_operations_panic_when_built() {
     });
     assert!(e.contains("M is 64"), "{e}");
     let e = panic_text(|| {
-        MmaFP8SparseOp::new(DType::F8E4M3FN, DType::F32, (128, 64), one, OperandSource::TMEM, KM, KM, tid);
+        MmaFP8SparseOp::new(DType::F8E4M3FN, DType::F32, (128, 64), one, TMEM_or_SMEM::TMEM, KM, KM, tid);
     });
-    assert!(e.contains("OperandSource.SMEM"), "{e}");
+    assert!(e.contains("TMEM_or_SMEM.SMEM"), "{e}");
     let e = panic_text(|| {
         MmaFP8SparseOp::new(DType::F8E4M3FN, DType::F32, (128, 24), one, s, KM, KM, tid);
     });
@@ -473,7 +473,7 @@ fn sparse_layouts_unit_values() {
     // mode, as `tile_to_mma_shape` gives them.
     let sa = make_sparse_smem_layout_a(&mma, (128, 64, K), DType::F16, 2, 2);
     assert_eq!(sa.layout_ref().shape().to_string(), "((128,16),1,4,2)");
-    let _ = SmemLayoutAtomKind::K_SW128;
+    let _ = MmaSharedMemoryLayoutPattern::K_SW128;
 }
 
 /// The atoms partition A in logical K, as CuTe DSL 4.8.1's do (its recorded `tv_A` of a
@@ -496,9 +496,9 @@ fn a_is_partitioned_in_logical_k() {
     let e = panic_text(|| {
         Kernel::builder("sp_logical_fragment").block_dim([128, 1, 1]).build(|| {
             let mma = make_tiled_mma(atom_of(case(128, 64, Fmt::F16)), Layout::col_major((1, 1, 1)));
-            let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+            let atom = tcgen05::make_smem_layout_atom::<F16>(MmaSharedMemoryLayoutPattern::K_SW128);
             let s = make_smem_tensor_aligned::<F16>(tile_to_shape_swizzled(&atom, (128, 64)), 1024);
-            let _ = mma.make_fragment_a(&mma.get_slice(0).partition_a(&s));
+            let _ = mma.make_fragment_a(&mma.create_mma_thread_view(0).create_thread_view_a(&s));
         });
     });
     assert!(e.contains("logical K") && e.contains("make_sparse_smem_layout_a"), "{e}");
@@ -520,13 +520,13 @@ fn fragments_agree<T: Numeric>(c: Case) {
         assert_eq!(format!("{typed:?}"), format!("{compressed:?}"), "{name}");
         // The partition of an (M, K) logical tile, K / 2 stored per row, is the same fragment.
         let atom = tcgen05::make_smem_layout_atom::<T>(if fmt.bytes() == 1 {
-            SmemLayoutAtomKind::K_SW64
+            MmaSharedMemoryLayoutPattern::K_SW64
         } else {
-            SmemLayoutAtomKind::K_SW128
+            MmaSharedMemoryLayoutPattern::K_SW128
         });
         let stored = make_smem_tensor_aligned::<T>(tile_to_shape_swizzled(&atom, (m, K / 2)), 1024);
         let tile = sparse_a(&stored, fmt);
-        let part = mma.get_slice(0).partition_a_sparse(&tile);
+        let part = mma.create_mma_thread_view(0).partition_a_sparse(&tile);
         let from_part = mma.make_fragment_a_sparse(&part);
         assert_eq!(from_part.layout(), compressed.layout(), "{name}");
         assert_eq!(format!("{from_part:?}"), format!("{compressed:?}"), "{name}");

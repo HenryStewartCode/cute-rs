@@ -86,7 +86,7 @@ fn check_tv(
 #[test]
 fn trivial_tiled_mma_matches_the_gmma_layouts() {
     use DType::*;
-    let (k, smem, rmem) = (OperandMajorMode::K, OperandSource::SMEM, OperandSource::RMEM);
+    let (k, smem, rmem) = (MN_Major_Or_K_Major::K_Major, OperandSource::SMEM, OperandSource::RMEM);
     let configs = [
         (F16, F16, F32, (1, 1, 1), 64, smem, "m64n64k16.f32.f16.f16"),
         (BF16, BF16, F32, (1, 1, 1), 128, smem, "m64n128k16.f32.bf16.bf16"),
@@ -104,7 +104,7 @@ fn trivial_tiled_mma_matches_the_gmma_layouts() {
         let mma = make_trivial_tiled_mma(a, b, k, k, acc, atoms, (64, n), src);
         let alias = sm90_make_trivial_tiled_mma(a, b, k, k, acc, atoms, (64, n), src);
         let what = format!("{ptx} {atoms:?} {src:?}");
-        let MmaOp::Sm90(kind) = mma.atom().op() else { panic!("{what}: not a warpgroup MMA") };
+        let MmaOp::Sm90_Hopper(kind) = mma.atom().op() else { panic!("{what}: not a warpgroup MMA") };
         assert_eq!(alias.atom().op(), mma.atom().op());
         assert_eq!(kind.ptx(), format!("wgmma.mma_async.sync.aligned.{ptx}"), "{what}");
         assert_eq!(kind.a_regs, src == rmem, "{what}");
@@ -143,7 +143,8 @@ fn trivial_tiled_mma_matches_the_gmma_layouts() {
 #[test]
 fn parameters_are_checked() {
     use DType::*;
-    let (k, mn, smem, rmem) = (OperandMajorMode::K, OperandMajorMode::MN, OperandSource::SMEM, OperandSource::RMEM);
+    let (k, mn, smem, rmem) =
+        (MN_Major_Or_K_Major::K_Major, MN_Major_Or_K_Major::MN_Major, OperandSource::SMEM, OperandSource::RMEM);
     // FP8 and INT8 operands are K-major.
     expect_panic(
         || {
@@ -254,8 +255,8 @@ fn rs_small(after_fence: impl FnOnce(&Tensor<F16>) + 'static) -> Kernel {
     build("rs_small", move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 16), (16, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((8, 16), (16, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((64, 8), (8, 1)));
-        let k = OperandMajorMode::K;
+        let c = global_parameter_tensor::<f32>("c", Layout::new((64, 8), (8, 1)));
+        let k = MN_Major_Or_K_Major::K_Major;
         let mma =
             make_trivial_tiled_mma(DType::F16, DType::F16, k, k, DType::F32, (1, 1, 1), (64, 8), OperandSource::RMEM);
         let sa = make_smem_tensor_aligned::<F16>(Layout::new((64, 16), (16, 1)), 128);
@@ -268,12 +269,12 @@ fn rs_small(after_fence: impl FnOnce(&Tensor<F16>) + 'static) -> Kernel {
         sb.store((t % 8, t / 8), b.load((t % 8, t / 8)));
         fence_view_async_shared();
         sync_threads();
-        let thr = mma.get_slice(t);
-        let fa = thr.partition_fragment_a::<F16, _>(&sa);
+        let thr = mma.create_mma_thread_view(t);
+        let fa = thr.create_fragment_tensor_for_a::<F16, _>(&sa);
         let ldsm = make_tiled_copy_a(&make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false }), &mma);
-        copy(&ldsm, &ldsm.get_slice(t).partition_s(&sa), &ldsm.retile(&fa));
-        let tcrb = mma.make_fragment_b(&thr.partition_b(&sb));
-        let tcgc = thr.partition_c(&c);
+        copy(&ldsm, &ldsm.copy_thread_view(t).create_source_view_for_thread(&sa), &ldsm.retile(&fa));
+        let tcrb = mma.make_fragment_b(&thr.create_thread_view_b(&sb));
+        let tcgc = thr.create_thread_view_c(&c);
         let acc = mma.make_fragment_c::<f32>(&tcgc);
         warpgroup::fence();
         after_fence(&fa);
@@ -403,8 +404,8 @@ fn partial_last_warpgroup() {
             let body = move || {
                 let a = param_tensor_aligned::<F16>("a", Layout::new((64, 16), (16, 1)), 16);
                 let b = param_tensor_aligned::<F16>("b", Layout::new((8, 16), (16, 1)), 16);
-                let c = param_tensor::<f32>("c", Layout::new((64, 8), (8, 1)));
-                let k = OperandMajorMode::K;
+                let c = global_parameter_tensor::<f32>("c", Layout::new((64, 8), (8, 1)));
+                let k = MN_Major_Or_K_Major::K_Major;
                 let mma = make_trivial_tiled_mma(
                     DType::F16,
                     DType::F16,
@@ -432,9 +433,12 @@ fn partial_last_warpgroup() {
             fence_view_async_shared();
             sync_threads();
             let work = || {
-                let thr = mma.get_slice(t % 128);
-                let (fa, fb) = (mma.make_fragment_a(&thr.partition_a(&sa)), mma.make_fragment_b(&thr.partition_b(&sb)));
-                let tcgc = thr.partition_c(&c);
+                let thr = mma.create_mma_thread_view(t % 128);
+                let (fa, fb) = (
+                    mma.make_fragment_a(&thr.create_thread_view_a(&sa)),
+                    mma.make_fragment_b(&thr.create_thread_view_b(&sb)),
+                );
+                let tcgc = thr.create_thread_view_c(&c);
                 let acc = mma.make_fragment_c::<f32>(&tcgc);
                 warpgroup::fence();
                 gemm(&mma, &acc, &fa, &fb, &acc);

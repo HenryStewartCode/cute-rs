@@ -28,7 +28,7 @@ impl AsTiledMma for MmaAtom {
 }
 
 fn is_block_scaled(atom: &MmaAtom) -> bool {
-    matches!(atom.op(), MmaOp::Sm120(_) | MmaOp::Sm100(crate::ir::UmmaKind { scale: Some(_), .. }))
+    matches!(atom.op(), MmaOp::Sm120_Blackwell(_) | MmaOp::Sm100_Blackwell(crate::ir::UmmaKind { scale: Some(_), .. }))
 }
 
 /// `t` with trailing size-1 modes up to rank 3: `(MMA, REST_M, REST_K)`.

@@ -103,9 +103,9 @@ fn ld_red_kernel(
 ) -> Kernel {
     let ld = ld.into();
     Kernel::builder(name).block_dim([32, 1, 1]).target(Arch::Sm110a).build(move || {
-        let input = param_tensor::<f32>("input", Layout::col_major(32 * cols));
-        let data = param_tensor::<f32>("data", Layout::col_major(32 * regs));
-        let red = param_tensor::<f32>("red", Layout::col_major(32));
+        let input = global_parameter_tensor::<f32>("input", Layout::col_major(32 * cols));
+        let data = global_parameter_tensor::<f32>("data", Layout::col_major(32 * regs));
+        let red = global_parameter_tensor::<f32>("red", Layout::col_major(32));
         let slot = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
         if_(warp_idx().eq(0), || alloc_tmem(64, &slot, None, Arch::Sm100a));
@@ -235,8 +235,8 @@ fn ld_red_reduction_is_pending_until_the_wait() {
 #[test]
 fn a_pending_load_register_passed_on_lands_with_the_load() {
     let kernel = Kernel::builder("ld_pending_carried").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
-        let input = param_tensor::<u32>("input", Layout::col_major(32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let input = global_parameter_tensor::<u32>("input", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let slot = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
         if_(warp_idx().eq(0), || alloc_tmem(32, &slot, None, Arch::Sm100a));
@@ -453,10 +453,10 @@ fn operands() -> (Vec<f32>, Vec<f32>, Vec<f32>) {
 /// setting (10 variants; fma has no `none`) into `out[variant][thread][element]`.
 fn f32x2_kernel(op: Arith) -> Kernel {
     Kernel::builder("packed_f32x2").block_dim([T as u32, 1, 1]).target(Arch::Sm100a).build(move || {
-        let a = param_tensor::<f32>("a", Layout::col_major(2 * T));
-        let b = param_tensor::<f32>("b", Layout::col_major(2 * T));
-        let c = param_tensor::<f32>("c", Layout::col_major(2 * T));
-        let out = param_tensor::<f32>("out", Layout::col_major(10 * 2 * T));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(2 * T));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(2 * T));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(2 * T));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(10 * 2 * T));
         let t = thread_idx().x * 2;
         let pair = |x: &Tensor<f32>| (x.load(t), x.load(t + 1));
         let mut variant = 0;
@@ -535,7 +535,7 @@ fn packed_f32x2_mlir_and_deprecated_exp() {
     // exp_packed_f32x2: a multiplication by log2(e) and two fast exp2s.
     #[allow(deprecated)]
     let exp = Kernel::build("exp_pair", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
         let t = thread_idx().x * 2;
         let (a, b) = exp_packed_f32x2((x.load(t), x.load(t + 1)));
         x.store(t, a);
@@ -559,7 +559,7 @@ fn packed_f32x2_needs_sm100_and_fma_needs_a_rounding_mode() {
     assert!(e.contains("f32x2"), "{e}");
     let panic = std::panic::catch_unwind(|| {
         Kernel::build("fma_no_rounding", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(64));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
             let p = (x.load(0), x.load(1));
             let _ = fma_packed_f32x2(p, p, p, PackedF32Options::no_rounding());
         })
@@ -676,9 +676,9 @@ fn ref_to_half(a: f32, b: f32, sub: bool, h: Half) -> u16 {
 
 fn to_half_kernel() -> Kernel {
     Kernel::builder("mixed_to_half").block_dim([T as u32, 1, 1]).target(Arch::Sm107f).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(2 * T));
-        let b = param_tensor::<f32>("b", Layout::col_major(2 * T));
-        let out = param_tensor::<i32>("out", Layout::col_major(4 * T));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(2 * T));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(2 * T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4 * T));
         let t = thread_idx().x;
         let (i, j) = (t * 2, t * 2 + 1);
         let (x, y) = ((a.load(i), a.load(j)), (b.load(i), b.load(j)));
@@ -744,10 +744,10 @@ fn mixed_packed_to_half_does_not_round_twice() {
 /// Float16 and BFloat16, in the four directions and with none.
 fn from_half_kernel() -> Kernel {
     Kernel::builder("mixed_from_half").block_dim([T as u32, 1, 1]).target(Arch::Sm107f).build(|| {
-        let ha = param_tensor::<i32>("ha", Layout::col_major(T));
-        let b = param_tensor::<f32>("b", Layout::col_major(2 * T));
-        let c = param_tensor::<f32>("c", Layout::col_major(2 * T));
-        let out = param_tensor::<f32>("out", Layout::col_major(28 * 2 * T));
+        let ha = global_parameter_tensor::<i32>("ha", Layout::col_major(T));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(2 * T));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(2 * T));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(28 * 2 * T));
         let t = thread_idx().x;
         let (i, j) = (t * 2, t * 2 + 1);
         let (y, z) = ((b.load(i), b.load(j)), (c.load(i), c.load(j)));
@@ -862,8 +862,8 @@ fn ref_ue5m3(x: f32) -> u8 {
 
 fn ue5m3_kernel() -> Kernel {
     Kernel::builder("cvt_ue5m3").block_dim([T as u32, 1, 1]).target(Arch::Sm107f).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(4 * T));
-        let out = param_tensor::<u8>("out", Layout::col_major(4 * T));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(4 * T));
+        let out = global_parameter_tensor::<u8>("out", Layout::col_major(4 * T));
         let t = thread_idx().x * 4;
         let src = [0, 1, 2, 3].map(|k| x.load(t + k));
         let q = cvt_f32x4_to_fnv8e5m3x4(src);

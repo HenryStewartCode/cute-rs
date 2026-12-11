@@ -25,8 +25,8 @@ const COLS: usize = 2;
 pub fn autovec_max_alignment() -> Case {
     let kernel = Kernel::builder("autovec_max_alignment").block_dim([THREADS as u32, 1, 1]).build(|| {
         let m = param_extent("m", 4);
-        let x = param_tensor::<f32>("x", Layout::col_major((m, COLS)));
-        let y = param_tensor::<f32>("y", Layout::col_major((m, COLS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((m, COLS)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((m, COLS)));
         let t = thread_idx().x;
         let tile = |g: &Tensor<f32>| local_tile(g, (ROWS, COLS), (t, 0));
         assert_eq!(tile(&x).layout().max_alignment(), 4);
@@ -60,7 +60,7 @@ pub fn make_tensor_forms() -> Case {
     const N: usize = 32;
     let kernel = Kernel::builder("make_tensor_forms").block_dim([N as u32, 1, 1]).build(|| {
         let x = param_ptr::<i32>("x");
-        let out = param_tensor::<i32>("out", Layout::col_major((FORMS, N)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((FORMS, N)));
         let t = thread_idx().x;
         // A shape: (8, 4) column-major over x.
         let by_shape = make_tensor(&x, (8, 4));
@@ -105,9 +105,9 @@ pub const GATHER: usize = 16;
 /// offsets.
 pub fn fn_composed_gather() -> Case {
     let kernel = Kernel::builder("fn_composed_gather").block_dim([GATHER as u32, 1, 1]).build(|| {
-        let offsets = param_tensor::<i32>("offsets", Layout::col_major(GATHER));
-        let data = param_tensor::<i32>("data", Layout::col_major(256));
-        let out = param_tensor::<i32>("out", Layout::col_major((GATHER, 2)));
+        let offsets = global_parameter_tensor::<i32>("offsets", Layout::col_major(GATHER));
+        let data = global_parameter_tensor::<i32>("data", Layout::col_major(256));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((GATHER, 2)));
         // Keep the indices in 0..256.
         let inner = |c: Coord| -> Int32 { offsets.load(c) & 255 };
         let gather = make_composed_layout_fn(inner, 0, make_layout(GATHER, 1));

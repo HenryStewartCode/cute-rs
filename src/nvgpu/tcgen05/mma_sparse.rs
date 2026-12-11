@@ -51,10 +51,10 @@
 //! metadata TMEM layout `tmem_e_frg` is written for 128 rows per CTA), A in
 //! shared memory.
 
-use super::mma::{CtaGroup, OperandSource};
+use super::mma::{MmaNumberOfBlocksInvolved, TMEM_or_SMEM};
 use crate::atom::mma::{MmaAtom, MmaOp, SparseMetadataFormat};
 use crate::ir::{DType, UmmaDataKind, UmmaKind};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::warpgroup::InstructionShape;
 
 /// The checks of both sparse MMAs, and their instruction.
@@ -65,9 +65,9 @@ fn sparse_kind(
     ab: DType,
     acc: DType,
     instruction_shape: impl InstructionShape,
-    cta_group: CtaGroup,
-    a_src: OperandSource,
-    (a_major_mode, b_major_mode): (OperandMajorMode, OperandMajorMode),
+    cta_group: MmaNumberOfBlocksInvolved,
+    a_src: TMEM_or_SMEM,
+    (a_major_mode, b_major_mode): (MN_Major_Or_K_Major, MN_Major_Or_K_Major),
 ) -> UmmaKind {
     let (m, n, k) = instruction_shape.mnk();
     let want_k = 2 * kind.k();
@@ -77,16 +77,16 @@ fn sparse_kind(
         "cute: tcgen05.{name}: the instruction shape's K is {got}; this sparse MMA has K = {want_k} (A stores half)"
     );
     assert!(
-        a_src == OperandSource::SMEM,
-        "cute: tcgen05.{name}: a_src=OperandSource.TMEM: the sparse MMAs read A from shared memory \
-         (OperandSource.SMEM)"
+        a_src == TMEM_or_SMEM::SMEM,
+        "cute: tcgen05.{name}: a_src=TMEM_or_SMEM.TMEM: the sparse MMAs read A from shared memory \
+         (TMEM_or_SMEM.SMEM)"
     );
-    let pair = cta_group == CtaGroup::TWO;
+    let pair = cta_group == MmaNumberOfBlocksInvolved::TWO;
     let want_m = if pair { 256 } else { 128 };
     assert!(
         m == want_m,
         "cute: tcgen05.{name}: the instruction shape's M is {m}; cute-rs models sparse MMAs with 128 rows per CTA: M = \
-         128 with CtaGroup.ONE, 256 with CtaGroup.TWO"
+         128 with MmaNumberOfBlocksInvolved.ONE, 256 with MmaNumberOfBlocksInvolved.TWO"
     );
     super::mma::check_instruction_shape(name, (m, n), cta_group, ab, b_major_mode);
     // The 8-bit forms step N by 16 (32 for a pair) at M = 128 (256).
@@ -105,8 +105,8 @@ fn sparse_kind(
         a: ab,
         b: ab,
         acc,
-        trans_a: a_major_mode == OperandMajorMode::MN,
-        trans_b: b_major_mode == OperandMajorMode::MN,
+        trans_a: a_major_mode == MN_Major_Or_K_Major::MN_Major,
+        trans_b: b_major_mode == MN_Major_Or_K_Major::MN_Major,
         two_cta: pair,
         a_tmem: false,
         scale: None,
@@ -133,21 +133,21 @@ macro_rules! sparse_accessors {
                 self.kind.shape_mnk()
             }
 
-            pub fn cta_group(&self) -> CtaGroup {
-                if self.kind.two_cta { CtaGroup::TWO } else { CtaGroup::ONE }
+            pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+                if self.kind.two_cta { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
             }
 
             /// Always shared memory.
-            pub fn a_src(&self) -> OperandSource {
-                OperandSource::SMEM
+            pub fn a_src(&self) -> TMEM_or_SMEM {
+                TMEM_or_SMEM::SMEM
             }
 
-            pub fn a_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_a { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn a_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_a { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
-            pub fn b_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_b { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn b_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_b { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
             /// CuTe DSL's `sparse_metadata_format`.
@@ -163,7 +163,7 @@ macro_rules! sparse_accessors {
 
         impl From<$t> for MmaOp {
             fn from(op: $t) -> MmaOp {
-                MmaOp::Sm100(op.kind)
+                MmaOp::Sm100_Blackwell(op.kind)
             }
         }
 
@@ -197,10 +197,10 @@ impl MmaF16BF16SparseOp {
         ab_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
         sparse_metadata_format: SparseMetadataFormat,
     ) -> MmaF16BF16SparseOp {
         let name = "MmaF16BF16SparseOp";
@@ -251,10 +251,10 @@ impl MmaFP8SparseOp {
         ab_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
         sparse_metadata_format: SparseMetadataFormat,
     ) -> MmaFP8SparseOp {
         let name = "MmaFP8SparseOp";
@@ -285,18 +285,38 @@ sparse_accessors!(MmaFP8SparseOp);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use OperandMajorMode::K;
+    use MN_Major_Or_K_Major::K_Major;
 
     #[test]
     fn sparse_descriptors() {
-        let (s, tid) = (OperandSource::SMEM, SparseMetadataFormat::Tid);
+        let (s, tid) = (TMEM_or_SMEM::SMEM, SparseMetadataFormat::Tid);
         // F16 -> F32, 128 x 64: the sparse flag (bit 2), K = 32.
-        let f = MmaF16BF16SparseOp::new(DType::F16, DType::F32, (128, 64), CtaGroup::ONE, s, K, K, tid).kind();
+        let f = MmaF16BF16SparseOp::new(
+            DType::F16,
+            DType::F32,
+            (128, 64),
+            MmaNumberOfBlocksInvolved::ONE,
+            s,
+            K_Major,
+            K_Major,
+            tid,
+        )
+        .kind();
         assert_eq!((f.k(), f.a_k()), (32, 16));
         assert_eq!(f.idesc(), 1 << 2 | 1 << 4 | 8 << 17 | 8 << 24);
         assert_eq!(f.ptx(), "tcgen05.mma.sp.cta_group::1.kind::f16");
         // E5M2 -> F16 on a pair, 256 x 128: K = 64.
-        let e = MmaFP8SparseOp::new(DType::F8E5M2, DType::F16, (256, 128), CtaGroup::TWO, s, K, K, tid).kind();
+        let e = MmaFP8SparseOp::new(
+            DType::F8E5M2,
+            DType::F16,
+            (256, 128),
+            MmaNumberOfBlocksInvolved::TWO,
+            s,
+            K_Major,
+            K_Major,
+            tid,
+        )
+        .kind();
         assert_eq!((e.k(), e.a_k()), (64, 32));
         assert_eq!(e.idesc(), 1 << 2 | 1 << 7 | 1 << 10 | 16 << 17 | 16 << 24);
         assert_eq!(e.ptx(), "tcgen05.mma.sp.cta_group::2.kind::f8f6f4");

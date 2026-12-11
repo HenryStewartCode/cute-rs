@@ -32,7 +32,7 @@ use cute_rs::cpasync;
 use cute_rs::memory::SmemPartition;
 use cute_rs::pipeline::{Agent, CooperativeGroup, PipelineTmaStore};
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{Pack, Repetition, SmemLayoutAtomKind};
+use cute_rs::tcgen05::{MmaSharedMemoryLayoutPattern, Pack, Repetition};
 use cute_rs::utils::compute_epilogue_tile_shape;
 use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue, epilogue_tma_store};
 use cute_rs::utils::sm100::{
@@ -184,7 +184,7 @@ fn smem_store_choice_matches_the_c_plus_plus_builder() {
 #[test]
 fn epilogue_smem_layouts() {
     use LayoutEnum::{COL_MAJOR as M, ROW_MAJOR as N};
-    use SmemLayoutAtomKind::*;
+    use MmaSharedMemoryLayoutPattern::*;
     let e = tile(128, 32);
     // N-major: the N extent (32) in bits: 512 for 16-bit, 1024 for 32-bit.
     assert_eq!(get_smem_layout_atom_epi(N, DType::F16, &e), K_SW64);
@@ -196,7 +196,7 @@ fn epilogue_smem_layouts() {
     assert_eq!(get_smem_layout_atom_epi(M, DType::F32, &e), MN_SW128_32B);
     assert_eq!(get_smem_layout_atom_epi(M, DType::I8, &e), MN_SW128);
     assert_eq!(get_smem_layout_atom_epi(N, DType::F16, &tile(64, 64)), K_SW128);
-    assert_eq!(get_smem_layout_atom_epi(N, DType::F16, &tile(128, 8)), K_INTER);
+    assert_eq!(get_smem_layout_atom_epi(N, DType::F16, &tile(128, 8)), K_NO_SW_INTERLEAVED);
     // The warps' slices along N are apart in the layout tiler, so only a warp's share counts.
     let epi = compute_epilogue_tile_shape(&[64, 256, 64], true, LayoutEnum::ROW_MAJOR, DType::F16, None, None, None);
     assert_eq!(get_smem_layout_atom_epi(N, DType::F16, &epi), K_SW64);
@@ -401,7 +401,7 @@ fn build_drain<D: HostD>(cfg: Fp16GemmConfig, case: Case, num_c_stage: usize) ->
             // (bM, bN, RestM, RestN)
             let g_c = local_tile(&c.tma_tensor, (tm, tn), (.., ..));
             // (MMA, MMA_M, MMA_N, RestM, RestN)
-            let t_cg_c = ctx.thr_mma.partition_c(&g_c);
+            let t_cg_c = ctx.thr_mma.create_thread_view_c(&g_c);
             let s_c = ctx.smem.allocate_tensor::<D>(
                 c.smem_layout.clone().expect("a TMA store's layout"),
                 1024,
@@ -431,9 +431,9 @@ fn build_drain<D: HostD>(cfg: Fp16GemmConfig, case: Case, num_c_stage: usize) ->
             if_(ctx.warp_idx.eq(c.cfg.epilogue_warp_id[0] as i32), || c_pipeline.producer_tail());
         } else {
             let g_c = local_tile(&c.c, (tm, tn), (.., ..));
-            let t_cg_c = ctx.thr_mma.partition_c(&g_c);
+            let t_cg_c = ctx.thr_mma.create_thread_view_c(&g_c);
             let cc = local_tile(&c.tma_tensor, (tm, tn), (.., ..));
-            let t_cc_c = ctx.thr_mma.partition_c(&cc);
+            let t_cc_c = ctx.thr_mma.create_thread_view_c(&cc);
             epilogue::<f32, D, _>(
                 &c.cfg,
                 ctx.tidx,

@@ -24,11 +24,11 @@ const T: usize = 8;
 /// `k_blocks` k-blocks of 8.
 pub fn gemm(m: usize, n: usize, k: usize, k_blocks: usize) -> Kernel {
     Kernel::builder("gemm").block_dim([T as u32, T as u32, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::row_major((m, k)));
-        let b = param_tensor::<f32>("b", Layout::row_major((k, n)));
-        let c = param_tensor::<f32>("c", Layout::row_major((m, n)));
-        let s_a = make_smem_tensor::<f32>(Layout::row_major((T, T)));
-        let s_b = make_smem_tensor::<f32>(Layout::row_major((T, T)));
+        let a = global_parameter_tensor::<f32>("a", Layout::row_major((m, k)));
+        let b = global_parameter_tensor::<f32>("b", Layout::row_major((k, n)));
+        let c = global_parameter_tensor::<f32>("c", Layout::row_major((m, n)));
+        let s_a = make_shared_memory_tensor::<f32>(Layout::row_major((T, T)));
+        let s_b = make_shared_memory_tensor::<f32>(Layout::row_major((T, T)));
         let (tx, ty) = (thread_idx().x, thread_idx().y);
         let row = block_idx().y * T as i32 + ty;
         let col = block_idx().x * T as i32 + tx;

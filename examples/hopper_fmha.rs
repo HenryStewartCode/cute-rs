@@ -378,8 +378,8 @@ impl HopperFusedMultiHeadAttentionForward {
         sm90::make_trivial_tiled_mma(
             self.q_dtype,
             self.q_dtype,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             self.qk_acc_dtype,
             (1, 1, 1),
             (self.qk_mma_tiler.0, self.qk_mma_tiler.1),
@@ -393,8 +393,8 @@ impl HopperFusedMultiHeadAttentionForward {
         sm90::make_trivial_tiled_mma(
             self.q_dtype,
             self.q_dtype,
-            OperandMajorMode::K,
-            OperandMajorMode::MN,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::MN_Major,
             self.pv_acc_dtype,
             (1, 1, 1),
             (self.pv_mma_tiler.0, self.pv_mma_tiler.1),
@@ -504,7 +504,7 @@ impl HopperFusedMultiHeadAttentionForward {
                 let v = param_tensor_aligned::<T>("v", v_layout, 16);
                 let o = param_tensor_aligned::<O>("o", q_layout, 16);
                 // lse: (s_q, h, b) of the (b, h, s_q) buffer.
-                let lse = param_tensor::<f32>(
+                let lse = global_parameter_tensor::<f32>(
                     "lse",
                     Layout::new(
                         (sqi.clone(), hq.clone(), bi.clone()),
@@ -720,8 +720,8 @@ impl HopperFusedMultiHeadAttentionForward {
             make_tensor(&ptr, a.o_smem_layout_staged.clone())
         };
 
-        let qk_thr_mma = a.qk_tiled_mma.get_slice(tidx % wg_threads);
-        let pv_thr_mma = a.pv_tiled_mma.get_slice(tidx % wg_threads);
+        let qk_thr_mma = a.qk_tiled_mma.create_mma_thread_view(tidx % wg_threads);
+        let pv_thr_mma = a.pv_tiled_mma.create_mma_thread_view(tidx % wg_threads);
 
         // Fence the mbarrier init and finish the shared-memory set-up.
         pipeline_init_arrive(None, true);
@@ -850,11 +850,11 @@ impl HopperFusedMultiHeadAttentionForward {
             let wg = warp_group_idx - 1;
 
             // Mainloop setup QK and PV
-            let t_ss_q = qk_thr_mma.partition_a(&s_q);
-            let t_ss_k = qk_thr_mma.partition_b(&s_k);
+            let t_ss_q = qk_thr_mma.create_thread_view_a(&s_q);
+            let t_ss_k = qk_thr_mma.create_thread_view_b(&s_k);
             let t_sr_q = a.qk_tiled_mma.make_fragment_a(&t_ss_q);
             let t_sr_k = a.qk_tiled_mma.make_fragment_b(&t_ss_k);
-            let t_os_v = pv_thr_mma.partition_b(&s_v);
+            let t_os_v = pv_thr_mma.create_thread_view_b(&s_v);
             let t_or_v = a.pv_tiled_mma.make_fragment_b(&t_os_v);
             let num_k_blocks_qk = static_usize(size(&t_sr_q, &[2]));
             let num_k_blocks_pv = static_usize(size(&t_or_v, &[2]));
@@ -1203,8 +1203,9 @@ impl HopperFusedMultiHeadAttentionForward {
     /// accumulator's values converted to the input type, in the same order
     /// (a k-block of 16 columns is 8 consecutive values: `v0 + 2 v1 + 4 v2`
     /// with `v2` the 8-column group).
-    fn make_acc_into_op<T: Numeric>(&self, acc: &Tensor<f32>, pv_thr: &ThrMma) -> Tensor<T> {
-        let p = pv_thr.partition_fragment_a::<T, _>(&make_identity_tensor((self.qk_mma_tiler.0, self.qk_mma_tiler.1)));
+    fn make_acc_into_op<T: Numeric>(&self, acc: &Tensor<f32>, pv_thr: &MmaThreadView) -> Tensor<T> {
+        let p = pv_thr
+            .create_fragment_tensor_for_a::<T, _>(&make_identity_tensor((self.qk_mma_tiler.0, self.qk_mma_tiler.1)));
         assert_eq!(p.size(), acc.size(), "the P fragment is as large as the scores' accumulator");
         for i in 0..acc.size() {
             p.store(i, acc.load(i).to::<T>());
@@ -1270,12 +1271,12 @@ impl HopperFusedMultiHeadAttentionForward {
         let tiled_copy_o_atom = make_tiled_copy_c_atom(&copy_atom_o, pv_tiled_mma);
         let tiled_copy_r2s = make_tiled_copy_s(&copy_atom_r2s, &tiled_copy_o_atom);
 
-        let thr_copy_r2s = tiled_copy_r2s.get_slice(tidx % self.num_threads_per_warp_group as i32);
-        let t_rs_sd = thr_copy_r2s.partition_d(s_o);
+        let thr_copy_r2s = tiled_copy_r2s.copy_thread_view(tidx % self.num_threads_per_warp_group as i32);
+        let t_rs_sd = thr_copy_r2s.create_destination_view_for_thread(s_o);
         let t_rs_racc = tiled_copy_r2s.retile(acc_pv);
 
         // Allocate D registers.
-        let rd_shape = thr_copy_r2s.partition_s(s_o).shape().clone();
+        let rd_shape = thr_copy_r2s.create_source_view_for_thread(s_o).shape().clone();
         let t_rs_rd_shape: Shape = Tree::Branch((0..3).map(|i| rd_shape.mode(i).clone()).collect());
         let t_rs_rd = make_fragment::<f32>(t_rs_rd_shape.clone());
         let size_t_rs_rd = t_rs_rd.size();
@@ -1353,9 +1354,9 @@ fn gemm_zero_acc<A: Numeric, B: Numeric>(
 
 /// The `(row, column)` of each element of this thread's accumulator
 /// partition of a `(rows, cols)` tile, as the MMA's C layout places them.
-fn thread_coords(thr: &ThrMma, rows: usize, cols: usize) -> Vec<(Int32, Int32)> {
+fn thread_coords(thr: &MmaThreadView, rows: usize, cols: usize) -> Vec<(Int32, Int32)> {
     let ident = make_identity_tensor((rows, cols));
-    let part = thr.partition_c(&ident);
+    let part = thr.create_thread_view_c(&ident);
     (0..part.size())
         .map(|i| {
             let c = part.coord(i);

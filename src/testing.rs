@@ -84,7 +84,8 @@ impl DeviceAssertions {
     /// [`RuntimeAssertion::kernel_arg`] for it.
     #[track_caller]
     pub fn param(name: &str, spec: AssertionSpec) -> DeviceAssertions {
-        let flags = (!spec.disable).then(|| crate::param_tensor::<bool>(name, Layout::col_major(spec.num_assertions)));
+        let flags = (!spec.disable)
+            .then(|| crate::global_parameter_tensor::<bool>(name, Layout::col_major(spec.num_assertions)));
         DeviceAssertions { param: name.to_string(), spec, flags }
     }
 

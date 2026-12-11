@@ -67,7 +67,7 @@ pub fn build(stages: usize, arch: Arch) -> Kernel {
         let tile = TILE as i32;
 
         // Step 1: the shared-memory stages and the two mbarrier arrays.
-        let smem_buf = make_smem_tensor::<f32>(Layout::col_major(stages * TILE));
+        let smem_buf = make_shared_memory_tensor::<f32>(Layout::col_major(stages * TILE));
         let mbar = alloc_smem::<u64>(2 * stages, 8);
         let full_bar = |s: Int32| mbar.offset(s);
         let empty_bar = |s: Int32| mbar.offset(s + stages as i32);

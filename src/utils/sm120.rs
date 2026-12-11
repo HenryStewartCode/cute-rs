@@ -27,7 +27,7 @@
 //! value per K element of the instruction.
 
 use crate::atom::copy::{CopyAtom, CopyOp, make_copy_atom};
-use crate::atom::mma::{MmaOp, Operand, ThrMma, TiledMma};
+use crate::atom::mma::{MmaOp, MmaThreadView, Operand, TiledMma};
 use crate::ir::DType;
 use crate::layout::Layout;
 use crate::tensor::{Tensor, make_fragment_like};
@@ -57,7 +57,7 @@ pub fn get_permutation_mnk(
 
 fn sm120_kind(tiled_mma: &TiledMma, what: &str) -> usize {
     match tiled_mma.atom().op() {
-        MmaOp::Sm120(kind) => kind.shape_mnk().2,
+        MmaOp::Sm120_Blackwell(kind) => kind.shape_mnk().2,
         op => panic!("cute: {what}: {op:?} is not an SM120 block-scaled warp MMA"),
     }
 }
@@ -101,7 +101,7 @@ pub fn thrfrg_sfb(sfb: &Layout, tiled_mma: &TiledMma) -> Layout {
 /// afterwards), keeping the stride-0 repeats so that it holds one register
 /// per scale. It is what [`gemm`](crate::gemm) takes with A, `(&a, &sfa)`.
 #[track_caller]
-pub fn partition_fragment_sfa<S: Numeric>(sfa: &Tensor<S>, thr_mma: &ThrMma) -> Tensor<S> {
+pub fn partition_fragment_sfa<S: Numeric>(sfa: &Tensor<S>, thr_mma: &MmaThreadView) -> Tensor<S> {
     let l = thrfrg_sfa(sfa.layout(), thr_mma.tiled_mma());
     make_fragment_like::<S, S>(&group_rest(thr_mma.slice_thrfrg(sfa, l, Operand::A)))
 }
@@ -110,7 +110,7 @@ pub fn partition_fragment_sfa<S: Numeric>(sfa: &Tensor<S>, thr_mma: &ThrMma) -> 
 /// [`partition_fragment_sfa`] for the `(N, K)` scale factors of B,
 /// `(MMA_SF, MMA_N, MMA_K)`.
 #[track_caller]
-pub fn partition_fragment_sfb<S: Numeric>(sfb: &Tensor<S>, thr_mma: &ThrMma) -> Tensor<S> {
+pub fn partition_fragment_sfb<S: Numeric>(sfb: &Tensor<S>, thr_mma: &MmaThreadView) -> Tensor<S> {
     let l = thrfrg_sfb(sfb.layout(), thr_mma.tiled_mma());
     make_fragment_like::<S, S>(&group_rest(thr_mma.slice_thrfrg(sfb, l, Operand::B)))
 }
@@ -119,14 +119,14 @@ pub fn partition_fragment_sfb<S: Numeric>(sfb: &Tensor<S>, thr_mma: &ThrMma) -> 
 /// say), shaped as [`partition_fragment_sfa`]'s fragment: the source of a
 /// per-element copy into it.
 #[track_caller]
-pub fn partition_sfa<S>(sfa: &Tensor<S>, thr_mma: &ThrMma) -> Tensor<S> {
+pub fn partition_sfa<S>(sfa: &Tensor<S>, thr_mma: &MmaThreadView) -> Tensor<S> {
     let l = thrfrg_sfa(sfa.layout(), thr_mma.tiled_mma());
     group_rest(thr_mma.slice_thrfrg(sfa, l, Operand::A))
 }
 
 /// As [`partition_sfa`] for the `(N, K)` scale factors of B.
 #[track_caller]
-pub fn partition_sfb<S>(sfb: &Tensor<S>, thr_mma: &ThrMma) -> Tensor<S> {
+pub fn partition_sfb<S>(sfb: &Tensor<S>, thr_mma: &MmaThreadView) -> Tensor<S> {
     let l = thrfrg_sfb(sfb.layout(), thr_mma.tiled_mma());
     group_rest(thr_mma.slice_thrfrg(sfb, l, Operand::B))
 }

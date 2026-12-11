@@ -45,8 +45,8 @@ pub fn build(num_entries: usize, num_warps: u32, unroll: u32, iket: Option<IketO
     }
     options.build(move || {
         let n = num_entries as i32;
-        let source = param_tensor::<i16>("source_tensor", Layout::col_major(num_entries));
-        let destination = param_tensor::<i16>("destination_tensor", Layout::col_major(num_entries));
+        let source = global_parameter_tensor::<i16>("source_tensor", Layout::col_major(num_entries));
+        let destination = global_parameter_tensor::<i16>("destination_tensor", Layout::col_major(num_entries));
 
         // Resource construction: the source value flows straight to the
         // destination, so neither resource needs a pipeline.

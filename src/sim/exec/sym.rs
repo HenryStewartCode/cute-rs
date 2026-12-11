@@ -1605,7 +1605,7 @@ impl<'a> Machine<'a> {
         &self,
         s: &mut SymState,
         active: &[usize],
-        kind: MmaKind,
+        kind: PreHopperMmaKind,
         d: &[ValueId],
         a: &[ValueId],
         b: &[ValueId],
@@ -1754,7 +1754,7 @@ impl<'a> Machine<'a> {
             s.refuse(inst.loc, why);
             return;
         }
-        use crate::nvgpu::OperandMajorMode;
+        use crate::nvgpu::MN_Major_Or_K_Major;
         use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaOperandMap};
         let issuers: Vec<usize> = if kind.prims.thread_issue {
             active.to_vec()
@@ -1770,7 +1770,7 @@ impl<'a> Machine<'a> {
             kind.b.cute_name()
         );
         let enc = if kind.sm107.is_some() { UmmaDescEncoding::Sm107 } else { UmmaDescEncoding::Sm100 };
-        let major = |t: bool| if t { OperandMajorMode::MN } else { OperandMajorMode::K };
+        let major = |t: bool| if t { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
         let acc_bytes = kind.acc.bytes();
         // Cells this hook wrote (by an earlier issuer of the same step), whose concrete
         // bits are not yet the new ones.
@@ -2010,7 +2010,7 @@ impl<'a> Machine<'a> {
         taddr: ValueId,
         desc: ValueId,
     ) {
-        use crate::nvgpu::OperandMajorMode;
+        use crate::nvgpu::MN_Major_Or_K_Major;
         use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaOperandMap};
         let words = shape.row_bits() / 32;
         for (base, _) in self.warps_of(active) {
@@ -2019,7 +2019,8 @@ impl<'a> Machine<'a> {
             let addr = self.get(taddr, base) as u32;
             let (lane0, col0) = ((addr >> 16) as usize, (addr & 0xffff) as usize);
             let d = self.get(desc, base);
-            let Ok(map) = UmmaOperandMap::new(d, UmmaDescEncoding::Sm100, OperandMajorMode::K, 32, shape.rows(), words)
+            let Ok(map) =
+                UmmaOperandMap::new(d, UmmaDescEncoding::Sm100, MN_Major_Or_K_Major::K_Major, 32, shape.rows(), words)
             else {
                 continue;
             };

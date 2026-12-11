@@ -29,7 +29,7 @@ pub mod sm100 {
 use crate::ir::DType;
 use crate::layout::Layout;
 use crate::numeric::{NarrowRounding, encode};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::params::HostTensor;
 use crate::sim::KernelArg;
 use crate::testing::CantImplement;
@@ -85,7 +85,7 @@ pub struct GemmTensor {
     /// `(MN, K, L)` with the strides of the majorness.
     pub layout: Layout,
     pub dtype: DType,
-    pub major: OperandMajorMode,
+    pub major: MN_Major_Or_K_Major,
     shape: (usize, usize, usize),
     values: Vec<f32>,
 }
@@ -122,17 +122,17 @@ impl GemmTensor {
     /// dynamic (CuTe DSL's `get_gemm_tensor`): mode 1 for K-major, mode 0
     /// for MN-major. An FP4 operand is a `u8` tensor.
     pub fn host_tensor(&self) -> HostTensor {
-        let leading = if self.major == OperandMajorMode::K { 1 } else { 0 };
+        let leading = if self.major == MN_Major_Or_K_Major::K_Major { 1 } else { 0 };
         HostTensor::new(self.data.clone(), self.layout.clone())
             .mark_layout_dynamic(Some(leading))
             .expect("the leading stride of a GEMM operand is 1")
     }
 }
 
-fn gemm_strides((mn, k, _): (usize, usize, usize), major: OperandMajorMode) -> (usize, usize, usize) {
+fn gemm_strides((mn, k, _): (usize, usize, usize), major: MN_Major_Or_K_Major) -> (usize, usize, usize) {
     match major {
-        OperandMajorMode::MN => (1, mn, mn * k),
-        OperandMajorMode::K => (k, 1, mn * k),
+        MN_Major_Or_K_Major::MN_Major => (1, mn, mn * k),
+        MN_Major_Or_K_Major::K_Major => (k, 1, mn * k),
     }
 }
 
@@ -164,7 +164,7 @@ pub fn create_gemm_tensor(
     mn_or_n: usize,
     k_or_n: usize,
     l: usize,
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     dtype: DType,
     rng: &mut Rng,
 ) -> Result<GemmTensor, CantImplement> {
@@ -232,7 +232,7 @@ pub fn get_gemm_tensors(
     n: usize,
     k: usize,
     l: usize,
-    majors: (OperandMajorMode, OperandMajorMode, OperandMajorMode),
+    majors: (MN_Major_Or_K_Major, MN_Major_Or_K_Major, MN_Major_Or_K_Major),
     dtypes: (DType, DType, DType),
     rng: &mut Rng,
 ) -> Result<(GemmTensor, GemmTensor, GemmTensor), CantImplement> {
@@ -400,7 +400,7 @@ pub fn reference_gemm(a: &GemmTensor, b: &GemmTensor) -> Vec<f64> {
 pub fn to_memory_order<T: Copy + Default>(
     values: &[T],
     shape: (usize, usize, usize),
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
 ) -> Vec<T> {
     let (mn, k, l) = shape;
     let (smn, sk, sl) = gemm_strides(shape, major);

@@ -57,7 +57,7 @@ use cute_rs::experimental::{
     self, OperationType, TMAStorePipeline, TMAToUMMAPipeline, TmaLoadOptions, UMMAtoAsyncPipeline,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, OperandSource};
+use cute_rs::tcgen05::{MmaNumberOfBlocksInvolved, TMEM_or_SMEM};
 use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 use cute_rs::utils::{
     PersistentTileSchedulerOptions, PersistentTileSchedulerParams, StaticPersistentTileScheduler, WorkTileInfo,
@@ -208,16 +208,16 @@ fn kernel(cfg: &PersistentDenseGemmConfig) {
     let m_b = param_tensor_aligned::<F16>("b", Layout::new((n, k), (k, 1)), 16);
     let m_d = param_tensor_aligned::<f32>("d", Layout::new((m, n), (n, 1)), 16);
 
-    let cta_group = if cfg.use_2cta_instrs { CtaGroup::TWO } else { CtaGroup::ONE };
+    let cta_group = if cfg.use_2cta_instrs { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     let tiled_mma = make_trivial_tiled_mma(
         DType::F16,
         DType::F16,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         DType::F32,
         cta_group,
         cfg.mn_tiler,
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
     );
     let mma_inst_shape_k = tiled_mma.atom().shape_mnk()[2];
     let mnk_tiler = (cfg.mn_tiler.0, cfg.mn_tiler.1, mma_inst_shape_k * MMA_INST_TILE_K);
@@ -249,7 +249,7 @@ fn kernel(cfg: &PersistentDenseGemmConfig) {
         let cta_m = block_idx().x;
         let mma_coord_v = cta_m % cluster_layout_v_size;
         let is_leader_cta = mma_coord_v.eq(0);
-        let thr_mma = tiled_mma.get_slice(mma_coord_v);
+        let thr_mma = tiled_mma.create_mma_thread_view(mma_coord_v);
 
         let selfcast = if cfg.use_2cta_instrs { (2, 1) } else { (1, 1) };
         let use_tma_multicast = (shape[0], shape[1]) != selfcast;
@@ -293,8 +293,8 @@ fn kernel(cfg: &PersistentDenseGemmConfig) {
         let g_a_mkl = local_tile(&m_a, (mnk_tiler.0, mnk_tiler.2), (.., ..));
         let g_b_nkl = local_tile(&m_b, (mnk_tiler.1, mnk_tiler.2), (.., ..));
         // (MMA, MMA_M, MMA_K, RestM, RestK) and (MMA, MMA_N, MMA_K, RestN, RestK)
-        let t_cg_a = thr_mma.partition_a(&g_a_mkl);
-        let t_cg_b = thr_mma.partition_b(&g_b_nkl);
+        let t_cg_a = thr_mma.create_thread_view_a(&g_a_mkl);
+        let t_cg_b = thr_mma.create_thread_view_b(&g_b_nkl);
 
         // The loads' options: the operation, and the multicast modes (A along N, B along M).
         let load_options = |mode: usize, map: Option<Layout>| {

@@ -124,7 +124,7 @@ fn ld_reduce_dispatch_and_types_in_the_simulator() {
     let k = Kernel::builder("mm_types").block_dim([32, 1, 1]).build(|| {
         let h = param_tensor_multicast::<F16>("h", Layout::col_major(256));
         let b = param_tensor_multicast::<BF16>("b", Layout::col_major(256));
-        let out = param_tensor::<i32>("out", Layout::col_major(32 * 8));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32 * 8));
         let t = thread_idx().x;
         let hs = multimem_ld_reduce(&h.ptr().offset(t * 8), cute_rs::ir::DType::F16, 8);
         let bs = multimem_ld_reduce_4xbf16(&b.ptr().offset(t * 4 + 128));
@@ -196,7 +196,7 @@ fn multimem_mlir_and_ptx() {
     // Every kind, assembled where ptxas is installed.
     let all = Kernel::builder("mm_all").block_dim([32, 1, 1]).build(|| {
         let p = param_tensor_multicast::<u32>("p", Layout::col_major(1024));
-        let out = param_tensor::<i32>("out", Layout::col_major(1024));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(1024));
         let t = thread_idx().x;
         let mut regs = Vec::new();
         regs.extend(multimem_ld_reduce_8xf16(&p.ptr().offset(t * 4)));
@@ -242,7 +242,7 @@ fn fp8_kernel(target: Option<Arch>) -> Kernel {
     }
     b.build(|| {
         let p = param_tensor_multicast::<u8>("p", Layout::col_major(4096));
-        let out = param_tensor::<i32>("out", Layout::col_major(32 * 7));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32 * 7));
         let t = thread_idx().x;
         let mut regs = Vec::new();
         regs.extend(multimem_ld_reduce_16xe4m3(&p.ptr().offset(t * 16)));
@@ -305,7 +305,7 @@ fn diagnostics() {
     let msg = panic_message(|| {
         Kernel::build("mm_plain_load", || {
             let p = param_tensor_multicast::<f32>("p", Layout::col_major(32));
-            let q = param_tensor::<f32>("q", Layout::col_major(32));
+            let q = global_parameter_tensor::<f32>("q", Layout::col_major(32));
             q.store(0, p.load(0));
         });
     });
@@ -313,7 +313,7 @@ fn diagnostics() {
     // A multimem instruction on a unicast buffer.
     let msg = panic_message(|| {
         Kernel::build("mm_unicast", || {
-            let p = param_tensor::<f32>("p", Layout::col_major(32));
+            let p = global_parameter_tensor::<f32>("p", Layout::col_major(32));
             let _ = multimem_ld_reduce_1xf32(&p.ptr());
         });
     });
@@ -368,8 +368,8 @@ fn diagnostics() {
 /// the CAS waits reset it to 0, as the all-reduce does), then records its block.
 fn handshake(spin: &'static str) -> Kernel {
     Kernel::build(format!("flag_handshake_{spin}"), move || {
-        let flags = param_tensor::<i32>("flag", Layout::col_major(8));
-        let out = param_tensor::<i32>("out", Layout::col_major(8));
+        let flags = global_parameter_tensor::<i32>("flag", Layout::col_major(8));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(8));
         let expected = param_scalar::<i32>("expected");
         let t = thread_idx().x;
         let b = block_idx().x;

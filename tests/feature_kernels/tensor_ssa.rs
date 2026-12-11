@@ -29,10 +29,10 @@ fn same_f64(a: f64, b: f64) -> bool {
 /// swizzled shared memory (written by one thread, read by the next).
 pub fn ssa_load_store() -> Case {
     let kernel = Kernel::builder("ssa_load_store").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::row_major((THREADS * 4, 4)));
-        let y = param_tensor::<f32>("y", Layout::col_major((THREADS * 4, 4)));
-        let w = param_tensor::<f32>("w", Layout::row_major((THREADS, 32)));
-        let z = param_tensor::<f32>("z", Layout::row_major((THREADS, 32)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((THREADS * 4, 4)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((THREADS * 4, 4)));
+        let w = global_parameter_tensor::<f32>("w", Layout::row_major((THREADS, 32)));
+        let z = global_parameter_tensor::<f32>("z", Layout::row_major((THREADS, 32)));
         let t = thread_idx().x;
         let v = local_tile(&x, (4, 4), (t, 0)).load_ssa();
         // Through a fragment shaped like the value, and back.
@@ -40,7 +40,8 @@ pub fn ssa_load_store() -> Case {
         frag.store_ssa(&(v * 2.0 + 1.0));
         local_tile(&y, (4, 4), (t, 0)).store_ssa(&frag.load_ssa());
         let shape = (THREADS, 32);
-        let smem = make_smem_tensor::<f32>(make_composed_layout(make_swizzle(3, 2, 3), 0, Layout::row_major(shape)));
+        let smem =
+            make_shared_memory_tensor::<f32>(make_composed_layout(make_swizzle(3, 2, 3), 0, Layout::row_major(shape)));
         smem.slice((t, ..)).store_ssa(&(w.slice((t, ..)).load_ssa() * 3.0));
         sync_threads();
         let next = (t + 1) % THREADS as i32;
@@ -74,9 +75,9 @@ macro_rules! ssa_int_case {
         pub fn $name() -> Case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([THREADS as u32, 1, 1]).build(|| {
                 let n = THREADS * 4;
-                let xs = param_tensor::<$t>("xs", Layout::col_major(n));
-                let ys = param_tensor::<$t>("ys", Layout::col_major(n));
-                let out = param_tensor::<$t>("out", Layout::col_major((n, INT_OPS)));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(n));
+                let ys = global_parameter_tensor::<$t>("ys", Layout::col_major(n));
+                let out = global_parameter_tensor::<$t>("out", Layout::col_major((n, INT_OPS)));
                 let t = thread_idx().x;
                 let x = local_tile(&xs, 4, t).load_ssa();
                 let y = local_tile(&ys, 4, t).load_ssa();
@@ -146,9 +147,9 @@ macro_rules! ssa_float_case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([THREADS as u32, 1, 1]).build(|| {
                 let narrow: fn($host) -> $t = $narrow;
                 let n = THREADS * 4;
-                let xs = param_tensor::<$t>("xs", Layout::col_major(n));
-                let ys = param_tensor::<$t>("ys", Layout::col_major(n));
-                let out = param_tensor::<$t>("out", Layout::col_major((n, FLOAT_OPS)));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(n));
+                let ys = global_parameter_tensor::<$t>("ys", Layout::col_major(n));
+                let out = global_parameter_tensor::<$t>("out", Layout::col_major((n, FLOAT_OPS)));
                 let t = thread_idx().x;
                 let x = local_tile(&xs, 4, t).load_ssa();
                 let y = local_tile(&ys, 4, t).load_ssa();
@@ -202,14 +203,14 @@ ssa_float_case!(ssa_arith_bf16, BF16, f32, |x: BF16| x.to_f32(), BF16::from_f32,
 /// with Int16 is Int16 and Int64 with Uint32 is Int64.
 pub fn ssa_promotion() -> Case {
     let kernel = Kernel::builder("ssa_promotion").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let h = param_tensor::<F16>("h", Layout::col_major(THREADS * 4));
-        let i8s = param_tensor::<i8>("i8s", Layout::col_major(THREADS * 4));
-        let i32s = param_tensor::<i32>("i32s", Layout::col_major(THREADS * 4));
-        let f = param_tensor::<f32>("f", Layout::col_major(THREADS * 4));
-        let a = param_tensor::<i32>("a", Layout::col_major(THREADS * 4));
-        let u = param_tensor::<u32>("u", Layout::col_major(THREADS * 4));
-        let s = param_tensor::<i16>("s", Layout::col_major(THREADS * 4));
-        let l = param_tensor::<i64>("l", Layout::col_major(THREADS * 4));
+        let h = global_parameter_tensor::<F16>("h", Layout::col_major(THREADS * 4));
+        let i8s = global_parameter_tensor::<i8>("i8s", Layout::col_major(THREADS * 4));
+        let i32s = global_parameter_tensor::<i32>("i32s", Layout::col_major(THREADS * 4));
+        let f = global_parameter_tensor::<f32>("f", Layout::col_major(THREADS * 4));
+        let a = global_parameter_tensor::<i32>("a", Layout::col_major(THREADS * 4));
+        let u = global_parameter_tensor::<u32>("u", Layout::col_major(THREADS * 4));
+        let s = global_parameter_tensor::<i16>("s", Layout::col_major(THREADS * 4));
+        let l = global_parameter_tensor::<i64>("l", Layout::col_major(THREADS * 4));
         let t = thread_idx().x;
         fn tile<E>(g: &Tensor<E>, t: Int32) -> Tensor<E> {
             local_tile(g, 4, t)
@@ -259,10 +260,10 @@ const DIV_OPS: usize = 6;
 pub fn ssa_division() -> Case {
     let kernel = Kernel::builder("ssa_division").block_dim([THREADS as u32, 1, 1]).build(|| {
         let n = THREADS * 4;
-        let xs = param_tensor::<i32>("xs", Layout::col_major(n));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(n));
-        let ints = param_tensor::<i32>("ints", Layout::col_major((n, DIV_OPS)));
-        let floats = param_tensor::<f32>("floats", Layout::col_major((n, DIV_OPS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(n));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(n));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major((n, DIV_OPS)));
+        let floats = global_parameter_tensor::<f32>("floats", Layout::col_major((n, DIV_OPS)));
         let t = thread_idx().x;
         let x = local_tile(&xs, 4, t).load_ssa() % 1000;
         let y = local_tile(&ys, 4, t).load_ssa();
@@ -326,12 +327,12 @@ pub fn ssa_division() -> Case {
 /// static element and a static slice.
 pub fn ssa_broadcast() -> Case {
     let kernel = Kernel::builder("ssa_broadcast").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major((4, THREADS)));
-        let ys = param_tensor::<i32>("ys", Layout::col_major((20, THREADS)));
-        let a = param_tensor::<i32>("a", Layout::col_major((20, THREADS)));
-        let b = param_tensor::<i32>("b", Layout::col_major((12, THREADS)));
-        let c = param_tensor::<i32>("c", Layout::col_major((8, THREADS)));
-        let d = param_tensor::<i32>("d", Layout::col_major((4, THREADS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major((4, THREADS)));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major((20, THREADS)));
+        let a = global_parameter_tensor::<i32>("a", Layout::col_major((20, THREADS)));
+        let b = global_parameter_tensor::<i32>("b", Layout::col_major((12, THREADS)));
+        let c = global_parameter_tensor::<i32>("c", Layout::col_major((8, THREADS)));
+        let d = global_parameter_tensor::<i32>("d", Layout::col_major((4, THREADS)));
         let t = thread_idx().x;
         let x = xs.slice((.., t)).load_ssa();
         let y = ys.slice((.., t)).load_ssa().reshape((4, 5));
@@ -381,10 +382,10 @@ pub fn ssa_broadcast() -> Case {
 /// through a loop.
 pub fn ssa_indexing() -> Case {
     let kernel = Kernel::builder("ssa_indexing").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major((64, THREADS)));
-        let idx = param_tensor::<i32>("idx", Layout::col_major(THREADS));
-        let out = param_tensor::<i32>("out", Layout::col_major((4, THREADS)));
-        let acc_out = param_tensor::<i32>("acc_out", Layout::col_major((8, THREADS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major((64, THREADS)));
+        let idx = global_parameter_tensor::<i32>("idx", Layout::col_major(THREADS));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((4, THREADS)));
+        let acc_out = global_parameter_tensor::<i32>("acc_out", Layout::col_major((8, THREADS)));
         let t = thread_idx().x;
         let x = xs.slice((.., t)).load_ssa();
         let i = idx.load(t) & 63;
@@ -476,10 +477,10 @@ macro_rules! ssa_cmp_case {
         pub fn $name() -> Case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([THREADS as u32, 1, 1]).build(|| {
                 let n = THREADS * 4;
-                let xs = param_tensor::<$t>("xs", Layout::col_major(n));
-                let ys = param_tensor::<$t>("ys", Layout::col_major(n));
-                let out = param_tensor::<bool>("out", Layout::col_major((n, CMP_OPS)));
-                let special = param_tensor::<bool>("special", Layout::col_major((64, CMP_OPS)));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(n));
+                let ys = global_parameter_tensor::<$t>("ys", Layout::col_major(n));
+                let out = global_parameter_tensor::<bool>("out", Layout::col_major((n, CMP_OPS)));
+                let special = global_parameter_tensor::<bool>("special", Layout::col_major((64, CMP_OPS)));
                 let t = thread_idx().x;
                 let x = local_tile(&xs, 4, t).load_ssa();
                 let y = local_tile(&ys, 4, t).load_ssa();
@@ -577,12 +578,12 @@ pub fn ssa_logic() -> Case {
     const OPS: usize = 8;
     let kernel = Kernel::builder("ssa_logic").block_dim([THREADS as u32, 1, 1]).build(|| {
         let n = THREADS * 4;
-        let xs = param_tensor::<i32>("xs", Layout::col_major(n));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(n));
-        let masks = param_tensor::<bool>("masks", Layout::col_major((n, 6)));
-        let shifts = param_tensor::<i32>("shifts", Layout::col_major((n, OPS)));
-        let picks = param_tensor::<i32>("picks", Layout::col_major((4, 8, THREADS)));
-        let flags = param_tensor::<bool>("flags", Layout::col_major((8, THREADS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(n));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(n));
+        let masks = global_parameter_tensor::<bool>("masks", Layout::col_major((n, 6)));
+        let shifts = global_parameter_tensor::<i32>("shifts", Layout::col_major((n, OPS)));
+        let picks = global_parameter_tensor::<i32>("picks", Layout::col_major((4, 8, THREADS)));
+        let flags = global_parameter_tensor::<bool>("flags", Layout::col_major((8, THREADS)));
         let t = thread_idx().x;
         let x = local_tile(&xs, 4, t).load_ssa();
         let y = local_tile(&ys, 4, t).load_ssa();
@@ -674,9 +675,9 @@ pub fn ssa_logic() -> Case {
 /// - max)` (precise `exp2`), and the row sum, each a sequential fold.
 pub fn ssa_softmax_rows() -> Case {
     let kernel = Kernel::builder("ssa_softmax_rows").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::row_major((THREADS * 2, 8)));
-        let e = param_tensor::<f32>("e", Layout::row_major((THREADS * 2, 8)));
-        let stats = param_tensor::<f32>("stats", Layout::col_major((2, 2, THREADS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((THREADS * 2, 8)));
+        let e = global_parameter_tensor::<f32>("e", Layout::row_major((THREADS * 2, 8)));
+        let stats = global_parameter_tensor::<f32>("stats", Layout::col_major((2, 2, THREADS)));
         let t = thread_idx().x;
         let tile = local_tile(&x, (2, 8), (t, 0)).load_ssa();
         let row_max = tile.reduce(ReductionOp::Max, f32::NEG_INFINITY, (.., 0));
@@ -713,12 +714,12 @@ pub fn ssa_softmax_rows() -> Case {
 /// `flip`.
 pub fn ssa_reductions() -> Case {
     let kernel = Kernel::builder("ssa_reductions").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major((16, THREADS)));
-        let hs = param_tensor::<F16>("hs", Layout::col_major((8, THREADS)));
-        let bs = param_tensor::<BF16>("bs", Layout::col_major((8, THREADS)));
-        let ints = param_tensor::<i32>("ints", Layout::col_major((20, THREADS)));
-        let halves = param_tensor::<F16>("halves", Layout::col_major((3, THREADS)));
-        let brains = param_tensor::<BF16>("brains", Layout::col_major((11, THREADS)));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major((16, THREADS)));
+        let hs = global_parameter_tensor::<F16>("hs", Layout::col_major((8, THREADS)));
+        let bs = global_parameter_tensor::<BF16>("bs", Layout::col_major((8, THREADS)));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major((20, THREADS)));
+        let halves = global_parameter_tensor::<F16>("halves", Layout::col_major((3, THREADS)));
+        let brains = global_parameter_tensor::<BF16>("brains", Layout::col_major((11, THREADS)));
         let t = thread_idx().x;
         let x = xs.slice((.., t)).load_ssa().reshape((4, (2, 2)));
         let by_row = x.reduce(ReductionOp::Add, 0, (.., 1));
@@ -816,9 +817,9 @@ pub fn ssa_reductions() -> Case {
 pub fn ssa_math() -> Case {
     let kernel = Kernel::builder("ssa_math").block_dim([THREADS as u32, 1, 1]).build(|| {
         let n = THREADS * 4;
-        let xs = param_tensor::<f32>("xs", Layout::col_major(n));
-        let out = param_tensor::<f32>("out", Layout::col_major((n, 4)));
-        let nans = param_tensor::<bool>("nans", Layout::col_major(n));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(n));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((n, 4)));
+        let nans = global_parameter_tensor::<bool>("nans", Layout::col_major(n));
         let t = thread_idx().x;
         let x = local_tile(&xs, 4, t).load_ssa();
         let r = x.sqrt(false);
@@ -963,11 +964,11 @@ macro_rules! conversion_row {
         /// converted with `TensorSsa::to` to every standard type.
         pub fn $name() -> Case {
             let kernel = Kernel::builder(stringify!($name)).block_dim([THREADS as u32, 1, 1]).build(|| {
-                let xs = param_tensor::<$src>("xs", Layout::col_major(THREADS * 4));
+                let xs = global_parameter_tensor::<$src>("xs", Layout::col_major(THREADS * 4));
                 let t = thread_idx().x;
                 let x = local_tile(&xs, 4, t).load_ssa();
                 $(
-                    let out = param_tensor::<$dst>(stringify!($dst), Layout::col_major(THREADS * 4));
+                    let out = global_parameter_tensor::<$dst>(stringify!($dst), Layout::col_major(THREADS * 4));
                     local_tile(&out, 4, t).store_ssa(&x.to::<$dst>());
                 )*
             });
@@ -1030,8 +1031,8 @@ pub const DOUBLE_ROUNDING: [f64; 8] = [
 /// documented route through Float32, on values where the two differ.
 pub fn double_rounding() -> Case {
     let kernel = Kernel::builder("double_rounding").block_dim([1, 1, 1]).build(|| {
-        let h = param_tensor::<F16>("h", Layout::col_major(8));
-        let b = param_tensor::<BF16>("b", Layout::col_major(8));
+        let h = global_parameter_tensor::<F16>("h", Layout::col_major(8));
+        let b = global_parameter_tensor::<BF16>("b", Layout::col_major(8));
         let x = TensorSsa::new(8, DOUBLE_ROUNDING.iter().map(|&v| Value::constant(v)).collect());
         // Through a runtime value, so that nothing folds at build time.
         let x = x * thread_idx().x.to::<f64>().max(1.0).min(1.0);
@@ -1056,10 +1057,10 @@ pub fn double_rounding() -> Case {
 /// input, against the plain conversion and Rust.
 pub fn int_to_bf16_fast_paths() -> Case {
     let kernel = Kernel::builder("int_to_bf16_fast_paths").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let fast = param_tensor::<BF16>("fast", Layout::col_major((8, THREADS)));
-        let plain = param_tensor::<BF16>("plain", Layout::col_major((8, THREADS)));
-        let fast4 = param_tensor::<BF16>("fast4", Layout::col_major((8, THREADS)));
-        let plain4 = param_tensor::<BF16>("plain4", Layout::col_major((8, THREADS)));
+        let fast = global_parameter_tensor::<BF16>("fast", Layout::col_major((8, THREADS)));
+        let plain = global_parameter_tensor::<BF16>("plain", Layout::col_major((8, THREADS)));
+        let fast4 = global_parameter_tensor::<BF16>("fast4", Layout::col_major((8, THREADS)));
+        let plain4 = global_parameter_tensor::<BF16>("plain4", Layout::col_major((8, THREADS)));
         let t = thread_idx().x;
         let v = TensorSsa::new(8, (0..8).map(|k| (t * 8 + k - 128).to::<i8>()).collect());
         fast.slice((.., t)).store_ssa(&v.to::<BF16>());
@@ -1087,16 +1088,16 @@ pub fn int_to_bf16_fast_paths() -> Case {
 /// and equal widths.
 pub fn ssa_bitcasts() -> Case {
     let kernel = Kernel::builder("ssa_bitcasts").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let f = param_tensor::<f32>("f", Layout::col_major((4, THREADS)));
-        let b = param_tensor::<BF16>("b", Layout::col_major((2, THREADS)));
-        let u = param_tensor::<u8>("u", Layout::col_major((8, THREADS)));
-        let w = param_tensor::<u32>("w", Layout::col_major(THREADS));
-        let halves = param_tensor::<F16>("halves", Layout::col_major((8, THREADS)));
-        let words = param_tensor::<u32>("words", Layout::col_major((2, THREADS)));
-        let longs = param_tensor::<u64>("longs", Layout::col_major(THREADS));
-        let nibbles = param_tensor::<i8>("nibbles", Layout::col_major((8, THREADS)));
-        let back = param_tensor::<f32>("back", Layout::col_major((4, THREADS)));
-        let round = param_tensor::<bool>("round", Layout::col_major(THREADS));
+        let f = global_parameter_tensor::<f32>("f", Layout::col_major((4, THREADS)));
+        let b = global_parameter_tensor::<BF16>("b", Layout::col_major((2, THREADS)));
+        let u = global_parameter_tensor::<u8>("u", Layout::col_major((8, THREADS)));
+        let w = global_parameter_tensor::<u32>("w", Layout::col_major(THREADS));
+        let halves = global_parameter_tensor::<F16>("halves", Layout::col_major((8, THREADS)));
+        let words = global_parameter_tensor::<u32>("words", Layout::col_major((2, THREADS)));
+        let longs = global_parameter_tensor::<u64>("longs", Layout::col_major(THREADS));
+        let nibbles = global_parameter_tensor::<i8>("nibbles", Layout::col_major((8, THREADS)));
+        let back = global_parameter_tensor::<f32>("back", Layout::col_major((4, THREADS)));
+        let round = global_parameter_tensor::<bool>("round", Layout::col_major(THREADS));
         let t = thread_idx().x;
         let fv = f.slice((.., t)).load_ssa();
         let h = fv.bitcast::<F16>();
@@ -1146,12 +1147,12 @@ pub fn ssa_bitcasts() -> Case {
 /// against the scalar conversion, and back (sm_89).
 pub fn ssa_fp8() -> Case {
     let kernel = Kernel::builder("ssa_fp8").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((8, THREADS)));
-        let e4 = param_tensor::<F8E4M3FN>("e4", Layout::col_major((8, THREADS)));
-        let e5 = param_tensor::<F8E5M2>("e5", Layout::col_major((8, THREADS)));
-        let h4 = param_tensor::<F8E4M3FN>("h4", Layout::col_major((8, THREADS)));
-        let back = param_tensor::<f32>("back", Layout::col_major((8, THREADS)));
-        let same = param_tensor::<bool>("same", Layout::col_major(THREADS));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, THREADS)));
+        let e4 = global_parameter_tensor::<F8E4M3FN>("e4", Layout::col_major((8, THREADS)));
+        let e5 = global_parameter_tensor::<F8E5M2>("e5", Layout::col_major((8, THREADS)));
+        let h4 = global_parameter_tensor::<F8E4M3FN>("h4", Layout::col_major((8, THREADS)));
+        let back = global_parameter_tensor::<f32>("back", Layout::col_major((8, THREADS)));
+        let same = global_parameter_tensor::<bool>("same", Layout::col_major(THREADS));
         let t = thread_idx().x;
         let v = x.slice((.., t)).load_ssa() * 100.0;
         let a = v.to::<F8E4M3FN>();
@@ -1187,8 +1188,8 @@ pub fn ssa_fp8() -> Case {
 /// the simulator.
 pub fn ssa_fp4_fp6() -> Case {
     let kernel = Kernel::builder("ssa_fp4_fp6").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((8, THREADS)));
-        let out = param_tensor::<f32>("out", Layout::col_major((8, 3, THREADS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((8, THREADS)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((8, 3, THREADS)));
         let t = thread_idx().x;
         let v = x.slice((.., t)).load_ssa() * 4.0;
         out.slice((.., 0, t)).store_ssa(&v.to::<F4E2M1FN>().to::<f32>());
@@ -1217,9 +1218,9 @@ pub fn ssa_fp4_fp6() -> Case {
 /// GPU runs it.
 pub fn ssa_print() -> Case {
     let kernel = Kernel::builder("ssa_print").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::row_major((2, 3)));
-        let y = param_tensor::<i32>("y", Layout::col_major((2, 3)));
-        let smem = make_smem_tensor::<F16>(Layout::row_major((2, 2)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major((2, 3)));
+        let y = global_parameter_tensor::<i32>("y", Layout::col_major((2, 3)));
+        let smem = make_shared_memory_tensor::<F16>(Layout::row_major((2, 2)));
         let t = thread_idx().x;
         if_(t.eq(0), || {
             for i in 0..2 {
@@ -1263,10 +1264,10 @@ pub fn ssa_print() -> Case {
 /// vectors LLVM bit-packs, so each element must move as its own byte.
 pub fn bool_copies() -> Case {
     let kernel = Kernel::builder("bool_copies").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<bool>("x", Layout::col_major((8, THREADS)));
-        let y = param_tensor::<bool>("y", Layout::col_major((8, THREADS)));
-        let z = param_tensor::<bool>("z", Layout::col_major((8, THREADS)));
-        let w = param_tensor::<bool>("w", Layout::col_major((8, THREADS)));
+        let x = global_parameter_tensor::<bool>("x", Layout::col_major((8, THREADS)));
+        let y = global_parameter_tensor::<bool>("y", Layout::col_major((8, THREADS)));
+        let z = global_parameter_tensor::<bool>("z", Layout::col_major((8, THREADS)));
+        let w = global_parameter_tensor::<bool>("w", Layout::col_major((8, THREADS)));
         let t = thread_idx().x;
         let (xs, ys, zs, ws) = (x.slice((.., t)), y.slice((.., t)), z.slice((.., t)), w.slice((.., t)));
         let wide = make_copy_atom::<bool>(CopyOp::Universal { bits: 32 });

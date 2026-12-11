@@ -213,15 +213,18 @@ pub use arch::{
 };
 pub use arch::{griddepcontrol_launch_dependents, griddepcontrol_wait};
 pub use atom::copy::{
-    AsCopyAtom, CopyAtom, CopyOp, ThrCopy, TiledCopy, autovec_copy, autovec_copy_with, basic_copy, basic_copy_if, copy,
-    copy_if, make_copy_atom, make_predicate, make_tiled_copy, make_tiled_copy_a, make_tiled_copy_b, make_tiled_copy_c,
-    make_tiled_copy_c_atom, make_tiled_copy_d, make_tiled_copy_s, make_tiled_copy_tv,
+    AsCopyAtom, CopyAtom, CopyOp, CopyThreadView, TiledCopy, autovec_copy, autovec_copy_with, basic_copy,
+    basic_copy_if, copy, copy_if, make_copy_atom, make_predicate, make_tiled_copy, make_tiled_copy_a,
+    make_tiled_copy_b, make_tiled_copy_c, make_tiled_copy_c_atom, make_tiled_copy_d, make_tiled_copy_s,
+    make_tiled_copy_tv,
 };
 pub use atom::copy::{
     AutovecOptions, CopyOptions, G2RAttrs, LoadCacheMode, R2GAttrs, StoreCacheMode, copy_atom_call, copy_atom_call_sp,
     copy_with, make_cotiled_copy,
 };
-pub use atom::mma::{MmaAtom, MmaF16BF16Op, MmaOp, MmaTF32Op, ThrMma, TiledMma, gemm, make_mma_atom, make_tiled_mma};
+pub use atom::mma::{
+    MmaAtom, MmaOp, MmaTF32Op, MmaThreadView, PreHopperMmaF16BF16Op, TiledMma, gemm, make_mma_atom, make_tiled_mma,
+};
 pub use atom::mma::{
     MmaF16BF16SparseOp, MmaFP8Op, SparseMetadataFormat, gemm_sparse, sparse_compress, sparse_metadata_lane,
 };
@@ -243,7 +246,7 @@ pub use external::{
 };
 pub use fast_divmod::{FastDivmod, HostFastDivmod, param_fast_divmod};
 pub use ir::{
-    AtomicType, BulkCompletion, BulkDirection, DType, LoopOptions, MatchKind, MemScopeKind, MmaKind, PrmtMode,
+    AtomicType, BulkCompletion, BulkDirection, DType, LoopOptions, MatchKind, MemScopeKind, PreHopperMmaKind, PrmtMode,
     ReduxKind, ShuffleKind,
 };
 pub use ir::{CacheEvictionPriority, CacheOperator, L2PrefetchSize, MemoryOrder, MemoryScope, PrefetchCacheLevel};
@@ -252,16 +255,16 @@ pub use layout::{
     make_identity_layout,
 };
 pub use layout::{
-    ComposedLayout, Coord, Crd2Idx, EqualOperand, FnComposedLayout, HasCosize, HasShape, IndexExpr, Inner, IntTuple,
-    Layout, LayoutLike, LayoutSource, Recast, Shape, ShapeTiler, SizeInBytes, SliceCoord, StaticLeaf, Stride, Swizzle,
-    SwizzlePortion, Tileable, Tiler, Tree, append_ones, blocked_product, ceil_div, coalesce, complement, composition,
-    cosize, crd2idx, depth, dice, equal, flat_divide, flat_product, get_nonswizzle_portion, get_swizzle_portion,
-    idx2crd, is_congruent, is_major, is_weakly_congruent, leading_dim, left_inverse, logical_divide, logical_product,
-    make_composed_layout, make_composed_layout_fn, make_fragment_like_layout, make_layout, make_layout_like,
-    make_layout_tv, make_ordered_layout, make_swizzle, max_common_layout, max_common_vector, nullspace, prepend_ones,
-    raked_product, rank, recast_layout, right_inverse, round_up, shape, shape_div, size, size_in_bytes,
-    size_in_bytes_dtype, tile_to_shape, tile_to_shape_ordered, tile_to_shape_swizzled, tile_to_shape_swizzled_ordered,
-    tiled_divide, tiled_product, zipped_divide, zipped_product,
+    ComposedLayout, Coord, Crd2Idx, EqualOperand, FnComposedLayout, HasCosize, HasShape, IndexExpr, IntTuple, Layout,
+    LayoutLike, LayoutOrSwizzle, LayoutSource, Recast, Shape, ShapeTiler, SizeInBytes, SliceCoord, StaticLeaf, Stride,
+    Swizzle, SwizzlePortion, Tileable, Tiler, Tree, append_ones, blocked_product, ceil_div, coalesce, complement,
+    composition, cosize, crd2idx, depth, dice, equal, flat_divide, flat_product, get_nonswizzle_portion,
+    get_swizzle_portion, idx2crd, is_congruent, is_major, is_weakly_congruent, leading_dim, left_inverse,
+    logical_divide, logical_product, make_composed_layout, make_composed_layout_fn, make_fragment_like_layout,
+    make_layout, make_layout_like, make_layout_tv, make_ordered_layout, make_swizzle, max_common_layout,
+    max_common_vector, nullspace, prepend_ones, raked_product, rank, recast_layout, right_inverse, round_up, shape,
+    shape_div, size, size_in_bytes, size_in_bytes_dtype, tile_to_shape, tile_to_shape_ordered, tile_to_shape_swizzled,
+    tile_to_shape_swizzled_ordered, tiled_divide, tiled_product, zipped_divide, zipped_product,
 };
 pub use math::{MathOptions, RoundingMode};
 pub use numeric::{
@@ -272,7 +275,7 @@ pub use numeric::{
     F8E4M3, F8E4M3B11FNUZ, F8E4M3FN, F8E5M2, F8E5M3FNU, F8E8M0FNU, Float8E4M3, Float8E4M3B11FNUZ, Float8E4M3FN,
     Float8E5M2, Float8E8M0FNU, FloatNV8E5M3FNU, I4, Int4, NarrowRounding, TF32, TFloat32,
 };
-pub use nvgpu::{OperandMajorMode, OutputMajorMode, cpasync, warpgroup};
+pub use nvgpu::{MN_Major_Or_K_Major, OutputMajorMode, cpasync, warpgroup};
 pub use params::{
     ArgError, ArgPack, ComposedSpec, Constexpr, HostTensor, JitBody, KernelParam, LayoutSpec, NativeField,
     NativeLayout, NativeMember, PtrSpec, ScalarSpec, SpecError, SpecLeaf, SpecTuple, SymInt, SymIntKey, SymRem,
@@ -299,11 +302,11 @@ pub use smem_struct::{
 pub use tensor::get_dyn_smem;
 pub use tensor::{
     AddressSpace, FragmentLike, Ident, LayoutOrShape, Ptr, SmemLayout, Tensor, TensorEngine, TensorIterator,
-    alloc_smem, domain_offset, elem_less, increment_coord, local_partition, local_partition_proj, local_tile,
-    local_tile_proj, make_coord_tensor, make_fragment, make_fragment_like, make_fragment_like_dtype,
-    make_fragment_with_layout, make_identity_tensor, make_rmem_tensor, make_smem_tensor, make_smem_tensor_aligned,
-    make_tensor, param_extent, param_extent_i64, param_ptr, param_ptr_aligned, param_scalar, param_tensor,
-    param_tensor_aligned, recast_ptr, recast_tensor,
+    alloc_smem, domain_offset, elem_less, global_parameter_tensor, increment_coord, local_partition,
+    local_partition_proj, local_tile, local_tile_proj, make_coord_tensor, make_fragment, make_fragment_like,
+    make_fragment_like_dtype, make_identity_tensor, make_register_fragment_with_layout, make_rmem_tensor,
+    make_shared_memory_tensor, make_smem_tensor_aligned, make_tensor, param_extent, param_extent_i64, param_ptr,
+    param_ptr_aligned, param_scalar, param_tensor_aligned, recast_ptr, recast_tensor,
 };
 pub use tensor_ssa::{
     FillValue, PrintTensor, ReductionOp, SELECT_TREE_MAX, SsaOperand, SsaShape, TensorSsa, all_, any_, empty_like,

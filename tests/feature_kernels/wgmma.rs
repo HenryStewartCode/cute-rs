@@ -40,7 +40,7 @@ pub enum Fill {
 /// DSL's `make_smem_layout_a/b` orders).
 pub fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize, stages: usize) -> ComposedLayout {
     let atom = make_smem_layout_atom::<T>(kind);
-    let k_major = kind.major_mode() == OperandMajorMode::K;
+    let k_major = kind.major_mode() == MN_Major_Or_K_Major::K_Major;
     match (stages, k_major) {
         (1, true) => tile_to_shape_swizzled(&atom, (mn, k)),
         (1, false) => tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0]),
@@ -59,7 +59,11 @@ pub fn wgmma_op<T: Numeric, C: Numeric>(n: usize, a: SmemLayoutAtomKind, b: Smem
 /// The global layout of an `(mn, k)` operand: row-major (K-major) or column-major
 /// (MN-major), as its shared-memory atom (TMA copies keep the majorness).
 fn global_layout(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> Layout {
-    if kind.major_mode() == OperandMajorMode::K { Layout::new((mn, k), (k, 1)) } else { Layout::new((mn, k), (1, mn)) }
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
+        Layout::new((mn, k), (k, 1))
+    } else {
+        Layout::new((mn, k), (1, mn))
+    }
 }
 
 /// One `(M, N)` tile of `C = A B^T` (A `(M, K)`, B `(N, K)`, in global memory with the
@@ -78,7 +82,7 @@ fn tile_kernel<T: Numeric, C: Numeric>(
     Kernel::builder(name).block_dim([threads as u32, 1, 1]).build(move || {
         let a = param_tensor_aligned::<T>("a", global_layout(a_kind, m, WG_K), 16);
         let b = param_tensor_aligned::<T>("b", global_layout(b_kind, n, WG_K), 16);
-        let c = param_tensor::<C>("c", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<C>("c", Layout::new((m, n), (n, 1)));
         let mma = make_tiled_mma(
             warpgroup::MmaF16BF16Op::new(
                 T::DTYPE,
@@ -137,10 +141,10 @@ fn tile_kernel<T: Numeric, C: Numeric>(
                 (sa, sb)
             }
         };
-        let thr = mma.get_slice(t);
-        let (tcsa, tcsb) = (thr.partition_a(&sa), thr.partition_b(&sb));
+        let thr = mma.create_mma_thread_view(t);
+        let (tcsa, tcsb) = (thr.create_thread_view_a(&sa), thr.create_thread_view_b(&sb));
         let (tcra, tcrb) = (mma.make_fragment_a(&tcsa), mma.make_fragment_b(&tcsb));
-        let tcgc = thr.partition_c(&c);
+        let tcgc = thr.create_thread_view_c(&c);
         let acc = mma.make_fragment_c::<C>(&tcgc);
         let mut mma = mma;
         mma.set(MmaField::ACCUMULATE, false);
@@ -240,7 +244,8 @@ fn case<T: Numeric + HostFloat, C: Numeric + HostFloat>(
 ) -> Case {
     let kernel = tile_kernel::<T, C>(name, n, a, b, fill, warpgroups);
     let cfg = LaunchConfig::new([1, 1, 1], [128 * warpgroups as u32, 1, 1]);
-    let check = match (a.major_mode() == OperandMajorMode::MN, b.major_mode() == OperandMajorMode::MN) {
+    let check = match (a.major_mode() == MN_Major_Or_K_Major::MN_Major, b.major_mode() == MN_Major_Or_K_Major::MN_Major)
+    {
         (false, false) => check::<T, C, false, false>,
         (false, true) => check::<T, C, false, true>,
         (true, false) => check::<T, C, true, false>,
@@ -306,7 +311,7 @@ pub fn wgmma_pipelined(stages: usize, k_pipe_mmas: usize) -> Case {
     let kernel = Kernel::builder(name).block_dim([128, 1, 1]).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, K), (K, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((N, K), (K, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((64, N), (N, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((64, N), (N, 1)));
         let mut mma = wgmma_op::<F16, f32>(N, SmemLayoutAtomKind::K_SW128, SmemLayoutAtomKind::K_SW128);
         let la = operand_layout::<F16>(SmemLayoutAtomKind::K_SW128, 64, WG_K, stages);
         let lb = operand_layout::<F16>(SmemLayoutAtomKind::K_SW128, N, WG_K, stages);
@@ -349,11 +354,11 @@ pub fn wgmma_pipelined(stages: usize, k_pipe_mmas: usize) -> Case {
         for kt in 0..stages {
             produce(Int32::from(kt as i32));
         }
-        let thr = mma.get_slice(t);
-        let (tcsa, tcsb) = (thr.partition_a(&sa), thr.partition_b(&sb));
+        let thr = mma.create_mma_thread_view(t);
+        let (tcsa, tcsb) = (thr.create_thread_view_a(&sa), thr.create_thread_view_b(&sb));
         let (tcra, tcrb) = (mma.make_fragment_a(&tcsa), mma.make_fragment_b(&tcsb));
-        let tcgc = thr.partition_c(&c);
-        let acc = thr.partition_fragment_c::<f32, _>(&c);
+        let tcgc = thr.create_thread_view_c(&c);
+        let acc = thr.create_fragment_c::<f32, _>(&c);
         // The MMAs of k-tile `kt`, from its stage.
         let mmas = |mma: &mut TiledMma, acc: &Tensor<f32>, kt: Int32| {
             let st = kt % stages as i32;
@@ -461,7 +466,7 @@ pub fn wgmma_descriptors() -> Case {
     let cases = desc_cases();
     let n_out = cases.len() * 2 * DESC_WORDS;
     let kernel = Kernel::builder("wgmma_descriptors").block_dim([256, 1, 1]).build(move || {
-        let out = param_tensor::<u64>("out", Layout::col_major(n_out));
+        let out = global_parameter_tensor::<u64>("out", Layout::col_major(n_out));
         let t = thread_idx().x;
         for (j, c) in desc_cases().into_iter().enumerate() {
             let s = make_smem_tensor_aligned::<F16>(operand_layout::<F16>(c.kind, c.mn, c.k, 1), 1024);
@@ -478,9 +483,12 @@ pub fn wgmma_descriptors() -> Case {
             );
             let warpgroups = if c.a { c.mn / 64 } else { 1 };
             let mma = make_tiled_mma(op, Layout::col_major((warpgroups, 1, 1)));
-            let thr = mma.get_slice(t % (128 * warpgroups) as i32);
-            let frag =
-                if c.a { mma.make_fragment_a(&thr.partition_a(&s)) } else { mma.make_fragment_b(&thr.partition_b(&s)) };
+            let thr = mma.create_mma_thread_view(t % (128 * warpgroups) as i32);
+            let frag = if c.a {
+                mma.make_fragment_a(&thr.create_thread_view_a(&s))
+            } else {
+                mma.make_fragment_b(&thr.create_thread_view_b(&s))
+            };
             let start = s.ptr().toint_i32().to::<u64>();
             for wg in 0..2 {
                 if_(t.eq(128 * wg), || {

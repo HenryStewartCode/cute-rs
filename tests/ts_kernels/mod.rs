@@ -35,8 +35,8 @@ pub const GS_THREADS: u32 = 64;
 pub fn grid_stride_copy() -> Kernel {
     Kernel::builder("ts_grid_stride").block_dim([GS_THREADS, 1, 1]).target(Arch::Sm89).build(|| {
         let n = GS_ENTRIES as i32;
-        let src = param_tensor::<i16>("src", Layout::col_major(GS_ENTRIES));
-        let dst = param_tensor::<i16>("dst", Layout::col_major(GS_ENTRIES));
+        let src = global_parameter_tensor::<i16>("src", Layout::col_major(GS_ENTRIES));
+        let dst = global_parameter_tensor::<i16>("dst", Layout::col_major(GS_ENTRIES));
         let item = TaskLocalVariable::<Int16>::scalar("item", 0, "the element of this iteration");
         let mut input = MemoryResource::new("inputGmemResource").work(Work::consumer("get_item").returns(&item).run({
             let item = item.clone();
@@ -89,9 +89,9 @@ pub const ST_THREADS: u32 = 160;
 pub fn staged_copy() -> Kernel {
     Kernel::builder("ts_staged_copy").block_dim([ST_THREADS, 1, 1]).target(Arch::Sm89).build(|| {
         let (tile, rows, cols) = (ST_TILE as i32, ST_ROWS as i32, ST_COLS as i32);
-        let a = param_tensor::<i32>("a", Layout::col_major(ST_ROWS * ST_COLS));
-        let b = param_tensor::<i32>("b", Layout::col_major(ST_ROWS * ST_COLS));
-        let data = make_smem_tensor::<i32>(Layout::col_major(ST_STAGES * ST_TILE));
+        let a = global_parameter_tensor::<i32>("a", Layout::col_major(ST_ROWS * ST_COLS));
+        let b = global_parameter_tensor::<i32>("b", Layout::col_major(ST_ROWS * ST_COLS));
+        let data = make_shared_memory_tensor::<i32>(Layout::col_major(ST_STAGES * ST_TILE));
         let gmem_idx = TaskLocalVariable::<Int32>::scalar("gmem_idx", 0, "the first column of the CTA's tile");
         let smem_val = TaskLocalVariable::<Int32>::scalar("smem_val", 0, "the element this thread read");
         let cfg = PipelineConfig::create_async_async_pipeline_cfg(
@@ -195,9 +195,9 @@ pub fn persistent_skip_copy() -> Kernel {
     let params = persistent_params();
     Kernel::builder("ts_persistent_skip").block_dim([PS_TILE as u32, 1, 1]).target(Arch::Sm89).build(move || {
         let (tile, rows, cols) = (PS_TILE as i32, PS_ROWS as i32, PS_COLS as i32);
-        let a = param_tensor::<i32>("a", Layout::col_major(PS_ROWS * PS_COLS));
-        let b = param_tensor::<i32>("b", Layout::col_major(PS_ROWS * PS_COLS));
-        let marks = param_tensor::<i32>("marks", Layout::col_major(PS_LAUNCH_TILES));
+        let a = global_parameter_tensor::<i32>("a", Layout::col_major(PS_ROWS * PS_COLS));
+        let b = global_parameter_tensor::<i32>("b", Layout::col_major(PS_ROWS * PS_COLS));
+        let marks = global_parameter_tensor::<i32>("marks", Layout::col_major(PS_LAUNCH_TILES));
         let mut copy = MemoryResource::new("CopyResource").work(Work::producer("copy_tile_row").run(move |si, _| {
             let [tile_x, _, _] = si.work_tile.expect("a work tile").tile_idx();
             let idx = si.loop_offset * cols + thread_idx().x + tile_x * tile;
@@ -263,9 +263,9 @@ pub fn managed_staged_copy(racy: bool) -> Kernel {
     let name = if racy { "ts_managed_staged_copy_racy" } else { "ts_managed_staged_copy" };
     Kernel::builder(name).block_dim([ST_THREADS, 1, 1]).target(Arch::Sm89).build(move || {
         let (tile, rows, cols) = (ST_TILE as i32, ST_ROWS as i32, ST_COLS as i32);
-        let a = param_tensor::<i32>("a", Layout::col_major(ST_ROWS * ST_COLS));
-        let b = param_tensor::<i32>("b", Layout::col_major(ST_ROWS * ST_COLS));
-        let data = make_smem_tensor::<i32>(Layout::col_major(ST_STAGES * ST_TILE));
+        let a = global_parameter_tensor::<i32>("a", Layout::col_major(ST_ROWS * ST_COLS));
+        let b = global_parameter_tensor::<i32>("b", Layout::col_major(ST_ROWS * ST_COLS));
+        let data = make_shared_memory_tensor::<i32>(Layout::col_major(ST_STAGES * ST_TILE));
         let gmem_idx = TaskLocalVariable::<Int32>::scalar("gmem_idx", 0, "the first column of the CTA's tile");
         let smem_val = TaskLocalVariable::<Int32>::scalar("smem_val", 0, "the element this thread read");
         let input =

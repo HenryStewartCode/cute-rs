@@ -116,9 +116,9 @@ impl GlobalBarrier {
 /// `cooperative_kernel`, with the per-iteration check described above.
 pub fn build() -> Kernel {
     Kernel::builder("cooperative_kernel").block_dim(BLOCK).build(|| {
-        let barrier_ptr = param_tensor::<u32>("barrier", Layout::col_major(1));
-        let arrived = param_tensor::<u32>("arrived", Layout::col_major(ITERATIONS));
-        let seen = param_tensor::<u32>("seen", Layout::col_major(ITERATIONS * BLOCKS));
+        let barrier_ptr = global_parameter_tensor::<u32>("barrier", Layout::col_major(1));
+        let arrived = global_parameter_tensor::<u32>("arrived", Layout::col_major(ITERATIONS));
+        let seen = global_parameter_tensor::<u32>("seen", Layout::col_major(ITERATIONS * BLOCKS));
         let mut barrier = GlobalBarrier::new(barrier_ptr.ptr());
         let b = block_idx();
         let g = grid_dim();

@@ -30,7 +30,7 @@
 use crate::atom::mma::{MmaOp, TiledMma};
 use crate::ir::DType;
 use crate::layout::{ComposedLayout, IntTuple, Layout, Shape, Swizzle, Tree, make_composed_layout};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::tcgen05::tile_to_mma_shape;
 use crate::sparse_elem::{SparseElemType, get_sparse_elem_type};
 
@@ -202,7 +202,7 @@ pub fn make_sparse_smem_layout_a(
     sparsity: usize,
 ) -> ComposedLayout {
     let what = "make_sparse_smem_layout_a";
-    let MmaOp::Sm100(kind) = tiled_mma.atom().op() else {
+    let MmaOp::Sm100_Blackwell(kind) = tiled_mma.atom().op() else {
         panic!("cute: {what}: the tiled MMA {:?} is not a tcgen05 MMA", tiled_mma.atom().op())
     };
     assert!(
@@ -210,7 +210,7 @@ pub fn make_sparse_smem_layout_a(
         "cute: {what}: sparsity {sparsity} with {:?}; cute-rs's sparse MMAs are 2:4 (sparsity 2)",
         tiled_mma.atom().op()
     );
-    let major = if kind.trans_a { OperandMajorMode::MN } else { OperandMajorMode::K };
+    let major = if kind.trans_a { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
     let (m, _, k) = mma_tiler_mnk;
     // A's partition in logical K, its MMA mode's K then counted in stored elements.
     let logical = tiled_mma.partition_shape_a((m, k));
@@ -222,7 +222,7 @@ pub fn make_sparse_smem_layout_a(
     // The atom of the logical tile with the sparsity is the dense atom of the compressed one.
     let kind_atom = super::sm100::get_smem_layout_atom_ab(major, a_raw_dtype, (ext.0, ext.1 * sparsity), sparsity);
     let atom = crate::nvgpu::tcgen05::make_smem_layout_atom_dtype(kind_atom, a_raw_dtype);
-    let order: &[usize] = if major == OperandMajorMode::K { &[0, 1, 2] } else { &[1, 0, 2] };
+    let order: &[usize] = if major == MN_Major_Or_K_Major::K_Major { &[0, 1, 2] } else { &[1, 0, 2] };
     tile_to_mma_shape(&atom, with_stages(&shape, num_stages), Some(order))
 }
 

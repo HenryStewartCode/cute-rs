@@ -37,11 +37,11 @@
 use crate::atom::copy::{CopyAtom, CopyOp, TiledCopy, make_cotiled_copy};
 use crate::ir::TmemCpShape;
 use crate::layout::{Layout, Tileable};
-use crate::nvgpu::OperandMajorMode;
-use crate::tensor::{AddressSpace, Engine, Tensor, TensorInner};
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::tensor::{AddressSpace, SwizzlingOptions, Tensor, TensorStorageKind};
 use crate::value::Numeric;
 
-pub use crate::nvgpu::cpasync::CtaGroup;
+pub use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 
 use super::smem_desc::{UmmaDescEncoding, UmmaLayoutType, umma_desc_fields};
 
@@ -58,12 +58,12 @@ macro_rules! s2t_ops {
         /// (sm_100a, sm_110a).
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
         pub struct $name {
-            pub cta_group: CtaGroup,
+            pub cta_group: MmaNumberOfBlocksInvolved,
         }
 
         impl $name {
             /// The copy for `cta_group`.
-            pub fn new(cta_group: CtaGroup) -> Self {
+            pub fn new(cta_group: MmaNumberOfBlocksInvolved) -> Self {
                 $name { cta_group }
             }
 
@@ -76,7 +76,7 @@ macro_rules! s2t_ops {
 
         impl From<$name> for CopyOp {
             fn from(op: $name) -> CopyOp {
-                CopyOp::TmemCp { shape: $shape, two_cta: op.cta_group == CtaGroup::TWO }
+                CopyOp::TmemCp { shape: $shape, two_cta: op.cta_group == MmaNumberOfBlocksInvolved::TWO }
             }
         }
     )*};
@@ -223,7 +223,8 @@ pub fn get_s2t_smem_desc_tensor<T: Numeric, U: Numeric>(
         panic!("cute: get_s2t_smem_desc_tensor takes an SMEM-to-TMEM copy atom (tcgen05.Cp..Op), not {op:?}")
     };
     let fail = |why: String| -> ! { panic!("cute: get_s2t_smem_desc_tensor({}): {why}", s2t_op_name(shape)) };
-    let Engine::Memory { buffer, space: crate::ir::MemSpace::Shared, peer: None } = smem.engine else {
+    let TensorStorageKind::Memory { buffer, space: crate::ir::MemSpace::Shared, peer: None } = smem.tensor_storage_kind
+    else {
         fail(format!("the source {smem:?} is not a tensor in this CTA's shared memory"))
     };
     let layout = smem.layout();
@@ -258,9 +259,9 @@ pub fn get_s2t_smem_desc_tensor<T: Numeric, U: Numeric>(
         fail(format!("the atom's values {} are fewer than its {rows} x {k} core-matrix elements", vec.mode(0)));
     }
     let tile = flat.with_shape((rows, k));
-    let layout_type = match &smem.inner {
-        TensorInner::Identity => UmmaLayoutType::SwizzleNone,
-        TensorInner::Swizzle { bytes: Some(sw), .. } => UmmaLayoutType::from_byte_swizzle(*sw)
+    let layout_type = match &smem.swizzling_options {
+        SwizzlingOptions::Identity_NoSwizzle => UmmaLayoutType::SwizzleNone,
+        SwizzlingOptions::Swizzle { bytes: Some(sw), .. } => UmmaLayoutType::from_byte_swizzle(*sw)
             .unwrap_or_else(|| fail(format!("the source's swizzle {sw} (on bytes) is none of UMMA's"))),
         _ => fail("the source is over a composed layout UMMA descriptors do not describe".into()),
     };
@@ -277,7 +278,7 @@ pub fn get_s2t_smem_desc_tensor<T: Numeric, U: Numeric>(
     } else {
         tile
     };
-    let fields = umma_desc_fields(&tile, OperandMajorMode::K, layout_type, bits, enc)
+    let fields = umma_desc_fields(&tile, MN_Major_Or_K_Major::K_Major, layout_type, bits, enc)
         .unwrap_or_else(|why| fail(format!("the core matrices are not a canonical K-major UMMA layout: {why}")));
     let align = crate::builder::with(|b| b.buffer(buffer).align);
     let repeat = layout_type.repeat_bytes();
@@ -297,7 +298,7 @@ pub fn get_s2t_smem_desc_tensor<T: Numeric, U: Numeric>(
     let addr: crate::value::Value<u32> = smem.ptr().toint_i32().to::<u32>();
     let start = (addr.to::<u64>() >> 4u64) & ((1u64 << enc.address_bits()) - 1);
     let desc = start | fields.encode(enc);
-    Tensor::new(Engine::SmemDesc { desc: desc.checked() }, units)
+    Tensor::new(TensorStorageKind::SmemDesc { desc: desc.checked() }, units)
 }
 
 /// CuTe DSL's `tcgen05.append_s2t_broadcast_mode(op, smem_tensor)`: for an

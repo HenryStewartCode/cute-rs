@@ -161,7 +161,7 @@ enum Misuse {
 fn multicast_misuse(misuse: Misuse) -> Kernel {
     Kernel::builder("multicast_misuse").block_dim([64, 1, 1]).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 64), (64, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((64, 64, 2), (64, 1, 4096)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, 64, 2), (64, 1, 4096)));
         let smem = cute_rs::warpgroup::make_smem_layout_atom::<F16>(cute_rs::warpgroup::SmemLayoutAtomKind::K_SW128);
         let smem = tile_to_shape_swizzled(&smem, (64, 64));
         let mc = cpasync::CopyBulkTensorTileG2SMulticastOp::default();
@@ -257,7 +257,7 @@ enum PeerMisuse {
 /// `st.async`s of four values), which copies them to `out`.
 fn peer_misuse(misuse: PeerMisuse) -> Kernel {
     Kernel::builder("peer_misuse").block_dim([64, 1, 1]).build(move || {
-        let out = param_tensor::<f32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
         let send = make_smem_tensor_aligned::<f32>(Layout::col_major(64), 128);
         let recv = make_smem_tensor_aligned::<f32>(Layout::col_major(64), 128);
         let mbar = alloc_smem::<u64>(1, 8);

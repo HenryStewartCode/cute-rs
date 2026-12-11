@@ -56,7 +56,7 @@ pub fn image_masks(cm: usize, cn: usize) -> Kernel {
     Kernel::builder(&name).block_dim([32, 1, 1]).build(move || {
         let size = cm * cn;
         let per = 2 + 2 * size;
-        let out = param_tensor::<i16>("out", Layout::col_major(per * size));
+        let out = global_parameter_tensor::<i16>("out", Layout::col_major(per * size));
         let vmnk = Layout::col_major((1, cm, cn, 1));
         let rank = block_idx_in_cluster();
         if_(thread_idx().x.eq(0), || {
@@ -110,7 +110,7 @@ pub fn multicast_gemm_loads(cm: usize, cn: usize) -> Case {
         let (m_total, n_total) = (64 * cm, 64 * cn);
         let a = param_tensor_aligned::<F16>("a", Layout::new((m_total, MC_K), (MC_K, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((n_total, MC_K), (MC_K, 1)), 16);
-        let sums = param_tensor::<f32>("sums", Layout::col_major(cm * cn * THREADS));
+        let sums = global_parameter_tensor::<f32>("sums", Layout::col_major(cm * cn * THREADS));
         let staged = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64, 2));
         let mc = cpasync::CopyBulkTensorTileG2SMulticastOp::default();
         let (atom_a, tma_a) = cpasync::make_tiled_tma_atom(mc, &a, staged.clone(), (64, 64), cn).into();
@@ -217,7 +217,7 @@ const SLICE: usize = 64;
 pub fn bulk_multicast() -> Case {
     let kernel = Kernel::builder("bulk_multicast").block_dim([64, 1, 1]).build(|| {
         let x = param_tensor_aligned::<f32>("x", Layout::col_major(SLICE * RING), 16);
-        let out = param_tensor::<f32>("out", Layout::new((SLICE * RING, RING), (1, SLICE * RING)));
+        let out = global_parameter_tensor::<f32>("out", Layout::new((SLICE * RING, RING), (1, SLICE * RING)));
         let s = make_smem_tensor_aligned::<f32>(Layout::col_major(SLICE * RING), 128);
         let mbar = alloc_smem::<u64>(1, 8);
         let t = thread_idx().x;
@@ -267,8 +267,8 @@ pub fn bulk_multicast() -> Case {
 pub fn s2s_ring() -> Case {
     const N: usize = 128;
     let kernel = Kernel::builder("s2s_ring").block_dim([64, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(N * RING));
-        let out = param_tensor::<f32>("out", Layout::col_major(N * RING));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N * RING));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(N * RING));
         let send = make_smem_tensor_aligned::<f32>(Layout::col_major(N), 128);
         let recv = make_smem_tensor_aligned::<f32>(Layout::col_major(N), 128);
         let mbar = alloc_smem::<u64>(1, 8);
@@ -321,8 +321,8 @@ pub fn s2s_ring() -> Case {
 pub fn cluster_reduce_st_async() -> Case {
     const PER_CTA: usize = 512;
     let kernel = Kernel::builder("cluster_reduce_st_async").block_dim([THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(PER_CTA * RING));
-        let out = param_tensor::<f32>("out", Layout::col_major(4 * RING));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(PER_CTA * RING));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(4 * RING));
         let partial = make_smem_tensor_aligned::<f32>(Layout::col_major(4), 16);
         let slots = make_smem_tensor_aligned::<f32>(Layout::col_major(4 * RING), 16);
         let mbar = alloc_smem::<u64>(1, 8);

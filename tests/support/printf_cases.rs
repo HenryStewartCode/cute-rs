@@ -110,9 +110,9 @@ global pointer {:#x}
 pub fn hello() -> PrintCase {
     const N: usize = 300;
     let kernel = Kernel::builder("hello_kernel").block_dim([128, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(N));
-        let b = param_tensor::<f32>("b", Layout::col_major(N));
-        let c = param_tensor::<f32>("c", Layout::col_major(N));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(N));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(N));
+        let c = global_parameter_tensor::<f32>("c", Layout::col_major(N));
         let n = param_scalar::<i32>("N");
         let tx = thread_idx().x;
         let bx = block_idx().x;

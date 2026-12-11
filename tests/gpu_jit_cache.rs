@@ -25,7 +25,7 @@ fn device() -> Option<(CudaContext, Toolchain)> {
 
 fn kernel(name: &str, k: f32) -> Kernel {
     Kernel::builder(name).block_dim([64, 1, 1]).build(move || {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
         let i = thread_idx().x;
         x.store(i, x.load(i) + k);
     })

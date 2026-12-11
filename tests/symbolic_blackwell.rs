@@ -29,8 +29,8 @@ mod blackwell_nvfp4_gemm;
 use cute_rs::prelude::*;
 use cute_rs::sim::symbolic::{Expr, ProveError};
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaTF32Op, OperandSource,
-    Pack, Repetition, SmemLayoutAtomKind, St32x32bOp, make_tmem_copy,
+    self, BlackwellMmaF16BF16Op, Field, Ld16x32bx2Op, Ld32x32bOp, MmaF8F6F4Op, MmaI8Op, MmaNumberOfBlocksInvolved,
+    MmaSharedMemoryLayoutPattern, MmaTF32Op, Pack, Repetition, St32x32bOp, TMEM_or_SMEM, make_tmem_copy,
 };
 
 /// `c[i, j]` (C `(m, n)` row-major) sums `a[i, l] * b[j, l]` over `l`, for A `(m, k)` and B
@@ -182,9 +182,9 @@ fn epilogue<C: Numeric>(acc: &Tensor<C>, c: &Tensor<C>, m: usize, n: usize) {
         let ld =
             if half { Ld32x32bOp::new(reps(n / 2)).with_pack(Pack::Pack16bIn32b) } else { Ld32x32bOp::new(reps(n)) };
         let tiled = make_tmem_copy(&make_copy_atom::<C>(ld), &tile);
-        let thr = tiled.get_slice(t);
-        let src = thr.partition_s(&tile);
-        let dst = thr.partition_d(c);
+        let thr = tiled.copy_thread_view(t);
+        let src = thr.create_source_view_for_thread(&tile);
+        let dst = thr.create_destination_view_for_thread(c);
         let frag = make_fragment_like::<C, _>(&dst);
         copy(&tiled, &src, &frag);
         fence_view_async_tmem_load();
@@ -211,9 +211,9 @@ fn epilogue<C: Numeric>(acc: &Tensor<C>, c: &Tensor<C>, m: usize, n: usize) {
 }
 
 /// An `(mn, k)` operand's shared-memory layout of atom `kind`.
-fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> ComposedLayout {
+fn operand_layout<T: Numeric>(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> ComposedLayout {
     let atom = tcgen05::make_smem_layout_atom::<T>(kind);
-    if kind.major_mode() == OperandMajorMode::K {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
         tile_to_shape_swizzled(&atom, (mn, k))
     } else {
         tile_to_shape_swizzled_ordered(&atom, (mn, k), &[1, 0])
@@ -221,8 +221,12 @@ fn operand_layout<T: Numeric>(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> 
 }
 
 /// An `(mn, k)` operand in global memory, row-major (K-major) or column-major (MN-major).
-fn global_layout(kind: SmemLayoutAtomKind, mn: usize, k: usize) -> Layout {
-    if kind.major_mode() == OperandMajorMode::K { Layout::new((mn, k), (k, 1)) } else { Layout::new((mn, k), (1, mn)) }
+fn global_layout(kind: MmaSharedMemoryLayoutPattern, mn: usize, k: usize) -> Layout {
+    if kind.major_mode() == MN_Major_Or_K_Major::K_Major {
+        Layout::new((mn, k), (k, 1))
+    } else {
+        Layout::new((mn, k), (1, mn))
+    }
 }
 
 /// Copy the `(mn, k)` global operand `g` into shared tensor `s` with plain stores by all
@@ -245,7 +249,7 @@ const A_COL: i32 = 128;
 fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
     op: impl Into<MmaAtom>,
     (m, n, k): (usize, usize, usize),
-    (a_kind, b_kind): (SmemLayoutAtomKind, SmemLayoutAtomKind),
+    (a_kind, b_kind): (MmaSharedMemoryLayoutPattern, MmaSharedMemoryLayoutPattern),
     a_tmem: bool,
 ) -> Kernel {
     let atom: MmaAtom = op.into();
@@ -253,7 +257,7 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
     Kernel::builder("tile").block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         let a = param_tensor_aligned::<TA>("a", global_layout(a_kind, m, k), 16);
         let b = param_tensor_aligned::<TB>("b", global_layout(b_kind, n, k), 16);
-        let c = param_tensor::<C>("c", Layout::new((m, n), (n, 1)));
+        let c = global_parameter_tensor::<C>("c", Layout::new((m, n), (n, 1)));
         let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
         let sb = make_smem_tensor_aligned::<TB>(operand_layout::<TB>(b_kind, n, k), 1024);
         let slot = alloc_smem::<u32>(1, 4);
@@ -269,10 +273,10 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
         if_(t.eq(0), || mbarrier_init(&mbar, 1));
         mbarrier_init_fence();
         sync_threads();
-        let thr = mma.get_slice(0);
-        let fb = mma.make_fragment_b(&thr.partition_b(&sb));
+        let thr = mma.create_mma_thread_view(0);
+        let fb = mma.make_fragment_b(&thr.create_thread_view_b(&sb));
         let fa = match &sa {
-            Some(sa) => mma.make_fragment_a(&thr.partition_a(sa)),
+            Some(sa) => mma.make_fragment_a(&thr.create_thread_view_a(sa)),
             None => {
                 // Each warp writes its 32 rows of A (M = 128), K elements per lane, with
                 // tcgen05.st.32x32b: two Float16 values per 32-bit column.
@@ -304,7 +308,7 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
                 gemm(&mma, &acc, &fa.slice((.., .., j)), &fb.slice((.., .., j)), &acc);
                 mma.set(Field::ACCUMULATE, true);
             }
-            if_(elect_one(), || tcgen05::commit(&mbar, None, CtaGroup::ONE));
+            if_(elect_one(), || tcgen05::commit(&mbar, None, MmaNumberOfBlocksInvolved::ONE));
         });
         mbarrier_wait(&mbar, 0);
         epilogue(&acc, &c, m, n);
@@ -321,7 +325,7 @@ fn tile_kernel<TA: Numeric, TB: Numeric, C: Numeric>(
 fn prove_tile<TA: Numeric + Default + Copy, TB: Numeric + Default + Copy, C: Numeric + Default + Copy>(
     kernel: &Kernel,
     (m, n, k): (usize, usize, usize),
-    b_kind: SmemLayoutAtomKind,
+    b_kind: MmaSharedMemoryLayoutPattern,
 ) -> Vec<(String, String, bool)> {
     let args = [
         KernelArg::buffer(&vec![TA::default(); m * k]),
@@ -332,7 +336,8 @@ fn prove_tile<TA: Numeric + Default + Copy, TB: Numeric + Default + Copy, C: Num
     assert!(proof.unmodelled().is_empty(), "{proof}");
     proof.written_exactly_once("c").unwrap();
     // A is K-major; B K- or MN-major (column-major `(n, k)`: element (j, l) at l * n + j).
-    let b_at = |j: usize, l: usize| if b_kind.major_mode() == OperandMajorMode::K { j * k + l } else { l * n + j };
+    let b_at =
+        |j: usize, l: usize| if b_kind.major_mode() == MN_Major_Or_K_Major::K_Major { j * k + l } else { l * n + j };
     let r = proof
         .is_sum_of_products("c", |e| {
             let (i, j) = (e / n, e % n);
@@ -342,15 +347,15 @@ fn prove_tile<TA: Numeric + Default + Copy, TB: Numeric + Default + Copy, C: Num
     r.erased
 }
 
-const K_SW128: SmemLayoutAtomKind = SmemLayoutAtomKind::K_SW128;
-const K_MAJOR: OperandMajorMode = OperandMajorMode::K;
+const K_SW128: MmaSharedMemoryLayoutPattern = MmaSharedMemoryLayoutPattern::K_SW128;
+const K_MAJOR: MN_Major_Or_K_Major = MN_Major_Or_K_Major::K_Major;
 
 /// `.kind::tf32`: the operands' truncation to TFloat32 is part of the term (the concrete run
 /// drops their low mantissa bits), and erased when read as real numbers.
 #[test]
 fn tf32_tile_is_a_sum_of_products() {
     let tile = (128, 64, 32);
-    let op = MmaTF32Op::new((128, 64), CtaGroup::ONE, OperandSource::SMEM, K_MAJOR, K_MAJOR);
+    let op = MmaTF32Op::new((128, 64), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM, K_MAJOR, K_MAJOR);
     let kernel = tile_kernel::<f32, f32, f32>(op, tile, (K_SW128, K_SW128), false);
     let erased = prove_tile::<f32, f32, f32>(&kernel, tile, K_SW128);
     assert_eq!(erased, vec![("Float32".to_string(), "TFloat32".to_string(), false)]);
@@ -361,7 +366,7 @@ fn tf32_tile_is_a_sum_of_products() {
 #[test]
 fn i8_tile_is_a_sum_of_products() {
     let tile = (64, 64, 64);
-    let op = MmaI8Op::new(DType::I8, (64, 64), CtaGroup::ONE, OperandSource::SMEM, K_MAJOR, K_MAJOR);
+    let op = MmaI8Op::new(DType::I8, (64, 64), MmaNumberOfBlocksInvolved::ONE, TMEM_or_SMEM::SMEM, K_MAJOR, K_MAJOR);
     let kernel = tile_kernel::<i8, i8, i32>(op, tile, (K_SW128, K_SW128), false);
     assert!(prove_tile::<i8, i8, i32>(&kernel, tile, K_SW128).is_empty());
 }
@@ -375,8 +380,8 @@ fn fp8_tile_is_a_sum_of_products() {
         DType::F8E5M2,
         DType::F16,
         (64, 64),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
         K_MAJOR,
         K_MAJOR,
     );
@@ -388,15 +393,15 @@ fn fp8_tile_is_a_sum_of_products() {
 #[test]
 fn mn_major_bf16_tile_is_a_sum_of_products() {
     let tile = (128, 64, 64);
-    let b_kind = SmemLayoutAtomKind::MN_SW128;
-    let op = MmaF16BF16Op::new(
+    let b_kind = MmaSharedMemoryLayoutPattern::MN_SW128;
+    let op = BlackwellMmaF16BF16Op::new(
         DType::BF16,
         DType::F32,
         (128, 64, 16),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
         K_MAJOR,
-        OperandMajorMode::MN,
+        MN_Major_Or_K_Major::MN_Major,
     );
     let kernel = tile_kernel::<BF16, BF16, f32>(op, tile, (K_SW128, b_kind), false);
     assert!(prove_tile::<BF16, BF16, f32>(&kernel, tile, b_kind).is_empty());
@@ -407,8 +412,15 @@ fn mn_major_bf16_tile_is_a_sum_of_products() {
 #[test]
 fn a_from_tensor_memory_tile_is_a_sum_of_products() {
     let tile = (128, 64, 32);
-    let op =
-        MmaF16BF16Op::new(DType::F16, DType::F32, (128, 64, 16), CtaGroup::ONE, OperandSource::TMEM, K_MAJOR, K_MAJOR);
+    let op = BlackwellMmaF16BF16Op::new(
+        DType::F16,
+        DType::F32,
+        (128, 64, 16),
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::TMEM,
+        K_MAJOR,
+        K_MAJOR,
+    );
     let kernel = tile_kernel::<F16, F16, f32>(op, tile, (K_SW128, K_SW128), true);
     assert!(prove_tile::<F16, F16, f32>(&kernel, tile, K_SW128).is_empty());
 }

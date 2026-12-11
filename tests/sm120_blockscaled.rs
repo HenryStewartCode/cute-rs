@@ -103,15 +103,15 @@ fn one_warp_kernel<TA: Host, TB: Host, S: Host>(name: &'static str, atom: MmaAto
     let [m, n, ka] = atom.shape_mnk();
     let k = 2 * ka;
     Kernel::builder(name).block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<u8>("a", Layout::new((m, k), (k, 1)));
-        let b = param_tensor::<u8>("b", Layout::new((n, k), (k, 1)));
-        let sfa = param_tensor::<S>("sfa", sf_layout(m, k, vec));
-        let sfb = param_tensor::<S>("sfb", sf_layout(n, k, vec));
-        let c = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let a = global_parameter_tensor::<u8>("a", Layout::new((m, k), (k, 1)));
+        let b = global_parameter_tensor::<u8>("b", Layout::new((n, k), (k, 1)));
+        let sfa = global_parameter_tensor::<S>("sfa", sf_layout(m, k, vec));
+        let sfb = global_parameter_tensor::<S>("sfb", sf_layout(n, k, vec));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mut mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
-        let thr = mma.get_slice(lane_idx());
-        let (ta, tb) = (thr.partition_a(&a), thr.partition_b(&b));
-        let (fa, fb) = (thr.partition_fragment_a::<TA, _>(&a), thr.partition_fragment_b::<TB, _>(&b));
+        let thr = mma.create_mma_thread_view(lane_idx());
+        let (ta, tb) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b));
+        let (fa, fb) = (thr.create_fragment_tensor_for_a::<TA, _>(&a), thr.create_fragment_tensor_for_b::<TB, _>(&b));
         fill(&fa, &ta);
         fill(&fb, &tb);
         let (fsfa, fsfb) = (partition_fragment_sfa(&sfa, &thr), partition_fragment_sfb(&sfb, &thr));
@@ -123,7 +123,7 @@ fn one_warp_kernel<TA: Host, TB: Host, S: Host>(name: &'static str, atom: MmaAto
         for i in 0..psfb.size() {
             fsfb.store(i, psfb.load(i));
         }
-        let acc = thr.partition_fragment_c::<f32, _>(&c);
+        let acc = thr.create_fragment_c::<f32, _>(&c);
         acc.fill(0.0f32);
         if fields {
             mma.set_tensor(Field::SFA, &fsfa);
@@ -132,7 +132,7 @@ fn one_warp_kernel<TA: Host, TB: Host, S: Host>(name: &'static str, atom: MmaAto
         } else {
             gemm(&mma, &acc, (&fa, &fsfa), (&fb, &fsfb), &acc);
         }
-        let tc = thr.partition_c(&c);
+        let tc = thr.create_thread_view_c(&c);
         for i in 0..acc.size() {
             tc.store(i, acc.load(i));
         }
@@ -232,16 +232,16 @@ fn tile_kernel<TA: Host, TB: Host, S: Host>(name: &'static str, atom: MmaAtom, v
     const T: usize = 128;
     let use_mxf8f6f4 = atom.shape_mnk()[2] == 32;
     Kernel::builder(name).block_dim([256, 1, 1]).build(|| {
-        let a = param_tensor::<u8>("a", Layout::new((T, k), (k, 1)));
-        let b = param_tensor::<u8>("b", Layout::new((T, k), (k, 1)));
-        let gsfa = param_tensor::<S>("sfa", tile_atom_to_shape_sf((T, k), vec));
-        let gsfb = param_tensor::<S>("sfb", tile_atom_to_shape_sf((T, k), vec));
-        let c = param_tensor::<f32>("c", Layout::new((T, T), (T, 1)));
+        let a = global_parameter_tensor::<u8>("a", Layout::new((T, k), (k, 1)));
+        let b = global_parameter_tensor::<u8>("b", Layout::new((T, k), (k, 1)));
+        let gsfa = global_parameter_tensor::<S>("sfa", tile_atom_to_shape_sf((T, k), vec));
+        let gsfb = global_parameter_tensor::<S>("sfb", tile_atom_to_shape_sf((T, k), vec));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((T, T), (T, 1)));
         let perm = get_permutation_mnk((T, T, k), vec, use_mxf8f6f4);
         let mma = make_tiled_mma(atom.clone(), Layout::col_major((4, 2, 1))).with_permutation_mnk(perm);
         let two = |l: Layout| Layout::from_modes([l.mode(0), l.mode(1)]);
-        let ssfa = make_smem_tensor::<S>(two(sm120_make_smem_layout_sfa(&mma, (T, T, k), vec, 1)));
-        let ssfb = make_smem_tensor::<S>(two(sm120_make_smem_layout_sfb(&mma, (T, T, k), vec, 1)));
+        let ssfa = make_shared_memory_tensor::<S>(two(sm120_make_smem_layout_sfa(&mma, (T, T, k), vec, 1)));
+        let ssfb = make_shared_memory_tensor::<S>(two(sm120_make_smem_layout_sfb(&mma, (T, T, k), vec, 1)));
         // Stage the scale factors: one store per (row, K-block).
         let t = thread_idx().x;
         let blocks = (T * k / vec) as i32;
@@ -252,9 +252,9 @@ fn tile_kernel<TA: Host, TB: Host, S: Host>(name: &'static str, atom: MmaAtom, v
             ssfb.store((r, kb), gsfb.load((r, kb)));
         });
         sync_threads();
-        let thr = mma.get_slice(t);
-        let (ta, tb) = (thr.partition_a(&a), thr.partition_b(&b));
-        let (fa, fb) = (thr.partition_fragment_a::<TA, _>(&a), thr.partition_fragment_b::<TB, _>(&b));
+        let thr = mma.create_mma_thread_view(t);
+        let (ta, tb) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b));
+        let (fa, fb) = (thr.create_fragment_tensor_for_a::<TA, _>(&a), thr.create_fragment_tensor_for_b::<TB, _>(&b));
         fill(&fa, &ta);
         fill(&fb, &tb);
         let fsfa = partition_fragment_sfa(&ssfa, &thr);
@@ -272,13 +272,13 @@ fn tile_kernel<TA: Host, TB: Host, S: Host>(name: &'static str, atom: MmaAtom, v
             Tree::Branch(vec![Tree::Leaf(Some(tile(1))), Tree::Leaf(Some(tile(2)))]),
         );
         for (tc, s, f) in [(&copy_a, &ssfa, &fsfa), (&copy_b, &ssfb, &fsfb)] {
-            let thr_copy = tc.get_slice(t);
-            copy(tc, &thr_copy.partition_s(s), &thr_copy.retile_d(f));
+            let thr_copy = tc.copy_thread_view(t);
+            copy(tc, &thr_copy.create_source_view_for_thread(s), &thr_copy.retile_destination(f));
         }
-        let acc = thr.partition_fragment_c::<f32, _>(&c);
+        let acc = thr.create_fragment_c::<f32, _>(&c);
         acc.fill(0.0f32);
         gemm(&mma, &acc, (&fa, &fsfa), (&fb, &fsfb), &acc);
-        let tcc = thr.partition_c(&c);
+        let tcc = thr.create_thread_view_c(&c);
         for i in 0..acc.size() {
             tcc.store(i, acc.load(i));
         }
@@ -418,7 +418,7 @@ fn one_warp_missing_scales() -> Kernel {
     Kernel::builder("bs_missing").block_dim([32, 1, 1]).build(|| {
         let mma =
             make_tiled_mma(MmaMXF8Op::new(DType::F8E4M3FN, DType::F32, DType::F8E8M0FNU), Layout::col_major((1, 1, 1)));
-        let thr = mma.get_slice(lane_idx());
+        let thr = mma.create_mma_thread_view(lane_idx());
         let a = make_fragment::<E4>((16, 1, 1));
         let b = make_fragment::<E4>((8, 1, 1));
         let c = make_fragment::<f32>((4, 1, 1));
@@ -461,10 +461,10 @@ fn body<TA: Host, TB: Host, S: Numeric>(atom: MmaAtom) {
     let [_, _, ka] = atom.shape_mnk();
     let (na, nb) = if ka == 64 { (32, 16) } else { (16, 8) };
     let mma = make_tiled_mma(atom, Layout::col_major((1, 1, 1)));
-    let ga = param_tensor::<u8>("a", Layout::col_major(na));
-    let gb = param_tensor::<u8>("b", Layout::col_major(nb));
-    let gs = param_tensor::<S>("sf", Layout::col_major(ka));
-    let out = param_tensor::<f32>("out", Layout::col_major(128));
+    let ga = global_parameter_tensor::<u8>("a", Layout::col_major(na));
+    let gb = global_parameter_tensor::<u8>("b", Layout::col_major(nb));
+    let gs = global_parameter_tensor::<S>("sf", Layout::col_major(ka));
+    let out = global_parameter_tensor::<f32>("out", Layout::col_major(128));
     let frag = |n: usize| (make_fragment::<TA>((n, 1, 1)), make_fragment::<TB>((n, 1, 1)));
     let (a, _) = frag(na);
     let (_, b) = frag(nb);
@@ -485,7 +485,7 @@ fn body<TA: Host, TB: Host, S: Numeric>(atom: MmaAtom) {
 /// [`body`] with the element types of `atom`.
 fn body_of(atom: MmaAtom) {
     use DType::*;
-    let MmaOp::Sm120(k) = atom.op() else { unreachable!() };
+    let MmaOp::Sm120_Blackwell(k) = atom.op() else { unreachable!() };
     match (k.a, k.b, k.sf_vec_size) {
         (F4E2M1FN, F4E2M1FN, 32) => body::<Fp4, Fp4, Ue8>(atom),
         (F4E2M1FN, F4E2M1FN, _) => body::<Fp4, Fp4, E4>(atom),

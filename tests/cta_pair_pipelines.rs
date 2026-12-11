@@ -44,7 +44,8 @@ use cute_rs::pipeline::{
 };
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind,
+    self, BlackwellMmaF16BF16Op, Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern,
+    Repetition, TMEM_or_SMEM,
 };
 use cute_rs::utils::sm100::{
     Sm100TmaLoadOp, cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, cluster_shape_to_tma_atom_sfb,
@@ -131,8 +132,8 @@ fn pair_vmnk(cluster: (usize, usize, usize)) -> Layout {
 fn masks_kernel(cluster: (usize, usize, usize), mcast: (u32, u32)) -> Kernel {
     Kernel::builder("pair_masks").block_dim([32, 1, 1]).target(Arch::Sm100a).build(move || {
         let ctas = cluster.0 * cluster.1 * cluster.2;
-        let out = param_tensor::<i32>("out", Layout::row_major((ctas, 8)));
-        let sig = param_tensor::<i32>("sig", Layout::row_major((ctas, 32, 2)));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((ctas, 8)));
+        let sig = global_parameter_tensor::<i32>("sig", Layout::row_major((ctas, 32, 2)));
         let vmnk = pair_vmnk(cluster);
         let one = CooperativeGroup::new(Agent::Thread, 1);
         let tma = PipelineTmaUmma::create(
@@ -265,16 +266,16 @@ fn pair_pipeline_kernel(fault: PairFault) -> Kernel {
         let tiler = (PM, PN, 64);
         let a = param_tensor_aligned::<F16>("a", Layout::new((PM, PK), (PK, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((PN, PK), (PK, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((PM, PN), (PN, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((PM, PN), (PN, 1)));
         let mma = make_trivial_tiled_mma(
             DType::F16,
             DType::F16,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
-            CtaGroup::TWO,
+            MmaNumberOfBlocksInvolved::TWO,
             (PM, PN),
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
         let cluster = (2, 1, 1);
         let vmnk = Layout::col_major(cluster).tiled_divide(&Tree::Branch(vec![Tree::Leaf(Some(mma.thr_id().clone()))]));
@@ -313,11 +314,11 @@ fn pair_pipeline_kernel(fault: PairFault) -> Kernel {
 
         let v = block_idx().x % 2;
         let leader = v.eq(0);
-        let thr = mma.get_slice(v);
+        let thr = mma.create_mma_thread_view(v);
         let coord = (Int32::from(0), Int32::from(0), ..);
         let ga = local_tile_proj(&tma_a, tiler, coord, &[true, false, true]);
         let gb = local_tile_proj(&tma_b, tiler, coord, &[false, true, true]);
-        let (tcga, tcgb) = (thr.partition_a(&ga), thr.partition_b(&gb));
+        let (tcga, tcgb) = (thr.create_thread_view_a(&ga), thr.create_thread_view_b(&gb));
         let lay = make_layout(1, 0);
         let (tas, tag) = cpasync::tma_partition(&atom_a, 0, &lay, &sa.group_modes(0, 3), &tcga.group_modes(0, 3));
         let (tbs, tbg) = cpasync::tma_partition(&atom_b, 0, &lay, &sb.group_modes(0, 3), &tcgb.group_modes(0, 3));
@@ -512,19 +513,19 @@ fn multi_consumer_kernel(signalling: Signalling) -> Kernel {
     Kernel::builder("multi_consumer").block_dim([192, 1, 1]).target(Arch::Sm100a).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((XM, XK), (XK, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((XN, XK), (XK, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((XM, XN), (XN, 1)));
-        let sums = param_tensor::<f32>("sums", Layout::col_major(XM));
-        let op = MmaF16BF16Op::new(
+        let c = global_parameter_tensor::<f32>("c", Layout::new((XM, XN), (XN, 1)));
+        let sums = global_parameter_tensor::<f32>("sums", Layout::col_major(XM));
+        let op = BlackwellMmaF16BF16Op::new(
             DType::F16,
             DType::F32,
             (XM, XN),
-            CtaGroup::ONE,
-            OperandSource::SMEM,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MmaNumberOfBlocksInvolved::ONE,
+            TMEM_or_SMEM::SMEM,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
         );
         let mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
-        let atom = tcgen05::make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
+        let atom = tcgen05::make_smem_layout_atom::<F16>(MmaSharedMemoryLayoutPattern::K_SW128);
         let (a_staged, b_staged) =
             (tile_to_shape_swizzled(&atom, (XM, XKT, 2)), tile_to_shape_swizzled(&atom, (XN, XKT, 2)));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
@@ -585,14 +586,14 @@ fn multi_consumer_kernel(signalling: Signalling) -> Kernel {
                 tmem.retrieve_ptr::<f32>(),
                 mma.make_fragment_c::<f32>(&mma.partition_shape_c((XM, XN))).layout().clone(),
             );
-            let thr = mma.get_slice(0);
+            let thr = mma.create_mma_thread_view(0);
             let (_, mut cons) = pipe.make_participants();
             let (mut accp, _) = acc.make_participants();
             let acc_h = accp.acquire_and_advance(None);
             for kt in 0..XK_TILES {
                 let h = cons.wait_and_advance(None);
-                let fa = mma.make_fragment_a(&thr.partition_a(&sa.slice((.., .., h.index()))));
-                let fb = mma.make_fragment_b(&thr.partition_b(&sb.slice((.., .., h.index()))));
+                let fa = mma.make_fragment_a(&thr.create_thread_view_a(&sa.slice((.., .., h.index()))));
+                let fb = mma.make_fragment_b(&thr.create_thread_view_b(&sb.slice((.., .., h.index()))));
                 let mut m = mma.clone();
                 for kb in 0..XKT / 16 {
                     m.set(Field::ACCUMULATE, kt > 0 || kb > 0);
@@ -779,7 +780,7 @@ fn multi_consumer_ptx_for_sm100a() {
 /// Every branch of `cluster_shape_to_tma_atom_A/B/SFB`.
 #[test]
 fn tma_atom_selection() {
-    use CtaGroup::{ONE, TWO};
+    use MmaNumberOfBlocksInvolved::{ONE, TWO};
     let one = Layout::new(1, 0);
     let two = Layout::new(2, 1);
     let tile = |g| Sm100TmaLoadOp::Tile(cpasync::CopyBulkTensorTileG2SOp { cta_group: g });

@@ -140,8 +140,8 @@ fn host_tensors_round_trip_through_the_device() {
 /// `y[i] = 2 x[i]`.
 fn doubler() -> Kernel {
     Kernel::builder("doubler").block_dim([128, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(1024));
-        let y = param_tensor::<f32>("y", Layout::col_major(1024));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(1024));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(1024));
         let i = block_idx().x * 128 + thread_idx().x;
         y.store(i, x.load(i) * 2.0f32);
     })

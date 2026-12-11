@@ -57,7 +57,7 @@ fn reserved_buffers_come_first() {
 fn kernels_without_reserved_buffers_keep_their_layout() {
     let kernel = Kernel::build("user_only", || {
         alloc_smem::<u8>(5, 1).store(1u8);
-        make_smem_tensor::<f32>(Layout::col_major(8)).store(0, 1.0f32);
+        make_shared_memory_tensor::<f32>(Layout::col_major(8)).store(0, 1.0f32);
         alloc_smem::<u64>(1, 8).store(2u64);
     });
     let layout = kernel.ir().shared_memory_layout();
@@ -71,7 +71,7 @@ fn kernels_without_reserved_buffers_keep_their_layout() {
 #[test]
 fn partition_queries_see_later_allocations() {
     let kernel = Kernel::builder("late_queries").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(4));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4));
         let first = cute_rs::memory::calculate_total_usage();
         if_(thread_idx().x.eq(0), || {
             out.store(0, first);
@@ -246,7 +246,7 @@ fn sync_objects_are_generic() {
         s.max()
     }
     let kernel = Kernel::builder("generic_sync").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let group = CooperativeGroup::new(Agent::ThreadBlock, 1);
         let bars = MbarrierArray::new(&alloc_reserved_mbarrier(1, 1), 1, (PipelineOp::AsyncThread, group), 0);
         sync_threads();

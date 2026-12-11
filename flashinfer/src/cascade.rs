@@ -273,7 +273,7 @@ fn large_of<T: Numeric>(dtype: Dtype, head_dim: usize) -> Kernel {
         let stage_vecs = bdy * bdx; // 16-byte vectors per stage
 
         let v_smem = make_smem_tensor_aligned::<T>(Layout::col_major(STAGES * stage_vecs * VEC), 16);
-        let s_smem = make_smem_tensor::<f32>(Layout::col_major(LARGE_THREADS));
+        let s_smem = make_shared_memory_tensor::<f32>(Layout::col_major(LARGE_THREADS));
         let atom = make_copy_atom::<T>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         const BOUND: usize = 1 << 30;
         let g = make_tensor(&v, Layout::col_major((VEC, BOUND / VEC)));

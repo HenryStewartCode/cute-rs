@@ -105,8 +105,8 @@ pub fn get_cta_v_map_ab<T>(
 ) -> Layout {
     let op = tiled_mma.atom().op();
     let scaled = match op {
-        MmaOp::Sm120(_) => true,
-        MmaOp::Sm100(kind) => kind.scale.is_some(),
+        MmaOp::Sm120_Blackwell(_) => true,
+        MmaOp::Sm100_Blackwell(kind) => kind.scale.is_some(),
         _ => false,
     };
     if matches!(input_operand, MmaOperand::SFA | MmaOperand::SFB) && !scaled {
@@ -131,11 +131,11 @@ pub fn get_cta_v_map_ab<T>(
     let tiler: Tiler = (mn, mma_tiler_mnk.2).into();
     let g_tile = crate::nvgpu::tma_atom::tiler_v_map(glayout, &tiler)
         .unwrap_or_else(|e| panic!("experimental::get_cta_v_map_ab: {e}"));
-    if let MmaOp::Sm120(_) = op {
+    if let MmaOp::Sm120_Blackwell(_) = op {
         return g_tile;
     }
     // The value mode of the MMA's partition, flattened to (FrgV, Rest_MN, Rest_K).
-    let frg = tiled_mma.thrfrg(&g_tile, which).mode(1);
+    let frg = tiled_mma.make_thread_fragment_layout(&g_tile, which).mode(1);
     let rest = frg.mode(1);
     Layout::from_modes([frg.mode(0), rest.mode(0), rest.mode(1)])
 }
@@ -187,7 +187,7 @@ pub fn make_tmem_layout_acc(tiled_mma: &TiledMma, mnk_tiler: (usize, usize, usiz
 pub fn make_tmem_layout_a(tiled_mma: &TiledMma, mk_tiler: (usize, usize), stage: usize) -> Layout {
     check_tcgen05(tiled_mma, "make_tmem_layout_a");
     let shape = append_mode(tiled_mma.partition_shape_a(mk_tiler), stage);
-    let MmaOp::Sm100(kind) = tiled_mma.atom().op() else { unreachable!("a tcgen05 MMA") };
+    let MmaOp::Sm100_Blackwell(kind) = tiled_mma.atom().op() else { unreachable!("a tcgen05 MMA") };
     assert!(
         kind.a_tmem,
         "experimental::make_tmem_layout_a: {} reads A from shared memory (a_src=OperandSource.SMEM), not tensor memory",
@@ -225,7 +225,7 @@ pub fn make_t2r_rmem_layout<A: Numeric, T>(
     g_c_mnl_epi: &Tensor<T>,
     tidx: impl Into<IndexExpr>,
 ) -> Layout {
-    let part = tiled_copy_t2r.get_slice(tidx).partition_d(g_c_mnl_epi);
+    let part = tiled_copy_t2r.copy_thread_view(tidx).create_destination_view_for_thread(g_c_mnl_epi);
     let rest = part.rank().saturating_sub(3);
     make_layout_like(slice_after(&part, 3, &vec![IndexExpr::from(0); rest]).layout())
 }
@@ -255,7 +255,7 @@ fn check_mainloop_pipeline<P: AsGenericPipeline, T>(
             raw.consumer()
         ));
     }
-    let MmaOp::Sm100(kind) = tiled_mma.atom().op() else { unreachable!("a tcgen05 MMA") };
+    let MmaOp::Sm100_Blackwell(kind) = tiled_mma.atom().op() else { unreachable!("a tcgen05 MMA") };
     if umma.iter().any(|&o| is_2sm(o) != kind.two_cta) {
         fail(format!(
             "the {name} pipeline's MMA ({}) and the tiled MMA ({}) disagree on the CTA group: a 2SM MMA consumes a \
@@ -410,7 +410,7 @@ pub fn mainloop_mma_sm120<A: Numeric, SA: Numeric, B: Numeric, SB: Numeric>(
 ) {
     let _at = builder::LocationScope::new();
     assert!(
-        matches!(tiled_mma.atom().op(), MmaOp::Sm120(_)),
+        matches!(tiled_mma.atom().op(), MmaOp::Sm120_Blackwell(_)),
         "experimental::mainloop_mma_sm120: {:?} is not an SM120 block-scaled warp MMA",
         tiled_mma.atom().op()
     );
@@ -699,8 +699,8 @@ fn epilogue_core<Acc: Numeric, D: Numeric, P: AsGenericPipeline>(
     let smem_d = allocate::<D>(AddressSpace::Smem, smem_layout, 1024);
 
     let mut thread_amax = options.amax_out.as_ref().map(|_| Float32::from(0.0f32));
-    let thr_t2r = tiled_copy_t2r.get_slice(tid);
-    let thr_r2s = tiled_copy_r2s.get_slice(tid);
+    let thr_t2r = tiled_copy_t2r.copy_thread_view(tid);
+    let thr_r2s = tiled_copy_r2s.copy_thread_view(tid);
     for i in 0..subtiles {
         let real: IndexExpr = match &drain {
             Some(d) => d.subtile_index(i, subtiles).into(),

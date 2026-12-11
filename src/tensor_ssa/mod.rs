@@ -79,7 +79,7 @@ use crate::control::Carry;
 use crate::elementwise;
 use crate::ir::{DType, ValueId};
 use crate::layout::{Coord, IntTuple, Layout, SliceCoord, Tree};
-use crate::tensor::{Engine, Tensor};
+use crate::tensor::{Tensor, TensorStorageKind};
 use crate::value::{IntoValue, Numeric, Value, select};
 
 pub(crate) use convert::{convert_values, has_wide_conversion};
@@ -503,7 +503,7 @@ impl<T: Numeric> Tensor<T> {
     #[track_caller]
     pub fn load_ssa(&self) -> TensorSsa<T> {
         let _at = LocationScope::new();
-        if let Engine::ArithTuple(_) = self.engine {
+        if let TensorStorageKind::CoordinateOriginOffset(_) = self.tensor_storage_kind {
             panic!(
                 "Tensor::load_ssa: {self:?} is a coordinate tensor, which holds coordinates, not values; read them \
                  with coord()"
@@ -532,7 +532,7 @@ impl<T: Numeric> Tensor<T> {
     #[track_caller]
     pub fn store_ssa<U: Numeric>(&self, data: &TensorSsa<U>) {
         let _at = LocationScope::new();
-        if let Engine::ArithTuple(_) = self.engine {
+        if let TensorStorageKind::CoordinateOriginOffset(_) = self.tensor_storage_kind {
             panic!("Tensor::store_ssa: {self:?} is a coordinate tensor, which is read-only");
         }
         let shape = self.ssa_shape();

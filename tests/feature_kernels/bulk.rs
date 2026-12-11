@@ -35,8 +35,8 @@ pub fn cp_async_bulk_round_trip() -> Case {
     const TILE_BYTES: i32 = (BULK_TILE * 2) as i32;
     let kernel = Kernel::builder("cp_async_bulk_round_trip").block_dim([64, 1, 1]).build(|| {
         let n = BULK_BLOCKS * BULK_TILES * BULK_TILE;
-        let src = param_tensor::<F16>("src", Layout::col_major(n));
-        let dst = param_tensor::<F16>("dst", Layout::col_major(n));
+        let src = global_parameter_tensor::<F16>("src", Layout::col_major(n));
+        let dst = global_parameter_tensor::<F16>("dst", Layout::col_major(n));
         let base = block_idx().x * (BULK_TILES * BULK_TILE) as i32;
         let smem = alloc_smem::<F16>(2 * BULK_TILE, 128);
         let (full, empty) = (alloc_smem::<u64>(2, 8), alloc_smem::<u64>(2, 8));
@@ -102,9 +102,9 @@ const REUSE_THREADS: usize = 128;
 /// writes.
 pub fn bulk_store_reuse() -> Case {
     let kernel = Kernel::builder("bulk_store_reuse").block_dim([REUSE_THREADS as u32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(REUSE_TILE));
-        let out = param_tensor::<f32>("out", Layout::col_major((REUSE_TILE, 2)));
-        let smem = make_smem_tensor::<f32>(Layout::col_major((REUSE_THREADS, REUSE_TILE / REUSE_THREADS)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(REUSE_TILE));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((REUSE_TILE, 2)));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major((REUSE_THREADS, REUSE_TILE / REUSE_THREADS)));
         let t = thread_idx().x;
         let atom = make_copy_atom::<f32>(cpasync::CopyBulkS2GOp);
         for round in 0..2usize {
@@ -145,8 +145,8 @@ pub fn bulk_cases_sm90() -> Vec<Case> {
 /// element, which the SM89 GPU runs.
 pub fn fence_proxy_alias() -> Case {
     let kernel = Kernel::builder("fence_proxy_alias").block_dim([64, 1, 1]).build(|| {
-        let x = param_tensor::<i32>("x", Layout::col_major(64));
-        let y = param_tensor::<i32>("y", Layout::col_major(64));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(64));
+        let y = global_parameter_tensor::<i32>("y", Layout::col_major(64));
         let t = thread_idx().x;
         y.store(t, x.load(t) * 3);
         fence_proxy(FenceProxyKind::Alias);

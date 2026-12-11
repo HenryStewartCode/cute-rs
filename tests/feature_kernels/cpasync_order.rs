@@ -71,13 +71,13 @@ pub fn pipeline_cp_async_ring(ring: CpAsyncRing) -> Case {
     let tile = ring.tile();
     let threads = ring.threads();
     let kernel = Kernel::builder(name).block_dim([threads as u32, 1, 1]).target(Arch::Sm89).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(CPA_ITEMS * tile));
-        let out = param_tensor::<u32>("out", Layout::col_major(CPA_ITEMS * tile));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(CPA_ITEMS * tile));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(CPA_ITEMS * tile));
         let producer_group = CooperativeGroup::new(Agent::Warp, ring.producers);
         let consumer_group = CooperativeGroup::new(Agent::Warp, ring.consumers);
         let pipeline =
             PipelineCpAsync::create(ring.stages, producer_group, consumer_group, PipelineCpAsyncOptions::default());
-        let data = make_smem_tensor::<u32>(Layout::col_major(ring.stages * tile));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(ring.stages * tile));
         let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let chunk = Layout::col_major(4);
         let t = thread_idx().x;
@@ -157,8 +157,8 @@ pub fn pipeline_order_log(log: OrderLog) -> Case {
     let threads = log.groups * log.group_warps * 32;
     let entries = log.groups * PO_ROUNDS;
     let kernel = Kernel::builder(name).block_dim([threads as u32, 1, 1]).target(Arch::Sm89).build(move || {
-        let out = param_tensor::<i32>("log", Layout::col_major(PO_DEPTH * entries + 1));
-        let counters = make_smem_tensor::<i32>(Layout::col_major(PO_DEPTH));
+        let out = global_parameter_tensor::<i32>("log", Layout::col_major(PO_DEPTH * entries + 1));
+        let counters = make_shared_memory_tensor::<i32>(Layout::col_major(PO_DEPTH));
         let t = thread_idx().x;
         // Written before the pipeline's init sync.
         if_(t.eq(0), || {

@@ -107,16 +107,16 @@ pub fn handoff_value(k: u32, x: u32) -> u32 {
 pub fn ordered_handoffs() -> Case {
     const N: usize = 128;
     let kernel = Kernel::builder("ordered_handoffs").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(2 * N));
-        let gflags = param_tensor::<u32>("gflags", Layout::col_major(2 * 8));
-        let out = param_tensor::<u32>("out", Layout::row_major((2 * N, 2)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(2 * N));
+        let gflags = global_parameter_tensor::<u32>("gflags", Layout::col_major(2 * 8));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((2 * N, 2)));
         let t = thread_idx().x;
         let b = block_idx().x;
         let row = b * N as i32 + t;
         let x = xs.load(row);
         let warp = warp_idx();
         let lane = t % 32;
-        let data = make_smem_tensor::<u32>(Layout::col_major(7 * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(7 * 32));
         let sflags = alloc_smem::<u32>(4, 16);
         let sflag = |k: usize| sflags.offset(k);
         let gflag = |k: usize| gflags.ptr().offset(IndexExpr::from(b) * 8 + k);
@@ -301,24 +301,24 @@ pub fn cache_hints() -> Case {
     use CacheOperator::*;
     const K: usize = 40;
     let kernel = Kernel::builder("cache_hints").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T * K));
-        let hs = param_tensor::<F16>("hs", Layout::col_major(T * 16));
-        let bs = param_tensor::<u8>("bs", Layout::col_major(T * 32));
-        let ws = param_tensor::<u16>("ws", Layout::col_major(T * 2));
-        let ds = param_tensor::<f64>("ds", Layout::col_major(T * 4));
-        let ls = param_tensor::<i64>("ls", Layout::col_major(T));
-        let fs = param_tensor::<f32>("fs", Layout::col_major(T * 4));
-        let qs = param_tensor::<BF16>("qs", Layout::col_major(T * 2));
-        let is = param_tensor::<i8>("is", Layout::col_major(T * 4));
-        let out = param_tensor::<u32>("out", Layout::col_major(T * K));
-        let oh = param_tensor::<F16>("oh", Layout::col_major(T * 16));
-        let ob = param_tensor::<u8>("ob", Layout::col_major(T * 32));
-        let ow = param_tensor::<u16>("ow", Layout::col_major(T * 2));
-        let od = param_tensor::<f64>("od", Layout::col_major(T * 4));
-        let ol = param_tensor::<i64>("ol", Layout::col_major(T));
-        let of = param_tensor::<f32>("of", Layout::col_major(T * 4));
-        let oq = param_tensor::<BF16>("oq", Layout::col_major(T * 2));
-        let oi = param_tensor::<i8>("oi", Layout::col_major(T * 4));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T * K));
+        let hs = global_parameter_tensor::<F16>("hs", Layout::col_major(T * 16));
+        let bs = global_parameter_tensor::<u8>("bs", Layout::col_major(T * 32));
+        let ws = global_parameter_tensor::<u16>("ws", Layout::col_major(T * 2));
+        let ds = global_parameter_tensor::<f64>("ds", Layout::col_major(T * 4));
+        let ls = global_parameter_tensor::<i64>("ls", Layout::col_major(T));
+        let fs = global_parameter_tensor::<f32>("fs", Layout::col_major(T * 4));
+        let qs = global_parameter_tensor::<BF16>("qs", Layout::col_major(T * 2));
+        let is = global_parameter_tensor::<i8>("is", Layout::col_major(T * 4));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T * K));
+        let oh = global_parameter_tensor::<F16>("oh", Layout::col_major(T * 16));
+        let ob = global_parameter_tensor::<u8>("ob", Layout::col_major(T * 32));
+        let ow = global_parameter_tensor::<u16>("ow", Layout::col_major(T * 2));
+        let od = global_parameter_tensor::<f64>("od", Layout::col_major(T * 4));
+        let ol = global_parameter_tensor::<i64>("ol", Layout::col_major(T));
+        let of = global_parameter_tensor::<f32>("of", Layout::col_major(T * 4));
+        let oq = global_parameter_tensor::<BF16>("oq", Layout::col_major(T * 2));
+        let oi = global_parameter_tensor::<i8>("oi", Layout::col_major(T * 4));
         let t = thread_idx().x;
         let at = |n: usize, j: usize| IndexExpr::from(t) * n + j;
         let policy: Int64 =
@@ -362,7 +362,7 @@ pub fn cache_hints() -> Case {
         let v = load_vector::<u32, 4>(&xs.ptr().offset(at(K, 32)), LoadOptions { cop: Some(Cg), ..l });
         store_vector(&out.ptr().offset(at(K, 32)), v, StoreOptions { sem: MemoryOrder::Sc, scope: sys, ..s });
         // Cache operators and volatile accesses on shared memory.
-        let smem = make_smem_tensor::<u32>(Layout::col_major(3 * T));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(3 * T));
         store(&smem.ptr().offset(t), load(&xs.ptr().offset(at(K, 36)), l), StoreOptions { cop: Some(Wt), ..s });
         let pair = load_vector::<u32, 2>(&xs.ptr().offset(at(K, 38)), l);
         store_vector(&smem.ptr().offset(IndexExpr::from(t) * 2 + T), pair, StoreOptions { sem: volatile, ..s });
@@ -515,8 +515,8 @@ pub fn cache_hints() -> Case {
 pub fn prefetches() -> Case {
     use PrefetchCacheLevel::L2;
     let kernel = Kernel::builder("prefetches").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T));
-        let out = param_tensor::<f32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let p = xs.ptr().offset(t);
         let l2 = PrefetchOptions { cache_level: Some(L2), ..Default::default() };
@@ -549,15 +549,15 @@ pub fn prefetches() -> Case {
 pub fn cluster_scope_handoff() -> Case {
     const N: usize = 64;
     let kernel = Kernel::builder("cluster_scope_handoff").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(2 * N));
-        let gflags = param_tensor::<u32>("gflags", Layout::col_major(2 * 4));
-        let out = param_tensor::<u32>("out", Layout::row_major((2 * N, 2)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(2 * N));
+        let gflags = global_parameter_tensor::<u32>("gflags", Layout::col_major(2 * 4));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((2 * N, 2)));
         let t = thread_idx().x;
         let b = block_idx().x;
         let row = b * N as i32 + t;
         let x = xs.load(row);
         let lane = t % 32;
-        let data = make_smem_tensor::<u32>(Layout::col_major(2 * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(2 * 32));
         let sflag = alloc_smem::<u32>(1, 4);
         let gflag = gflags.ptr().offset(IndexExpr::from(b) * 4);
         let cluster = Some(MemoryScope::Cluster);
@@ -635,11 +635,12 @@ pub fn global_copy_atoms() -> Case {
     const N: usize = 16;
     let kernel = Kernel::builder("global_copy_atoms").block_dim([T as u32, 1, 1]).build(|| {
         let tile = Layout::col_major((M, N));
-        let a = param_tensor::<f32>("a", tile.clone());
-        let b = param_tensor::<f32>("b", tile.clone());
-        let h = param_tensor::<F16>("h", tile.clone());
-        let o: Vec<Tensor<f32>> = (0..8).map(|k| param_tensor::<f32>(&format!("o{k}"), tile.clone())).collect();
-        let oh = param_tensor::<F16>("oh", tile.clone());
+        let a = global_parameter_tensor::<f32>("a", tile.clone());
+        let b = global_parameter_tensor::<f32>("b", tile.clone());
+        let h = global_parameter_tensor::<F16>("h", tile.clone());
+        let o: Vec<Tensor<f32>> =
+            (0..8).map(|k| global_parameter_tensor::<f32>(&format!("o{k}"), tile.clone())).collect();
+        let oh = global_parameter_tensor::<F16>("oh", tile.clone());
         let t = thread_idx().x;
         let (cta, gpu, sys) = (MemoryScope::Cta, MemoryScope::Gpu, MemoryScope::Sys);
         let g2r = |bits, attrs| make_copy_atom::<f32>(CopyOp::G2R { bits, attrs });
@@ -653,13 +654,13 @@ pub fn global_copy_atoms() -> Case {
         let move_tile =
             |src: &Tensor<f32>, g: CopyAtom<f32>, dst: &Tensor<f32>, r: CopyAtom<f32>, policy: Option<Int64>| {
                 let (tg, tr) = (tiled(&g), tiled(&r));
-                let s = tg.get_slice(t).partition_s(src);
+                let s = tg.copy_thread_view(t).create_source_view_for_thread(src);
                 let frag = make_fragment_like::<f32, f32>(&s);
                 copy_with(&tg, &s, &frag, CopyOptions { cache_policy: policy, ..CopyOptions::default() });
                 copy_with(
                     &tr,
                     &frag,
-                    &tr.get_slice(t).partition_d(dst),
+                    &tr.copy_thread_view(t).create_destination_view_for_thread(dst),
                     CopyOptions { cache_policy: policy, ..CopyOptions::default() },
                 );
             };
@@ -685,17 +686,18 @@ pub fn global_copy_atoms() -> Case {
         // Rows 0 to 19 only, element by element.
         let (tg, tr) =
             (tiled(&g2r(0, load(MemoryOrder::Relaxed, gpu))), tiled(&r2g(0, store(MemoryOrder::Release, gpu))));
-        let thr = tg.get_slice(t);
-        let s = thr.partition_s(&a);
+        let thr = tg.copy_thread_view(t);
+        let s = thr.create_source_view_for_thread(&a);
         let rows = IntTuple::from((20, N));
-        let pred = make_predicate(&thr.partition_s(&make_identity_tensor((M, N))), |c| elem_less(c, &rows));
+        let pred =
+            make_predicate(&thr.create_source_view_for_thread(&make_identity_tensor((M, N))), |c| elem_less(c, &rows));
         let frag = make_fragment_like::<f32, f32>(&s);
         frag.fill(0.0);
         copy_with(&tg, &s, &frag, CopyOptions { pred: Some(&pred), ..CopyOptions::default() });
         copy_with(
             &tr,
             &frag,
-            &tr.get_slice(t).partition_d(&o[7]),
+            &tr.copy_thread_view(t).create_destination_view_for_thread(&o[7]),
             CopyOptions { pred: Some(&pred), ..CopyOptions::default() },
         );
         // Eight halves per thread, through the non-coherent cache.
@@ -706,20 +708,20 @@ pub fn global_copy_atoms() -> Case {
         let hr = make_copy_atom::<F16>(CopyOp::R2G { bits: 128, attrs: store(MemoryOrder::Volatile, sys) });
         let (thr_h, val_h) = (Layout::col_major((4, 16)), Layout::col_major((8, 1)));
         let (tg, tr) = (make_tiled_copy_tv(&hg, &thr_h, &val_h), make_tiled_copy_tv(&hr, &thr_h, &val_h));
-        let s = tg.get_slice(t).partition_s(&h);
+        let s = tg.copy_thread_view(t).create_source_view_for_thread(&h);
         let frag = make_fragment_like::<F16, F16>(&s);
         copy(&tg, &s, &frag);
-        copy(&tr, &frag, &tr.get_slice(t).partition_d(&oh));
+        copy(&tr, &frag, &tr.copy_thread_view(t).create_destination_view_for_thread(&oh));
         // The register side as a make_rmem_tensor (CuTe DSL's register
         // tensor, per-thread memory here) rather than a fragment: an acquire
         // load into it and a release store from it (vectorised by the copy).
-        let orm = param_tensor::<f32>("orm", tile.clone());
+        let orm = global_parameter_tensor::<f32>("orm", tile.clone());
         let (tg, tr) =
             (tiled(&g2r(128, load(MemoryOrder::Acquire, gpu))), tiled(&r2g(0, store(MemoryOrder::Release, cta))));
-        let s = tg.get_slice(t).partition_s(&b);
+        let s = tg.copy_thread_view(t).create_source_view_for_thread(&b);
         let stack = make_rmem_tensor::<f32>(Layout::col_major(s.shape().clone()));
         copy(&tg, &s, &stack);
-        copy(&tr, &stack, &tr.get_slice(t).partition_d(&orm));
+        copy(&tr, &stack, &tr.copy_thread_view(t).create_destination_view_for_thread(&orm));
     });
     fn check(args: &[KernelArg]) {
         let (a, b) = (args[0].to_vec::<f32>(), args[1].to_vec::<f32>());
@@ -765,17 +767,17 @@ pub fn cotiled_copies() -> Case {
         let g2r = make_copy_atom::<f32>(CopyOp::G2R { bits: 128, attrs: invariant });
         let r2g = make_copy_atom::<f32>(CopyOp::R2G { bits: 128, attrs: R2GAttrs::default() });
         for (k, data) in [Layout::row_major((M, N)), Layout::col_major((M, N))].into_iter().enumerate() {
-            let a = param_tensor::<f32>(&format!("a{k}"), data.clone());
-            let b = param_tensor::<f32>(&format!("b{k}"), data.clone());
-            let owner = param_tensor::<i32>(&format!("owner{k}"), data.clone());
+            let a = global_parameter_tensor::<f32>(&format!("a{k}"), data.clone());
+            let b = global_parameter_tensor::<f32>(&format!("b{k}"), data.clone());
+            let owner = global_parameter_tensor::<i32>(&format!("owner{k}"), data.clone());
             let (load, store) = (make_cotiled_copy(&g2r, &atom_tv, &data), make_cotiled_copy(&r2g, &atom_tv, &data));
-            let src = load.get_slice(t).partition_s(&a);
+            let src = load.copy_thread_view(t).create_source_view_for_thread(&a);
             let frag = make_fragment_like::<f32, f32>(&src);
             copy(&load, &src, &frag);
-            copy(&store, &frag, &store.get_slice(t).partition_d(&b));
+            copy(&store, &frag, &store.copy_thread_view(t).create_destination_view_for_thread(&b));
             let id = make_copy_atom::<i32>(CopyOp::R2G { bits: 128, attrs: R2GAttrs::default() });
             let mark = make_cotiled_copy(&id, &atom_tv, &data);
-            let dst = mark.get_slice(t).partition_d(&owner);
+            let dst = mark.copy_thread_view(t).create_destination_view_for_thread(&owner);
             let mine = make_fragment_like::<i32, i32>(&dst);
             mine.fill(t);
             copy(&mark, &mine, &dst);
@@ -808,19 +810,19 @@ pub fn cotiled_copies() -> Case {
 pub fn strong_vectors() -> Case {
     use CacheEvictionPriority::*;
     let kernel = Kernel::builder("strong_vectors").block_dim([T as u32, 1, 1]).build(|| {
-        let hs = param_tensor::<F16>("hs", Layout::col_major(T * 8));
-        let bs = param_tensor::<u8>("bs", Layout::col_major(T * 16));
-        let is = param_tensor::<i8>("is", Layout::col_major(T * 8));
-        let qs = param_tensor::<BF16>("qs", Layout::col_major(T * 4));
-        let ws = param_tensor::<u16>("ws", Layout::col_major(T * 2));
-        let xs = param_tensor::<u32>("xs", Layout::col_major(32));
-        let oh = param_tensor::<F16>("oh", Layout::col_major(T * 8));
-        let ob = param_tensor::<u8>("ob", Layout::col_major(T * 16));
-        let oi = param_tensor::<i8>("oi", Layout::col_major(T * 8));
-        let oq = param_tensor::<BF16>("oq", Layout::col_major(T * 4));
-        let ow = param_tensor::<u16>("ow", Layout::col_major(T * 2));
-        let os = param_tensor::<u8>("os", Layout::col_major(T * 8));
-        let out = param_tensor::<u32>("out", Layout::col_major(T));
+        let hs = global_parameter_tensor::<F16>("hs", Layout::col_major(T * 8));
+        let bs = global_parameter_tensor::<u8>("bs", Layout::col_major(T * 16));
+        let is = global_parameter_tensor::<i8>("is", Layout::col_major(T * 8));
+        let qs = global_parameter_tensor::<BF16>("qs", Layout::col_major(T * 4));
+        let ws = global_parameter_tensor::<u16>("ws", Layout::col_major(T * 2));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(32));
+        let oh = global_parameter_tensor::<F16>("oh", Layout::col_major(T * 8));
+        let ob = global_parameter_tensor::<u8>("ob", Layout::col_major(T * 16));
+        let oi = global_parameter_tensor::<i8>("oi", Layout::col_major(T * 8));
+        let oq = global_parameter_tensor::<BF16>("oq", Layout::col_major(T * 4));
+        let ow = global_parameter_tensor::<u16>("ow", Layout::col_major(T * 2));
+        let os = global_parameter_tensor::<u8>("os", Layout::col_major(T * 8));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let at = |n: usize| IndexExpr::from(t) * n;
         let (cta, gpu, sys) = (Some(MemoryScope::Cta), Some(MemoryScope::Gpu), Some(MemoryScope::Sys));
@@ -858,7 +860,7 @@ pub fn strong_vectors() -> Case {
         );
         // Shared memory: eight bytes per thread with a release, read by the
         // next thread with an acquire after a barrier.
-        let smem = make_smem_tensor::<u8>(Layout::col_major(T * 8));
+        let smem = make_shared_memory_tensor::<u8>(Layout::col_major(T * 8));
         let mine = load_vector::<u8, 8>(&bs.ptr().offset(at(16)), LoadOptions::default());
         store_vector(&smem.ptr().offset(at(8)), mine, so(MemoryOrder::Release, cta));
         sync_threads();
@@ -867,7 +869,7 @@ pub fn strong_vectors() -> Case {
         store_vector(&os.ptr().offset(at(8)), theirs, StoreOptions::default());
         // Warp 0 writes data and then four flag bytes with one release; warp
         // 1 spins on byte 2 with an acquire and reads the data.
-        let data = make_smem_tensor::<u32>(Layout::col_major(32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let flags = alloc_smem::<u8>(4, 4);
         if_(t.lt(4), || flags.offset(t).store(0u8));
         sync_threads();

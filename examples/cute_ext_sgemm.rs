@@ -49,9 +49,9 @@ pub fn build((m, n, k, l): (usize, usize, usize, usize)) -> Kernel {
         "cute_ext_sgemm: M, N and K must be multiples of 16, 8 and 8"
     );
     Kernel::builder("cute_ext_sgemm").block_dim([32, 1, 1]).build(|| {
-        let m_a = param_tensor::<F16>("a", Layout::new((m, k, l), (k, 1, m * k)));
-        let m_b = param_tensor::<F16>("b", Layout::new((n, k, l), (k, 1, n * k)));
-        let m_d = param_tensor::<f32>("d", Layout::new((m, n, l), (n, 1, m * n)));
+        let m_a = global_parameter_tensor::<F16>("a", Layout::new((m, k, l), (k, 1, m * k)));
+        let m_b = global_parameter_tensor::<F16>("b", Layout::new((n, k, l), (k, 1, n * k)));
+        let m_d = global_parameter_tensor::<f32>("d", Layout::new((m, n, l), (n, 1, m * n)));
 
         let tiler = |a: usize, b: usize| Tiler::from(&IntTuple::from((a, b)));
         let g_a = zipped_divide(&m_a, tiler(16, 8)); // ((16,8),(RestM,RestK,L))
@@ -74,7 +74,10 @@ pub fn build((m, n, k, l): (usize, usize, usize, usize)) -> Kernel {
         let t_a_s_a = partition(&s_a, tid, &g2s_a.layout_dst_tv_tiled(), g2s_a.tiler_mn().clone());
         let t_b_s_b = partition(&s_b, tid, &g2s_b.layout_dst_tv_tiled(), g2s_b.tiler_mn().clone());
 
-        let mma = make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 8)), Layout::col_major((1, 1, 1)));
+        let mma = make_tiled_mma(
+            PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 8)),
+            Layout::col_major((1, 1, 1)),
+        );
         let r_a =
             experimental::allocate::<F16>(AddressSpace::Rmem, Layout::col_major(mma.partition_shape_a((16, 8))), 16);
         let r_b =
@@ -101,14 +104,14 @@ pub fn build((m, n, k, l): (usize, usize, usize, usize)) -> Kernel {
             cp_async_wait_group(0);
             sync_threads();
 
-            partition_and_copy(&s2r_a.get_slice(tid), &s_a, &r_a);
-            partition_and_copy(&s2r_b.get_slice(tid), &s_b, &r_b);
+            partition_and_copy(&s2r_a.copy_thread_view(tid), &s_a, &r_a);
+            partition_and_copy(&s2r_b.copy_thread_view(tid), &s_b, &r_b);
             experimental::dot(&mma, &r_a, &r_b, &r_c);
             sync_threads();
         }
 
         let r2g = make_tiled_copy_c(&make_copy_atom::<f32>(CopyOp::Universal { bits: 32 }), &mma);
-        partition_and_copy(&r2g.get_slice(tid), &r_c, &g_d_tile);
+        partition_and_copy(&r2g.copy_thread_view(tid), &r_c, &g_d_tile);
     })
 }
 

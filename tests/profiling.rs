@@ -86,7 +86,7 @@ fn registry_api_merges_and_clears() {
 
 fn scoped_kernel() -> Kernel {
     Kernel::builder("scoped").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let i = thread_idx().x;
         let outer = Scope::path(&["mainloop", "stage"]);
         out.store(i, i + 1);
@@ -128,8 +128,8 @@ fn get_meta_note(kernel: &Kernel) -> bool {
 #[test]
 fn scope_path_in_race_report() {
     let kernel = Kernel::builder("scoped_race").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
-        let tile = make_smem_tensor::<u32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+        let tile = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let lane = lane_idx();
         // Whichever warp the scheduler runs second reports the race, inside the scope.
         let _s = Scope::path(&["consumer", "read_tile"]);
@@ -145,7 +145,7 @@ fn scope_path_in_race_report() {
 #[test]
 fn scopes_across_runtime_control_flow() {
     let kernel = Kernel::builder("scoped_flow").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let i = thread_idx().x;
         let _all = Scope::new("all");
         for_range(0, 4, 1, |k| {
@@ -247,7 +247,7 @@ fn iket_trace_orders_and_pairs_events_per_warp() {
 fn iket_off_is_free() {
     let plain = |calls: bool| {
         Kernel::builder("free").block_dim([32, 1, 1]).build(move || {
-            let out = param_tensor::<i32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
             let i = thread_idx().x;
             let scope = Scope::with(&["s"], true, &[]);
             if calls {

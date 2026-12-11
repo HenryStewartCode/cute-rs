@@ -25,26 +25,30 @@ const K: usize = 16;
 /// `D` first), and the tile is copied to global memory.
 fn epilogue<D: Numeric>(name: &'static str, layout_d: LayoutEnum, check: fn(&[KernelArg])) -> Case {
     let kernel = Kernel::builder(name).block_dim([128, 1, 1]).build(move || {
-        let a = param_tensor::<F16>("a", Layout::row_major((M, K)));
-        let b = param_tensor::<F16>("b", Layout::row_major((N, K)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((M, K)));
+        let b = global_parameter_tensor::<F16>("b", Layout::row_major((N, K)));
         let c_layout = match layout_d {
             LayoutEnum::ROW_MAJOR => Layout::row_major((M, N)),
             LayoutEnum::COL_MAJOR => Layout::col_major((M, N)),
         };
-        let c = param_tensor::<D>("c", c_layout.clone());
+        let c = global_parameter_tensor::<D>("c", c_layout.clone());
         let t = thread_idx().x;
-        let mma = make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
-            .with_permutation_mnk([None, Some(Layout::new(32, 1)), None]);
-        let thr_mma = mma.get_slice(t);
-        let (fa, fb) = (thr_mma.partition_fragment_a::<F16, _>(&a), thr_mma.partition_fragment_b::<F16, _>(&b));
-        let (pa, pb) = (thr_mma.partition_a(&a), thr_mma.partition_b(&b));
+        let mma = make_tiled_mma(
+            PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)),
+            Layout::col_major((2, 2, 1)),
+        )
+        .with_permutation_mnk([None, Some(Layout::new(32, 1)), None]);
+        let thr_mma = mma.create_mma_thread_view(t);
+        let (fa, fb) =
+            (thr_mma.create_fragment_tensor_for_a::<F16, _>(&a), thr_mma.create_fragment_tensor_for_b::<F16, _>(&b));
+        let (pa, pb) = (thr_mma.create_thread_view_a(&a), thr_mma.create_thread_view_b(&b));
         for i in 0..fa.size() {
             fa.store(i, pa.load(i));
         }
         for i in 0..fb.size() {
             fb.store(i, pb.load(i));
         }
-        let acc = thr_mma.partition_fragment_c::<f32, _>(&c);
+        let acc = thr_mma.create_fragment_c::<f32, _>(&c);
         acc.fill(0.0);
         gemm(&mma, &acc, &fa, &fb, &acc);
         let accd = make_fragment_like::<D, f32>(&acc);
@@ -60,8 +64,8 @@ fn epilogue<D: Numeric>(name: &'static str, layout_d: LayoutEnum, check: fn(&[Ke
             make_tiled_copy_c_atom(&atom, &mma)
         };
         let r2s = make_tiled_copy_s(&atom, &c_atom);
-        let sc = make_smem_tensor::<D>(c_layout);
-        copy(&r2s, &r2s.retile(&accd), &r2s.get_slice(t).partition_d(&sc));
+        let sc = make_shared_memory_tensor::<D>(c_layout);
+        copy(&r2s, &r2s.retile(&accd), &r2s.copy_thread_view(t).create_destination_view_for_thread(&sc));
         sync_threads();
         for i in 0..M * N / 128 {
             let k = t + 128 * i as i32;

@@ -78,8 +78,8 @@ fn cp_async_16(dst: &Ptr<f32>, src: &Ptr<f32>) {
 pub fn cta(arch: Arch) -> Kernel {
     let sm90 = has_try_wait(arch);
     Kernel::builder("cp_async_mbarrier_arrive_cta").block_dim([64, 1, 1]).build(move || {
-        let src = param_tensor::<f32>("src", Layout::col_major(TILE));
-        let dst = param_tensor::<f32>("dst", Layout::col_major(TILE));
+        let src = global_parameter_tensor::<f32>("src", Layout::col_major(TILE));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::col_major(TILE));
         let tidx = thread_idx().x;
         let lane = tidx % 32;
         let warp_idx = warp_idx();
@@ -109,8 +109,8 @@ pub fn cta(arch: Arch) -> Kernel {
 /// its own tile to `dst` instead of CTA 0 reading CTA 1's.
 pub fn cluster() -> Kernel {
     Kernel::builder("cp_async_mbarrier_arrive_cluster").block_dim([96, 1, 1]).build(|| {
-        let src = param_tensor::<f32>("src", Layout::col_major(CLUSTER_SIZE as usize * TILE));
-        let dst = param_tensor::<f32>("dst", Layout::col_major(CLUSTER_SIZE as usize * TILE));
+        let src = global_parameter_tensor::<f32>("src", Layout::col_major(CLUSTER_SIZE as usize * TILE));
+        let dst = global_parameter_tensor::<f32>("dst", Layout::col_major(CLUSTER_SIZE as usize * TILE));
         let tidx = thread_idx().x;
         let lane = tidx % 32;
         let warp_idx = warp_idx();

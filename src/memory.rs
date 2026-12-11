@@ -63,7 +63,7 @@ use crate::backend::Arch;
 use crate::builder::{self, Kernel};
 use crate::ir::BufferId;
 pub use crate::ir::SmemPartition;
-use crate::layout::{Inner, Swizzle};
+use crate::layout::{LayoutOrSwizzle, Swizzle};
 use crate::smem_struct::StructLayout;
 use crate::tensor::{Ptr, SmemLayout, Tensor};
 use crate::value::{Int32, Numeric, Value};
@@ -167,7 +167,8 @@ impl SmemAllocator {
     ) -> Tensor<T> {
         check_alignment(byte_alignment, "allocate_tensor");
         let c = layout.into_composed();
-        let layout_swizzled = matches!(&c.inner, Inner::Swizzle(sw) if !sw.is_identity());
+        let layout_swizzled =
+            matches!(&c.second_transformation_layout_or_swizzle, LayoutOrSwizzle::Swizzle(sw) if !sw.is_identity());
         assert!(
             !(layout_swizzled && swizzle.is_some()),
             "cute: SmemAllocator::allocate_tensor: the layout is swizzled already ({}), so the pointer cannot take \
@@ -179,7 +180,7 @@ impl SmemAllocator {
         let ptr = tensor.ptr();
         set_partition(ptr.buffer, partition);
         match swizzle {
-            Some(sw) => crate::make_tensor(&crate::recast_ptr::<T, T>(&ptr, Some(sw)), c.outer),
+            Some(sw) => crate::make_tensor(&crate::recast_ptr::<T, T>(&ptr, Some(sw)), c.first_layout),
             None => tensor,
         }
     }

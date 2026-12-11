@@ -73,10 +73,10 @@ pub fn build(decode: Decode) -> Kernel {
         Decode::Cvt => "fp4_x2_tensor_cvt",
     };
     Kernel::builder(name).block_dim([(ROWS * BYTES_PER_ROW / 4) as u32, 1, 1]).build(move || {
-        let t_f4x2 = param_tensor::<F4E2M1FNx2>("t_f4", Layout::row_major((ROWS, BYTES_PER_ROW)));
-        let t_uint8 = param_tensor::<u8>("t_uint8", Layout::row_major((ROWS, BYTES_PER_ROW)));
-        let from_f4 = param_tensor::<F16>("from_f4", Layout::row_major((ROWS, 2 * BYTES_PER_ROW)));
-        let from_uint8 = param_tensor::<F16>("from_uint8", Layout::row_major((ROWS, 2 * BYTES_PER_ROW)));
+        let t_f4x2 = global_parameter_tensor::<F4E2M1FNx2>("t_f4", Layout::row_major((ROWS, BYTES_PER_ROW)));
+        let t_uint8 = global_parameter_tensor::<u8>("t_uint8", Layout::row_major((ROWS, BYTES_PER_ROW)));
+        let from_f4 = global_parameter_tensor::<F16>("from_f4", Layout::row_major((ROWS, 2 * BYTES_PER_ROW)));
+        let from_uint8 = global_parameter_tensor::<F16>("from_uint8", Layout::row_major((ROWS, 2 * BYTES_PER_ROW)));
         // The logical Float4E2M1FN tensors, (ROWS, 32): the packed view
         // recast to its lanes, and the bytes recast through it.
         let t_f4 = recast_tensor::<F4E2M1FN, _>(&t_f4x2);

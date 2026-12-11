@@ -5,7 +5,7 @@ use super::TensorSsa;
 use crate::builder::LocationScope;
 use crate::ir::DType;
 use crate::layout::{IntTuple, Layout, Tree};
-use crate::tensor::{Engine, Ident, Tensor};
+use crate::tensor::{Ident, Tensor, TensorStorageKind};
 use crate::value::{AnyValue, IntoValue, Numeric, Value};
 
 /// Arguments per `printf` call: CUDA's `vprintf` takes at most 32.
@@ -71,8 +71,10 @@ impl<T: Numeric> PrintTensor for Tensor<T> {
     fn print_parts(&self) -> PrintParts {
         let values = self.load_ssa();
         let swizzle = self.swizzle().map(|s| format!("{s} o ")).unwrap_or_default();
-        let header = match &self.engine {
-            Engine::Register(_) => format!("tensor(rmem<{}> o {swizzle}{}, data=", type_name(T::DTYPE), self.layout()),
+        let header = match &self.tensor_storage_kind {
+            TensorStorageKind::Register(_) => {
+                format!("tensor(rmem<{}> o {swizzle}{}, data=", type_name(T::DTYPE), self.layout())
+            }
             _ => {
                 let align = self.iterator_alignment(T::BYTES).unwrap_or(T::BYTES);
                 format!(

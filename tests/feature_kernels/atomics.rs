@@ -54,14 +54,14 @@ pub fn order_cells() -> usize {
 pub fn atomic_orders() -> Case {
     let cells = order_cells();
     let kernel = Kernel::builder("atomic_orders").block_dim([N as u32, 1, 1]).build(move || {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(N));
-        let ys = param_tensor::<u64>("ys", Layout::col_major(N));
-        let g32 = param_tensor::<u32>("g32", Layout::col_major(cells));
-        let g64 = param_tensor::<u64>("g64", Layout::col_major(cells));
-        let out32 = param_tensor::<u32>("out32", Layout::col_major(cells));
-        let out64 = param_tensor::<u64>("out64", Layout::col_major(cells));
-        let s32 = make_smem_tensor::<u32>(Layout::col_major(cells));
-        let s64 = make_smem_tensor::<u64>(Layout::col_major(cells));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(N));
+        let ys = global_parameter_tensor::<u64>("ys", Layout::col_major(N));
+        let g32 = global_parameter_tensor::<u32>("g32", Layout::col_major(cells));
+        let g64 = global_parameter_tensor::<u64>("g64", Layout::col_major(cells));
+        let out32 = global_parameter_tensor::<u32>("out32", Layout::col_major(cells));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::col_major(cells));
+        let s32 = make_shared_memory_tensor::<u32>(Layout::col_major(cells));
+        let s64 = make_shared_memory_tensor::<u64>(Layout::col_major(cells));
         let t = thread_idx().x;
         let init32 = make_rmem_tensor::<u32>(Layout::col_major(KINDS));
         let init64 = make_rmem_tensor::<u64>(Layout::col_major(KINDS));
@@ -166,8 +166,8 @@ pub fn atomic_orders() -> Case {
 /// it got in (bounded by [`SPIN_LIMIT`] tries).
 pub fn atomic_lock() -> Case {
     let kernel = Kernel::builder("atomic_lock").block_dim([N as u32, 1, 1]).build(|| {
-        let g = param_tensor::<u32>("g", Layout::col_major(2));
-        let out = param_tensor::<u32>("out", Layout::col_major(2 + 2 * N / 32));
+        let g = global_parameter_tensor::<u32>("g", Layout::col_major(2));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(2 + 2 * N / 32));
         let lock = alloc_smem::<u32>(1, 4);
         let count = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
@@ -344,18 +344,18 @@ pub fn packed_pair(table: &[u16], t: usize, r: usize) -> (u32, u32) {
 pub fn atomic_float_adds() -> Case {
     use super::F16_SPECIALS;
     let kernel = Kernel::builder("atomic_float_adds").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(N));
-        let ys = param_tensor::<f32>("ys", Layout::col_major(N));
-        let hs = param_tensor::<F16>("hs", Layout::col_major(2 * N));
-        let gf = param_tensor::<f32>("gf", Layout::col_major(N + 1));
-        let gh = param_tensor::<F16>("gh", Layout::col_major(2 * N + 2));
-        let gd = param_tensor::<f64>("gd", Layout::col_major(N + 1));
-        let out = param_tensor::<u32>("out", Layout::row_major((N, ADD_COLS)));
-        let out64 = param_tensor::<u64>("out64", Layout::row_major((N, 2 * ADD_ROUNDS * 2)));
-        let sums = param_tensor::<u32>("sums", Layout::col_major(8));
-        let sf = make_smem_tensor::<f32>(Layout::col_major(N + 1));
-        let sh = make_smem_tensor::<F16>(Layout::col_major(2 * N + 2));
-        let sd = make_smem_tensor::<f64>(Layout::col_major(N + 1));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(N));
+        let ys = global_parameter_tensor::<f32>("ys", Layout::col_major(N));
+        let hs = global_parameter_tensor::<F16>("hs", Layout::col_major(2 * N));
+        let gf = global_parameter_tensor::<f32>("gf", Layout::col_major(N + 1));
+        let gh = global_parameter_tensor::<F16>("gh", Layout::col_major(2 * N + 2));
+        let gd = global_parameter_tensor::<f64>("gd", Layout::col_major(N + 1));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((N, ADD_COLS)));
+        let out64 = global_parameter_tensor::<u64>("out64", Layout::row_major((N, 2 * ADD_ROUNDS * 2)));
+        let sums = global_parameter_tensor::<u32>("sums", Layout::col_major(8));
+        let sf = make_shared_memory_tensor::<f32>(Layout::col_major(N + 1));
+        let sh = make_shared_memory_tensor::<F16>(Layout::col_major(2 * N + 2));
+        let sd = make_shared_memory_tensor::<f64>(Layout::col_major(N + 1));
         let t = thread_idx().x;
         let f32s = table32(&ADD_F32_SPECIALS);
         let halves: Vec<u32> = F16_SPECIALS.iter().map(|&h| h as u32).collect();
@@ -557,11 +557,11 @@ const EXTREMA_COLS: usize = ADD_ROUNDS * 8 + 8;
 #[allow(deprecated)]
 pub fn atomic_float_extrema() -> Case {
     let kernel = Kernel::builder("atomic_float_extrema").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(N));
-        let g = param_tensor::<f32>("g", Layout::col_major(N + 2));
-        let out = param_tensor::<u32>("out", Layout::row_major((N, EXTREMA_COLS)));
-        let ends = param_tensor::<u32>("ends", Layout::col_major(4));
-        let s = make_smem_tensor::<f32>(Layout::col_major(N + 2));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(N));
+        let g = global_parameter_tensor::<f32>("g", Layout::col_major(N + 2));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((N, EXTREMA_COLS)));
+        let ends = global_parameter_tensor::<u32>("ends", Layout::col_major(4));
+        let s = make_shared_memory_tensor::<f32>(Layout::col_major(N + 2));
         let t = thread_idx().x;
         let table = table32(&EXTREMA_SPECIALS);
         let n = EXTREMA_SPECIALS.len() as i32;
@@ -690,14 +690,14 @@ pub fn reductions() -> Case {
     let list = reduction_list();
     let cells = list.len();
     let kernel = Kernel::builder("reductions").block_dim([N as u32, 1, 1]).build(move || {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(N));
-        let ys = param_tensor::<u64>("ys", Layout::col_major(N));
-        let g = param_tensor::<u64>("g", Layout::col_major(cells));
-        let gfloat = param_tensor::<u32>("gfloat", Layout::col_major(6));
-        let out = param_tensor::<u64>("out", Layout::col_major(cells));
-        let outf = param_tensor::<u32>("outf", Layout::col_major(6));
-        let s = make_smem_tensor::<u64>(Layout::col_major(cells));
-        let sfloat = make_smem_tensor::<u32>(Layout::col_major(6));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(N));
+        let ys = global_parameter_tensor::<u64>("ys", Layout::col_major(N));
+        let g = global_parameter_tensor::<u64>("g", Layout::col_major(cells));
+        let gfloat = global_parameter_tensor::<u32>("gfloat", Layout::col_major(6));
+        let out = global_parameter_tensor::<u64>("out", Layout::col_major(cells));
+        let outf = global_parameter_tensor::<u32>("outf", Layout::col_major(6));
+        let s = make_shared_memory_tensor::<u64>(Layout::col_major(cells));
+        let sfloat = make_shared_memory_tensor::<u32>(Layout::col_major(6));
         let t = thread_idx().x;
         if_(t.lt(cells as i32), || {
             let init = make_rmem_tensor::<u64>(Layout::col_major(cells));
@@ -817,12 +817,12 @@ pub fn reduction_ref(ty: AtomicType, op: RedOp, a: u64, v: u64) -> u64 {
 pub fn atomics_sm90() -> Case {
     use super::BF16_SPECIALS;
     let kernel = Kernel::builder("atomics_sm90").block_dim([N as u32, 1, 1]).build(|| {
-        let gh = param_tensor::<BF16>("gh", Layout::col_major(2 * N + 4));
-        let gc = param_tensor::<u32>("gc", Layout::col_major(2));
-        let out = param_tensor::<u32>("out", Layout::row_major((N, ADD_ROUNDS * 8)));
-        let sums = param_tensor::<u32>("sums", Layout::col_major(12));
-        let sh = make_smem_tensor::<BF16>(Layout::col_major(2 * N + 4));
-        let sc = make_smem_tensor::<u32>(Layout::col_major(2));
+        let gh = global_parameter_tensor::<BF16>("gh", Layout::col_major(2 * N + 4));
+        let gc = global_parameter_tensor::<u32>("gc", Layout::col_major(2));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((N, ADD_ROUNDS * 8)));
+        let sums = global_parameter_tensor::<u32>("sums", Layout::col_major(12));
+        let sh = make_shared_memory_tensor::<BF16>(Layout::col_major(2 * N + 4));
+        let sc = make_shared_memory_tensor::<u32>(Layout::col_major(2));
         let t = thread_idx().x;
         let halves: Vec<u32> = BF16_SPECIALS.iter().map(|&h| h as u32).collect();
         let table = table32(&halves);

@@ -47,7 +47,7 @@ pub use copy::{LdRed16x32bx2Op, LdRed32x32bOp, TmemLoadRedOp};
 pub use copy::{LdRedSPCompress32x32bOp, LdSPCompress32x32bOp};
 
 // The F16 and BF16 MMAs and commit.
-pub use mma::{CtaGroup, Field, MmaF16BF16Op, OperandSource, commit};
+pub use mma::{BlackwellMmaF16BF16Op, Field, MmaNumberOfBlocksInvolved, TMEM_or_SMEM, commit};
 // The dense MMA kinds.
 pub use mma_dense::{MmaF8F6F4Op, MmaFP8Op, MmaI8Op, MmaTF32Op};
 // The block-scaled MMAs.
@@ -64,9 +64,9 @@ pub use mma_sm107::{SM107BlockScaledMmaMXF8F6F4Op, SM107MmaFP8Op, SM107MmaMXF4NV
 pub use crate::arch::find_tmem_tensor_col_offset;
 pub use copy::{TmemPacking, get_tmem_copy_properties, is_tmem_load, is_tmem_store};
 
-pub use super::common::OperandMajorMode;
+pub use super::common::MN_Major_Or_K_Major;
 pub use layouts::{
-    SmemLayoutAtomKind, make_smem_layout_atom, make_smem_layout_atom_dtype, make_sparse_smem_layout_atom,
+    MmaSharedMemoryLayoutPattern, make_smem_layout_atom, make_smem_layout_atom_dtype, make_sparse_smem_layout_atom,
     make_sparse_smem_layout_atom_dtype, tile_to_mma_shape,
 };
 pub use smem_desc::{

@@ -8,9 +8,9 @@ macro_rules! int_case {
         pub fn $name() -> Case {
             const OPS: usize = 18;
             let kernel = Kernel::builder(concat!("int_", stringify!($t))).block_dim([T as u32, 1, 1]).build(|| {
-                let xs = param_tensor::<$t>("xs", Layout::col_major(T));
-                let ys = param_tensor::<$t>("ys", Layout::col_major(T));
-                let out = param_tensor::<$t>("out", Layout::row_major((T, OPS)));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(T));
+                let ys = global_parameter_tensor::<$t>("ys", Layout::col_major(T));
+                let out = global_parameter_tensor::<$t>("out", Layout::row_major((T, OPS)));
                 let t = thread_idx().x;
                 let (x, y) = (xs.load(t), ys.load(t));
                 let d = (y & (7 as $t)) + (1 as $t);
@@ -89,9 +89,9 @@ macro_rules! float_case {
         pub fn $name() -> Case {
             const OPS: usize = 14;
             let kernel = Kernel::builder(concat!("float_", stringify!($t))).block_dim([T as u32, 1, 1]).build(|| {
-                let xs = param_tensor::<$t>("xs", Layout::col_major(T));
-                let ys = param_tensor::<$t>("ys", Layout::col_major(T));
-                let out = param_tensor::<$t>("out", Layout::row_major((T, OPS)));
+                let xs = global_parameter_tensor::<$t>("xs", Layout::col_major(T));
+                let ys = global_parameter_tensor::<$t>("ys", Layout::col_major(T));
+                let out = global_parameter_tensor::<$t>("out", Layout::row_major((T, OPS)));
                 let t = thread_idx().x;
                 let (x, y) = (xs.load(t), ys.load(t));
                 let results: [Value<$t>; OPS] = [
@@ -169,9 +169,9 @@ float_case!(float_bf16, BF16, f32, BF16::to_f32, BF16::from_f32, |x, y, z| BF16(
 pub fn casts() -> Case {
     const N: usize = 16;
     let kernel = Kernel::builder("casts").block_dim([T as u32, 1, 1]).build(|| {
-        let ints = param_tensor::<i32>("ints", Layout::col_major(T));
-        let floats = param_tensor::<f32>("floats", Layout::col_major(T));
-        let out = param_tensor::<i64>("out", Layout::row_major((T, N)));
+        let ints = global_parameter_tensor::<i32>("ints", Layout::col_major(T));
+        let floats = global_parameter_tensor::<f32>("floats", Layout::col_major(T));
+        let out = global_parameter_tensor::<i64>("out", Layout::row_major((T, N)));
         let t = thread_idx().x;
         let (y, x) = (ints.load(t), floats.load(t) * 1000.0);
         let results: [Int64; N] = [
@@ -229,9 +229,9 @@ pub fn casts() -> Case {
 
 pub fn wide_multiply() -> Case {
     let kernel = Kernel::builder("wide_multiply").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let ys = param_tensor::<i32>("ys", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, 2)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let ys = global_parameter_tensor::<i32>("ys", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, 2)));
         let t = thread_idx().x;
         let (x, y) = (xs.load(t), ys.load(t));
         out.store((t, 0), x.mul_hi(x));
@@ -251,8 +251,8 @@ pub fn wide_multiply() -> Case {
 /// the warp diverges and reconverges in a `while` loop.
 pub fn while_loop() -> Case {
     let kernel = Kernel::builder("while_loop").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<i32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let start = (xs.load(t) & 255u32) + 1u32;
         let (_, steps) = while_carry(
@@ -280,8 +280,8 @@ pub fn while_loop() -> Case {
 /// A per-thread array written and read at runtime indices.
 pub fn stack_array() -> Case {
     let kernel = Kernel::builder("stack_array").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let x = xs.load(t);
         let table = make_rmem_tensor::<u32>(Layout::col_major(16));
@@ -302,8 +302,8 @@ pub fn stack_array() -> Case {
 /// bytes by the other warp.
 pub fn reinterpreted_memory() -> Case {
     let kernel = Kernel::builder("reinterpreted_memory").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, 3)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, 3)));
         let t = thread_idx().x;
         let words = alloc_smem::<u32>(T, 16);
         make_tensor(&words, Layout::col_major(T)).store(t, xs.load(t));
@@ -330,7 +330,7 @@ pub fn reinterpreted_memory() -> Case {
 pub fn runtime_sized_buffer() -> Case {
     let kernel = Kernel::builder("runtime_sized_buffer").block_dim([T as u32, 1, 1]).build(|| {
         let p = param_ptr::<u32>("data");
-        let out = param_tensor::<u32>("out", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let tile = make_tensor(&p.offset(t * 2), Layout::col_major(2));
         out.store(t, tile.load(0usize) ^ tile.load(1usize));
@@ -348,10 +348,10 @@ pub fn runtime_sized_buffer() -> Case {
 pub fn dynamic_shared_memory() -> Case {
     const WORDS: usize = 16 * 1024;
     let kernel = Kernel::builder("dynamic_shared_memory").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T));
         let t = thread_idx().x;
-        let smem = make_smem_tensor::<u32>(Layout::col_major(WORDS));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(WORDS));
         let far = |i: Int32| i * 200 + 1000;
         smem.store(far(t), xs.load(t));
         sync_threads();
@@ -369,8 +369,8 @@ pub fn dynamic_shared_memory() -> Case {
 pub fn warp_operations() -> Case {
     const N: usize = 16;
     let kernel = Kernel::builder("warp_operations").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::row_major((T, N)));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::row_major((T, N)));
         let t = thread_idx().x;
         let x = xs.load(t);
         let flag = (x & 1u32).eq(1u32);
@@ -435,9 +435,9 @@ pub fn warp_operations() -> Case {
 
 pub fn atomics() -> Case {
     let kernel = Kernel::builder("atomics").block_dim([T as u32, 1, 1]).build(|| {
-        let g = param_tensor::<u32>("g", Layout::col_major(8));
-        let wide = param_tensor::<u64>("wide", Layout::col_major(2));
-        let out = param_tensor::<u32>("out", Layout::col_major(T));
+        let g = global_parameter_tensor::<u32>("g", Layout::col_major(8));
+        let wide = global_parameter_tensor::<u64>("wide", Layout::col_major(2));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let u = t.to::<u32>();
         let smem = alloc_smem::<u32>(1, 4);
@@ -474,7 +474,7 @@ pub fn atomics() -> Case {
 
 pub fn printing() -> Case {
     let kernel = Kernel::builder("printing").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(T));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(T));
         let t = thread_idx().x;
         if_(t.eq(5), || printf("thread %d has %f\n", &[t.into(), xs.load(t).into()]));
     });
@@ -484,8 +484,8 @@ pub fn printing() -> Case {
 
 pub fn inline_ptx_fragment() -> Case {
     let kernel = Kernel::builder("inline_ptx_fragment").block_dim([T as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(T));
-        let out = param_tensor::<u32>("out", Layout::col_major(T));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(T));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(T));
         let t = thread_idx().x;
         let x = xs.load(t);
         let bits: Uint32 = inline_ptx_with_sim("popc.b32 $0, $1;", &[x.into()], |a| vec![a[0].count_ones() as u64]);

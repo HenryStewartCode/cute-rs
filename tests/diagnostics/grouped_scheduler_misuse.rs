@@ -10,8 +10,8 @@ use cute_rs::utils::{PersistentTileSchedulerParams, StaticPersistentGroupTileSch
 #[test]
 fn grouped_search_from_part_of_a_warp_is_reported() {
     let kernel = Kernel::builder("half_warp_search").block_dim([32, 1, 1]).build(|| {
-        let shapes = param_tensor::<i32>("problem_shape_mnkl", Layout::row_major((3usize, 4usize)));
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let shapes = global_parameter_tensor::<i32>("problem_shape_mnkl", Layout::row_major((3usize, 4usize)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let params = PersistentTileSchedulerParams::new((1usize, 1usize, 4usize), [1, 1, 1], Default::default());
         if_(lane_idx().lt(16), || {
             let mut sched = StaticPersistentGroupTileScheduler::create(
@@ -47,7 +47,7 @@ fn grouped_scheduler_refuses_bad_arguments() {
     let make = |groups: usize, tile: [usize; 3], rows: usize, cols: usize| {
         build_panic(move || {
             Kernel::builder("bad_grouped").block_dim([32, 1, 1]).build(|| {
-                let shapes = param_tensor::<i32>("shapes", Layout::row_major((rows, cols)));
+                let shapes = global_parameter_tensor::<i32>("shapes", Layout::row_major((rows, cols)));
                 let params =
                     PersistentTileSchedulerParams::new((1usize, 1usize, 4usize), [1, 1, 1], Default::default());
                 StaticPersistentGroupTileScheduler::create(

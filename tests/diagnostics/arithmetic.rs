@@ -4,7 +4,7 @@ use super::*;
 /// A kernel applying `f` to a Float32 (and a second Float32) parameter.
 fn math_kernel(f: impl Fn(Float32, Float32) -> Float32) -> Kernel {
     Kernel::builder("math_misuse").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t, f(x.load(t), x.load(t)));
     })
@@ -57,7 +57,7 @@ fn math_options_follow_cute_dsl_rules() {
 fn math_instruction_options_must_exist_in_ptx() {
     let msg = build_panic(|| {
         Kernel::builder("half_approx").block_dim([32, 1, 1]).build(|| {
-            let x = param_tensor::<F16>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<F16>("x", Layout::col_major(32));
             let t = thread_idx().x;
             x.store(t, math::sqrt_with(x.load(t), MathOptions::APPROX));
         });
@@ -66,7 +66,7 @@ fn math_instruction_options_must_exist_in_ptx() {
     let double = |f: fn(Float64) -> Float64| {
         build_panic(move || {
             Kernel::builder("double_approx").block_dim([32, 1, 1]).build(|| {
-                let x = param_tensor::<f64>("x", Layout::col_major(32));
+                let x = global_parameter_tensor::<f64>("x", Layout::col_major(32));
                 let t = thread_idx().x;
                 x.store(t, f(x.load(t)));
             });
@@ -101,7 +101,7 @@ fn math_instruction_options_must_exist_in_ptx() {
 #[test]
 fn math_expansion_errors_point_at_the_caller() {
     let kernel = Kernel::builder("math_oob").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t + 1, math::exp(x.load(t), false));
     });
@@ -132,8 +132,8 @@ fn int_misuse<T: Numeric, U: Numeric>(f: impl Fn(Value<T>) -> Value<U>) -> (Stri
     let line = std::panic::Location::caller().line();
     let msg = build_panic(move || {
         Kernel::builder("int_misuse").block_dim([32, 1, 1]).build(|| {
-            let x = param_tensor::<T>("x", Layout::col_major(32));
-            let y = param_tensor::<U>("y", Layout::col_major(32));
+            let x = global_parameter_tensor::<T>("x", Layout::col_major(32));
+            let y = global_parameter_tensor::<U>("y", Layout::col_major(32));
             let t = thread_idx().x;
             y.store(t, f(x.load(t)));
         });
@@ -173,7 +173,7 @@ fn int_instructions_take_cute_dsl_types() {
 /// Uint32 parameter; the simulator's error, which must be reported.
 fn warp_misuse(name: &str, f: impl Fn(Int32, Uint32) -> Uint32) -> SimError {
     let kernel = Kernel::builder(name).block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t, f(lane_idx(), x.load(t)));
     });
@@ -313,7 +313,7 @@ fn float_redux_is_architecture_specific() {
     use cute_rs::validate::{check_target, target_requirement};
     let line = line!() + 5;
     let kernel = Kernel::builder("float_redux").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let opts = ReduxOptions { abs: true, nan: true };
         x.store(t, warp_redux_sync_with(x.load(t), ReduxKind::Min, FULL_MASK, opts));
@@ -335,7 +335,7 @@ fn float_redux_is_architecture_specific() {
     assert!(need.arch_specific.is_some());
     // The integer forms need sm_80 and PTX 7.0, like every supported target.
     let int = Kernel::builder("int_redux").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<i32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t, warp_redux_sync(x.load(t), ReduxKind::Add));
     });
@@ -352,7 +352,7 @@ fn fmax_abs_needs_sm86() {
     use cute_rs::validate::check_target;
     let line = line!() + 5;
     let kernel = Kernel::builder("fmax_abs").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let opts = MinMaxOptions { abs: true, ftz: true, ..MinMaxOptions::default() };
         x.store(t, fmax_with(x.load(t), x.load((t + 1) % 32), opts));
@@ -367,7 +367,7 @@ fn fmax_abs_needs_sm86() {
     assert_eq!(check_target(kernel.ir(), Arch::Sm86).unwrap(), 72);
     assert_eq!(check_target(kernel.ir(), Arch::Sm89).unwrap(), 78);
     let nan = Kernel::builder("fmin_nan").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let opts = MinMaxOptions { nan: true, ftz: true, ..MinMaxOptions::default() };
         x.store(t, fmin_with(x.load(t), 0.5f32, opts));
@@ -381,7 +381,7 @@ fn warp_reduction_groups_are_powers_of_two() {
     for group in [12, 0, 64, 33] {
         let msg = build_panic(|| {
             Kernel::builder("bad_group").block_dim([32, 1, 1]).build(|| {
-                let x = param_tensor::<f32>("x", Layout::col_major(32));
+                let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
                 let t = thread_idx().x;
                 x.store(t, warp_reduction_sum(x.load(t), group));
             });
@@ -397,7 +397,7 @@ fn warp_reduction_groups_are_powers_of_two() {
 #[test]
 fn short_warps_lack_the_lanes_past_the_block() {
     let kernel = Kernel::builder("short_read").block_dim([48, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(48));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(48));
         let t = thread_idx().x;
         let all = match_sync(FULL_MASK, 1u32, MatchKind::All);
         x.store(t, shuffle_sync(x.load(t) + all, 20));
@@ -418,7 +418,7 @@ type PackedOp = Box<dyn Fn(Int32, Int32) -> Int32>;
 /// A kernel applying `f` to two Int32 words.
 fn packed_kernel(f: impl Fn(Int32, Int32) -> Int32) -> Kernel {
     Kernel::builder("packed").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<i32>("x", Layout::col_major(64));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(64));
         let t = thread_idx().x;
         x.store(t, f(x.load(t), x.load(t + 32)));
     })
@@ -484,7 +484,7 @@ fn half_precision_options_follow_cute_dsl() {
     }
     let msg = build_panic(|| {
         Kernel::build("scalar", || {
-            let x = param_tensor::<BF16>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<BF16>("x", Layout::col_major(32));
             let t = thread_idx().x;
             let opts = HalfOptions { sat: true, ..HalfOptions::default() };
             x.store(t, fma_bf16(x.load(t), x.load(t), x.load(t), opts));
@@ -533,8 +533,8 @@ fn s2f6x2_path_needs_an_arch_specific_target() {
     use cute_rs::validate::check_target;
     let line = line!() + 6;
     let kernel = Kernel::builder("s2f6x2").block_dim([32, 1, 1]).build(|| {
-        let q = param_tensor::<i8>("q", Layout::col_major(128));
-        let out = param_tensor::<BF16>("out", Layout::col_major(128));
+        let q = global_parameter_tensor::<i8>("q", Layout::col_major(128));
+        let out = global_parameter_tensor::<BF16>("out", Layout::col_major(128));
         let t = thread_idx().x;
         let values: Vec<Int8> = (0..4).map(|k| q.load(t * 4 + k)).collect();
         let converted = cvt_i8_bf16_intrinsic_with(&values, 4, I8ToBf16Path::S2f6x2);
@@ -564,8 +564,8 @@ fn conversion_intrinsic_lengths_are_checked() {
     let cvt = |n: usize, length: usize| {
         build_panic(move || {
             Kernel::build("bad_length", || {
-                let q = param_tensor::<i8>("q", Layout::col_major(64));
-                let out = param_tensor::<BF16>("out", Layout::col_major(64));
+                let q = global_parameter_tensor::<i8>("q", Layout::col_major(64));
+                let out = global_parameter_tensor::<BF16>("out", Layout::col_major(64));
                 let t = thread_idx().x;
                 let values: Vec<Int8> = (0..n as i32).map(|k| q.load(t + k)).collect();
                 for v in cvt_i8_bf16_intrinsic(&values, length) {
@@ -587,7 +587,7 @@ fn conversion_intrinsic_lengths_are_checked() {
     for (n, length) in [(8usize, 6usize), (8, 0), (4, 8)] {
         let msg = build_panic(move || {
             Kernel::build("bad_sext", || {
-                let q = param_tensor::<i8>("q", Layout::col_major(64));
+                let q = global_parameter_tensor::<i8>("q", Layout::col_major(64));
                 let t = thread_idx().x;
                 let values: Vec<Int8> = (0..n as i32).map(|k| q.load(t + k)).collect();
                 for v in sext_unpacked_i4_i8_intrinsic(&values, length) {
@@ -609,8 +609,8 @@ fn conversion_intrinsic_lengths_are_checked() {
 fn pack_widths_must_match() {
     let msg = build_panic(|| {
         Kernel::build("bad_pack", || {
-            let x = param_tensor::<i8>("x", Layout::col_major(32));
-            let y = param_tensor::<i32>("y", Layout::col_major(32));
+            let x = global_parameter_tensor::<i8>("x", Layout::col_major(32));
+            let y = global_parameter_tensor::<i32>("y", Layout::col_major(32));
             let t = thread_idx().x;
             y.store(t, pack::<i8, i32, 3>([x.load(t), x.load(t), x.load(t)]));
         });
@@ -618,7 +618,7 @@ fn pack_widths_must_match() {
     assert!(msg.contains("cute: pack: 3 x i8 is 24 bits, but i32 is 32"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("bad_unpack", || {
-            let x = param_tensor::<f64>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<f64>("x", Layout::col_major(32));
             let t = thread_idx().x;
             let [a, _, _]: [Float32; 3] = unpack(x.load(t));
             x.store(t, a.to::<f64>());
@@ -627,7 +627,7 @@ fn pack_widths_must_match() {
     assert!(msg.contains("cute: unpack: 3 x f32 is 96 bits, but f64 is 64"), "{msg}");
     let msg = build_panic(|| {
         Kernel::build("bool_pack", || {
-            let y = param_tensor::<u8>("y", Layout::col_major(32));
+            let y = global_parameter_tensor::<u8>("y", Layout::col_major(32));
             let t = thread_idx().x;
             let b = t.lt(3);
             y.store(t, pack::<bool, u8, 8>([b; 8]));
@@ -697,8 +697,8 @@ fn validator_checks_half_instructions_and_packing() {
     let e = Kernel::from_ir(ir).unwrap_err();
     assert!(e.message.contains("the predicate of add.f16x2 must be i1, but"), "{e}");
     let kernel = Kernel::build("pairs", || {
-        let x = param_tensor::<F16>("x", Layout::col_major(64));
-        let y = param_tensor::<i32>("y", Layout::col_major(32));
+        let x = global_parameter_tensor::<F16>("x", Layout::col_major(64));
+        let y = global_parameter_tensor::<i32>("y", Layout::col_major(32));
         let t = thread_idx().x;
         y.store(t, pack([x.load(t), x.load(t + 32)]));
     });

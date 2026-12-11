@@ -13,10 +13,10 @@ const ITEMS: i32 = 6;
 fn handoff(consumers: u32, declared: i32, skip_wait: bool) -> (Kernel, u32) {
     let threads = 32 * (1 + consumers);
     let kernel = Kernel::builder("pipeline_async_misuse").block_dim([threads, 1, 1]).target(Arch::Sm89).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(threads as usize));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(threads as usize));
         let producers = CooperativeGroup::new(Agent::Warp, 1);
         let consumer_group = CooperativeGroup::new(Agent::Warp, declared);
-        let data = make_smem_tensor::<u32>(Layout::col_major(32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let lane = lane_idx();
         // Written before the pipeline's init sync, so that every read is
         // of initialised memory.

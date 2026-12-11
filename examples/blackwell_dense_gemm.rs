@@ -67,7 +67,7 @@ use cute_rs::pipeline::{
     PipelineTmaStore, PipelineTmaUmma, PipelineTmaUmmaOptions, PipelineUmmaAsync, PipelineUmmaOptions,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
+use cute_rs::tcgen05::{Field, MN_Major_Or_K_Major, MmaNumberOfBlocksInvolved, TMEM_or_SMEM};
 use cute_rs::utils::gemm::sm100::{EpilogueConfig, epilogue_tma_store};
 use cute_rs::utils::sm100::{
     cluster_shape_to_tma_atom_a, cluster_shape_to_tma_atom_b, make_smem_layout_a, make_smem_layout_b,
@@ -170,8 +170,8 @@ pub struct Setup {
 
 impl DenseGemm {
     /// The cta group of the MMA.
-    pub fn cta_group(&self) -> CtaGroup {
-        if self.use_2cta_instrs { CtaGroup::TWO } else { CtaGroup::ONE }
+    pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+        if self.use_2cta_instrs { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
     }
 
     /// `_setup_attributes`: the tiled MMA, the tile and cluster shapes, the epilogue
@@ -180,12 +180,12 @@ impl DenseGemm {
         let tiled_mma = make_trivial_tiled_mma(
             AbDtype::DTYPE,
             AbDtype::DTYPE,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             ACC_DTYPE,
             self.cta_group(),
             self.mma_tiler_mn,
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
 
         // Compute mma/cluster/tile shapes
@@ -465,7 +465,7 @@ pub fn epilogue_warps<C: CType>(
     tidx: Int32,
     warp_idx: Int32,
     mma_tile_coord_mnl: &[Int32],
-    thr_mma: &ThrMma,
+    thr_mma: &MmaThreadView,
     tma_atom_c: &CopyAtom<C>,
     t_ct_acc: &Tensor<f32>,
     acc_shape: &Shape,
@@ -482,7 +482,7 @@ pub fn epilogue_warps<C: CType>(
     // (bM, bN, RestM, RestN)
     let g_c_mnl = local_tile(tma_tensor_c, (mma_tiler.0, mma_tiler.1), (.., ..));
     // (MMA, MMA_M, MMA_N, RestM, RestN)
-    let t_cg_c = thr_mma.partition_c(&g_c_mnl);
+    let t_cg_c = thr_mma.create_thread_view_c(&g_c_mnl);
     // The accumulator with a stage mode: ((M, N), MMA_M, MMA_N, STAGE)
     let Tree::Branch(mut modes) = acc_shape.clone() else { panic!("a tuple shape") };
     modes.push(Shape::from(num_acc_stage));
@@ -648,11 +648,11 @@ pub fn kernel<C: CType>(
     //
     // Partition global tensor for TiledMMA_A/B/C
     //
-    let thr_mma = tiled_mma.get_slice(mma_tile_coord_v);
+    let thr_mma = tiled_mma.create_mma_thread_view(mma_tile_coord_v);
     // (MMA, MMA_M, MMA_K, RestK)
-    let t_cg_a = thr_mma.partition_a(&g_a);
+    let t_cg_a = thr_mma.create_thread_view_a(&g_a);
     // (MMA, MMA_N, MMA_K, RestK)
-    let t_cg_b = thr_mma.partition_b(&g_b);
+    let t_cg_b = thr_mma.create_thread_view_b(&g_b);
 
     //
     // Partition global/shared tensor for TMA load A/B

@@ -55,9 +55,9 @@ use crate::layout::{
     make_composed_layout, make_swizzle, size_in_bytes_dtype,
 };
 use crate::numeric::I4;
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::{CopyBulkTensorTileG2SMulticastOp, CopyBulkTensorTileG2SOp, CtaGroup};
-use crate::nvgpu::tcgen05::{OperandSource, Repetition, St16x256bOp, St32x32bOp, make_tmem_copy};
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::{CopyBulkTensorTileG2SMulticastOp, CopyBulkTensorTileG2SOp, MmaNumberOfBlocksInvolved};
+use crate::nvgpu::tcgen05::{Repetition, St16x256bOp, St32x32bOp, TMEM_or_SMEM, make_tmem_copy};
 use crate::tensor::{AddressSpace, Tensor, make_rmem_tensor, make_tensor};
 use crate::tensor_ssa::TensorSsa;
 use crate::utils::LayoutEnum;
@@ -105,15 +105,16 @@ pub fn shuffle_supported_by(ptx_isa: u32) -> bool {
 
 /// Where the transformed A lives (CuTe DSL's `get_transform_a_source(a_major_mode)`): tensor
 /// memory for K-major A (the MMA reads A from TMEM), shared memory otherwise.
-pub fn get_transform_a_source(a_major_mode: OperandMajorMode) -> OperandSource {
-    if a_major_mode == OperandMajorMode::K { OperandSource::TMEM } else { OperandSource::SMEM }
+pub fn get_transform_a_source(a_major_mode: MN_Major_Or_K_Major) -> TMEM_or_SMEM {
+    if a_major_mode == MN_Major_Or_K_Major::K_Major { TMEM_or_SMEM::TMEM } else { TMEM_or_SMEM::SMEM }
 }
 
 /// The TMA load of an operand (CuTe DSL's `get_tma_atom_kind(mcast, use_2cta_instrs, is_b)`):
 /// the multicast form when `mcast`, with [`CtaGroup::TWO`] only for B of a CTA pair (A is
 /// loaded by each CTA for its own transform warps).
 pub fn get_tma_atom_kind(mcast: bool, use_2cta_instrs: bool, is_b: bool) -> Sm100TmaLoadOp {
-    let cta_group = if use_2cta_instrs && is_b { CtaGroup::TWO } else { CtaGroup::ONE };
+    let cta_group =
+        if use_2cta_instrs && is_b { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     if mcast {
         Sm100TmaLoadOp::Multicast(CopyBulkTensorTileG2SMulticastOp { cta_group })
     } else {
@@ -128,10 +129,10 @@ pub fn get_tma_atom_kind(mcast: bool, use_2cta_instrs: bool, is_b: bool) -> Sm10
 #[track_caller]
 pub fn select_copy_op_a_transform(
     use_2cta_instrs: bool,
-    transform_a_source: OperandSource,
+    transform_a_source: TMEM_or_SMEM,
     a_smem_shape: &Shape,
 ) -> CopyOp {
-    if transform_a_source == OperandSource::TMEM {
+    if transform_a_source == TMEM_or_SMEM::TMEM {
         let rows = match a_smem_shape {
             Tree::Branch(modes) if !modes.is_empty() => match &modes[0] {
                 Tree::Branch(inner) if !inner.is_empty() => inner[0].size(),
@@ -164,11 +165,11 @@ pub enum TransformCopyAtom<M, A> {
 #[track_caller]
 pub fn get_copy_atom_a_transform<M: Numeric, A: Numeric>(
     use_2cta_instrs: bool,
-    transform_a_source: OperandSource,
+    transform_a_source: TMEM_or_SMEM,
     a_smem_shape: &Shape,
 ) -> TransformCopyAtom<M, A> {
     let op = select_copy_op_a_transform(use_2cta_instrs, transform_a_source, a_smem_shape);
-    if transform_a_source == OperandSource::TMEM {
+    if transform_a_source == TMEM_or_SMEM::TMEM {
         TransformCopyAtom::Tmem(make_copy_atom::<M>(op))
     } else {
         TransformCopyAtom::Smem(make_copy_atom::<A>(op))
@@ -201,14 +202,14 @@ pub fn is_valid_scale_granularity(
 /// A, `k` a multiple of 8, a BFloat16 MMA and a K granularity of at least 8, on a toolchain
 /// that supports it (`shuffle_supported`, see [`shuffle_supported_by`]).
 pub fn is_shuffle_a(
-    a_major: OperandMajorMode,
+    a_major: MN_Major_Or_K_Major,
     k: usize,
     a_dtype: DType,
     mma_dtype: DType,
     scale_granularity_k: usize,
     shuffle_supported: bool,
 ) -> bool {
-    let shuffle_a = a_major == OperandMajorMode::K
+    let shuffle_a = a_major == MN_Major_Or_K_Major::K_Major
         && a_dtype == DType::I4
         && k.is_multiple_of(8)
         && mma_dtype == DType::BF16
@@ -227,8 +228,8 @@ pub fn is_valid_tensor_alignment(
     b_dtype: DType,
     c_dtype: DType,
     scale_dtype: DType,
-    a_major: OperandMajorMode,
-    b_major: OperandMajorMode,
+    a_major: MN_Major_Or_K_Major,
+    b_major: MN_Major_Or_K_Major,
     c_layout: LayoutEnum,
     mma_tiler_mnk: (usize, usize, usize),
     use_2cta_instrs: bool,
@@ -241,8 +242,8 @@ pub fn is_valid_tensor_alignment(
         major.is_multiple_of(128 / dtype.bits())
     };
     let scale_ok = scale_granularity_k == 0 || aligned(b_dtype, true, (m, k / scale_granularity_k));
-    if !(aligned(a_dtype, a_major == OperandMajorMode::MN, (m, k))
-        && aligned(b_dtype, b_major == OperandMajorMode::MN, (n, k))
+    if !(aligned(a_dtype, a_major == MN_Major_Or_K_Major::MN_Major, (m, k))
+        && aligned(b_dtype, b_major == MN_Major_Or_K_Major::MN_Major, (n, k))
         && aligned(c_dtype, c_layout.is_m_major_c(), (m, n))
         && scale_ok)
     {
@@ -287,12 +288,12 @@ pub fn get_gmem_layout_scale(
     scale_shape_mkl: (usize, usize, usize),
     scale_granularity_m: usize,
     scale_granularity_k: usize,
-    scale_major_mode: OperandMajorMode,
+    scale_major_mode: MN_Major_Or_K_Major,
 ) -> Layout {
     let (m, k, l) = scale_shape_mkl;
     let (gm, gk) = (scale_granularity_m, scale_granularity_k);
     let (rm, rk) = (m.div_ceil(gm), k.div_ceil(gk));
-    let layout_mk = if scale_major_mode == OperandMajorMode::MN {
+    let layout_mk = if scale_major_mode == MN_Major_Or_K_Major::MN_Major {
         Layout::new(((gm, rm), (gk, rk)), ((0, 1), (0, rm)))
     } else {
         Layout::new(((gm, rm), (gk, rk)), ((0, rk), (0, 1)))
@@ -314,7 +315,7 @@ pub fn get_smem_layout_scale(
     use_2cta_instrs: bool,
     scale_granularity_m: usize,
     scale_granularity_k: usize,
-    scale_major_mode: OperandMajorMode,
+    scale_major_mode: MN_Major_Or_K_Major,
     a_scale_dtype: DType,
     num_scale_load2trans_stage: usize,
 ) -> ((usize, usize), ComposedLayout, ComposedLayout) {
@@ -327,7 +328,7 @@ pub fn get_smem_layout_scale(
     let div_mn = size_mn.div_ceil(smem_size_mn);
     let div_k = size_k.div_ceil(smem_size_k);
     let shape = ((smem_size_mn, div_mn), (smem_size_k, div_k));
-    let outer = if scale_major_mode == OperandMajorMode::MN {
+    let outer = if scale_major_mode == MN_Major_Or_K_Major::MN_Major {
         Layout::new(shape, ((0, 1), (0, div_mn)))
     } else {
         Layout::new(shape, ((0, div_k), (0, 1)))
@@ -443,7 +444,7 @@ pub struct TransformPartition<A, M> {
 /// tiled as that store's source ([`make_tiled_copy_s`]).
 #[track_caller]
 pub fn transform_partition<A: Numeric, M: Numeric>(
-    transform_a_source: OperandSource,
+    transform_a_source: TMEM_or_SMEM,
     scale_mode: TransformMode,
     copy_atom_a_input: Option<&CopyAtom<A>>,
     copy_atom_a_transform: &TransformCopyAtom<M, A>,
@@ -458,7 +459,7 @@ pub fn transform_partition<A: Numeric, M: Numeric>(
     };
     let stage0 = |t: &Tensor<M>| t.slice((.., .., .., 0));
     match (transform_a_source, copy_atom_a_transform) {
-        (OperandSource::TMEM, TransformCopyAtom::Tmem(atom)) => {
+        (TMEM_or_SMEM::TMEM, TransformCopyAtom::Tmem(atom)) => {
             assert_eq!(a_transform.memspace(), AddressSpace::Tmem, "{what}: the transformed A is not in TMEM");
             let rows = |t: &Layout| t.mode(0).mode(0).size();
             let tensor_input = if rows(a_transform.layout()) == 128 && rows(s_a_input.layout()) == 64 {
@@ -473,18 +474,18 @@ pub fn transform_partition<A: Numeric, M: Numeric>(
                 s_a_input.clone()
             };
             let reg2tmem = make_tmem_copy(atom, &stage0(a_transform));
-            let thr = reg2tmem.get_slice(transform_local_tidx);
-            let t_as_a_input = thr.partition_s(&tensor_input);
-            let t_a_transform = thr.partition_d(a_transform);
+            let thr = reg2tmem.copy_thread_view(transform_local_tidx);
+            let t_as_a_input = thr.create_source_view_for_thread(&tensor_input);
+            let t_a_transform = thr.create_destination_view_for_thread(a_transform);
             let src_copy_a =
                 (scale_mode == TransformMode::ConvertScale).then(|| make_tiled_copy_s(src_atom(), &reg2tmem));
             TransformPartition { src_copy_a, dst_copy_a: Some(reg2tmem), t_as_a_input, t_a_transform }
         }
-        (OperandSource::SMEM, TransformCopyAtom::Smem(atom)) => {
+        (TMEM_or_SMEM::SMEM, TransformCopyAtom::Smem(atom)) => {
             let reg2smem = make_cotiled_copy(atom, &Layout::new((128, 8), (8, 1)), stage0(a_transform).layout());
-            let thr = reg2smem.get_slice(transform_local_tidx);
-            let t_as_a_input = thr.partition_s(s_a_input);
-            let t_a_transform = thr.partition_d(a_transform);
+            let thr = reg2smem.copy_thread_view(transform_local_tidx);
+            let t_as_a_input = thr.create_source_view_for_thread(s_a_input);
+            let t_a_transform = thr.create_destination_view_for_thread(a_transform);
             let src_copy_a =
                 (scale_mode == TransformMode::ConvertScale).then(|| make_tiled_copy_s(src_atom(), &reg2smem));
             TransformPartition { src_copy_a, dst_copy_a: None, t_as_a_input, t_a_transform }
@@ -497,7 +498,7 @@ pub fn transform_partition<A: Numeric, M: Numeric>(
 #[derive(Clone, Debug)]
 pub struct ScalePartition<A, M> {
     /// The source copy's slice for this thread.
-    pub smem_thr_copy_s: crate::atom::copy::ThrCopy<A>,
+    pub smem_thr_copy_s: crate::atom::copy::CopyThreadView<A>,
     /// This thread's scales in shared memory: `(CPY, ..., STAGE)`.
     pub t_ss_s_trans: Tensor<M>,
     /// The registers the distinct scales of one stage are copied to.
@@ -516,8 +517,8 @@ pub fn scale_partition<A: Numeric, M: Numeric>(
     t_cs_s: &Tensor<M>,
     transform_local_tidx: Int32,
 ) -> ScalePartition<A, M> {
-    let smem_thr_copy_s = src_copy_a.get_slice(transform_local_tidx);
-    let t_ss_s_trans = smem_thr_copy_s.partition_s(t_cs_s);
+    let smem_thr_copy_s = src_copy_a.copy_thread_view(transform_local_tidx);
+    let t_ss_s_trans = smem_thr_copy_s.create_source_view_for_thread(t_cs_s);
     let per_stage = t_ss_s_trans.slice((.., .., .., .., 0)).layout().clone();
     let filtered = per_stage.filter_zeros();
     let t_sr_s_copy = make_rmem_tensor::<M>(Layout::col_major(filtered.shape().clone()));
@@ -590,7 +591,7 @@ pub fn epilog_gmem_copy_and_partition<C: Numeric, Acc: Numeric>(
         let g = g_c_mnl_simt.expect("cute: epilog_gmem_copy_and_partition: a SIMT store needs gC_mnl_simt");
         let g = g.with_layout(first_tile(g.layout()));
         let g_epi = flat_divide(&g, epi_tile.clone());
-        t_tr_g_c = Some(t2r.get_slice(tidx).partition_d(&g_epi));
+        t_tr_g_c = Some(t2r.copy_thread_view(tidx).create_destination_view_for_thread(&g_epi));
         simt_atom = Some(make_copy_atom::<C>(CopyOp::Universal { bits: C::DTYPE.bits() }));
     }
     EpilogGmemPartition { tma_atom_c: tma_atom_c.cloned(), b_sg_s_c, b_sg_g_c, simt_atom, t_tr_g_c }

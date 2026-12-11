@@ -55,7 +55,7 @@ fn extern_mlir_has_prototypes_and_calls() {
     assert_eq!(k.ir().link_libraries, vec![std::path::PathBuf::from("unused.bc")]);
     // The call without convergence.
     let k = Kernel::build("ext_free", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let f = ExternFn::new("ext_scale").param::<f32>().returns::<f32>().convergent(false);
         let t = thread_idx().x;
         x.store(t, f.call_value::<f32>(&[x.load(t).into()]));
@@ -73,7 +73,7 @@ fn shared_pointer_to_generic_parameter_is_cast() {
             p.store(5.0f32);
             None
         });
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         f.call(&[(&s.offset(t)).into()]);
         sync_threads();
@@ -89,8 +89,8 @@ fn shared_pointer_to_generic_parameter_is_cast() {
 #[test]
 fn overloads_generics_and_constants_mangle() {
     let k = Kernel::build("ext_overloads", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
-        let n = param_tensor::<i32>("n", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
+        let n = global_parameter_tensor::<i32>("n", Layout::col_major(32));
         let add = ExternOverloads::new()
             .variant(
                 ExternFn::new("add")
@@ -198,7 +198,7 @@ fn diagnostics() {
     // A wrong argument count names the function and the caller's line.
     let msg = panic_message(|| {
         Kernel::build("ext_count", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
             let f = ExternFn::new("f").param::<f32>().param::<f32>().returns::<f32>();
             let _ = f.call(&[x.load(0).into()]);
         });
@@ -207,7 +207,7 @@ fn diagnostics() {
     // A wrong argument type.
     let msg = panic_message(|| {
         Kernel::build("ext_type", || {
-            let n = param_tensor::<i32>("n", Layout::col_major(32));
+            let n = global_parameter_tensor::<i32>("n", Layout::col_major(32));
             let f = ExternFn::new("f").param::<f32>().returns::<f32>();
             let _ = f.call(&[n.load(0).into()]);
         });
@@ -216,7 +216,7 @@ fn diagnostics() {
     // Conflicting prototypes.
     let msg = panic_message(|| {
         Kernel::build("ext_conflict", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
             let _ = ExternFn::new("g").param::<f32>().returns::<f32>().call(&[x.load(0).into()]);
             let _ = ExternFn::new("g").param::<f32>().call(&[x.load(1).into()]);
         });
@@ -225,7 +225,7 @@ fn diagnostics() {
     // One symbol called both inlined and not: the declaration decides, so it is refused.
     let msg = panic_message(|| {
         Kernel::build("ext_inline_mix", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(32));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
             let f = ExternFn::new("k").param::<f32>().returns::<f32>();
             let _ = f.clone().call(&[x.load(0).into()]);
             let _ = f.inline(false).call(&[x.load(1).into()]);
@@ -234,7 +234,7 @@ fn diagnostics() {
     assert!(msg.contains("`k` is called both inlined and not inlined"), "{msg}");
     // Declarations of one symbol share convergence (any) and a raw simulation (the first given).
     let k = Kernel::build("ext_merge", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let plain = ExternFn::new("twice").param::<f32>().returns::<f32>().convergent(false);
         let a = plain.call_value::<f32>(&[x.load(t).into()]);
@@ -258,7 +258,7 @@ fn diagnostics() {
     assert!(msg.contains("argument 0 of `h` must be a pointer to Gmem memory"), "{msg}");
     // Simulating a call with no simulation.
     let k = Kernel::build("ext_nosim", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t, ExternFn::new("opaque").param::<f32>().returns::<f32>().call_value::<f32>(&[x.load(t).into()]));
     });
@@ -298,18 +298,18 @@ fn missing_bitcode_is_a_compile_error() {
 #[test]
 fn modules_refuse_conflicting_externs() {
     let a = Kernel::build("mk_ext_a", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let _ = ExternFn::new("shared_fn").param::<f32>().returns::<f32>().call(&[x.load(0).into()]);
     });
     let b = Kernel::build("mk_ext_b", || {
-        let x = param_tensor::<i32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<i32>("x", Layout::col_major(32));
         let _ = ExternFn::new("shared_fn").param::<i32>().returns::<i32>().call(&[x.load(0).into()]);
     });
     let err = KernelModule::new("mk_ext", [a.clone(), b]).unwrap_err();
     assert!(err.message().contains("declare external function `shared_fn` differently"), "{err}");
     // Alike, they share one prototype.
     let c = Kernel::build("mk_ext_c", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let _ = ExternFn::new("shared_fn").param::<f32>().returns::<f32>().call(&[x.load(1).into()]);
     });
     let m = KernelModule::new("mk_ext", [a, c]).unwrap();

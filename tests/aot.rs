@@ -25,7 +25,7 @@ use cute_rs::prelude::*;
 /// scalar and a by-value parameter.
 fn leaves() -> Kernel {
     Kernel::builder("aot_leaves").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((64,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((64,)));
         let n = param_extent("n", 4);
         let wide = param_extent_i64("wide", 1);
         let alpha = param_scalar::<f32>("alpha");

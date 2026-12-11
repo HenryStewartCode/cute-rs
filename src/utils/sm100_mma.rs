@@ -15,11 +15,11 @@
 use crate::atom::mma::{MmaAtom, TiledMma, make_tiled_mma};
 use crate::ir::DType;
 use crate::layout::{ComposedLayout, IntTuple, Layout, Shape, Tileable, Tree, tile_to_shape_ordered};
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::nvgpu::tcgen05::{
-    MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op, MmaTF32Op, OperandSource,
-    SM103MmaMXF4NVF4Op, SM103MmaMXF4Op, SmemLayoutAtomKind, make_smem_layout_atom_dtype, tile_to_mma_shape,
+    BlackwellMmaF16BF16Op, MmaF8F6F4Op, MmaI8Op, MmaMXF4NVF4Op, MmaMXF4Op, MmaMXF8F6F4Op, MmaSharedMemoryLayoutPattern,
+    MmaTF32Op, SM103MmaMXF4NVF4Op, SM103MmaMXF4Op, TMEM_or_SMEM, make_smem_layout_atom_dtype, tile_to_mma_shape,
 };
 
 /// The tiled tcgen05 MMA for the operand types (CuTe DSL's
@@ -42,21 +42,27 @@ use crate::nvgpu::tcgen05::{
 pub fn make_trivial_tiled_mma(
     a_dtype: DType,
     b_dtype: DType,
-    a_leading_mode: OperandMajorMode,
-    b_leading_mode: OperandMajorMode,
+    a_leading_mode: MN_Major_Or_K_Major,
+    b_leading_mode: MN_Major_Or_K_Major,
     acc_dtype: DType,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     mma_tiler_mn: (usize, usize),
-    a_source: OperandSource,
+    a_source: TMEM_or_SMEM,
 ) -> TiledMma {
     use DType::*;
     let (m, n) = mma_tiler_mn;
     let f8f6f4 = |t: DType| matches!(t, F8E4M3FN | F8E5M2 | F6E2M3FN | F6E3M2FN | F4E2M1FN);
     let atom: MmaAtom = match (a_dtype, b_dtype) {
-        (F16 | BF16, _) if a_dtype == b_dtype => {
-            MmaF16BF16Op::new(a_dtype, acc_dtype, (m, n, 16), cta_group, a_source, a_leading_mode, b_leading_mode)
-                .into()
-        }
+        (F16 | BF16, _) if a_dtype == b_dtype => BlackwellMmaF16BF16Op::new(
+            a_dtype,
+            acc_dtype,
+            (m, n, 16),
+            cta_group,
+            a_source,
+            a_leading_mode,
+            b_leading_mode,
+        )
+        .into(),
         (TF32 | F32, _) if a_dtype == b_dtype => {
             MmaTF32Op::new((m, n, 8), cta_group, a_source, a_leading_mode, b_leading_mode).into()
         }
@@ -116,13 +122,13 @@ fn check_e8m0(what: &str, sf_dtype: DType, sf_vec_size: usize) {
 pub fn make_blockscaled_trivial_tiled_mma(
     a_dtype: DType,
     b_dtype: DType,
-    a_leading_mode: OperandMajorMode,
-    b_leading_mode: OperandMajorMode,
+    a_leading_mode: MN_Major_Or_K_Major,
+    b_leading_mode: MN_Major_Or_K_Major,
     sf_dtype: DType,
     sf_vec_size: usize,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     mma_tiler_mn: (usize, usize),
-    a_source: OperandSource,
+    a_source: TMEM_or_SMEM,
 ) -> TiledMma {
     use DType::*;
     let what = "make_blockscaled_trivial_tiled_mma";
@@ -164,9 +170,9 @@ pub fn make_blockscaled_trivial_tiled_mma(
 pub fn sm103_make_blockscaled_trivial_tiled_mma(
     sf_dtype: DType,
     sf_vec_size: usize,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     mma_tiler_mn: (usize, usize),
-    a_source: OperandSource,
+    a_source: TMEM_or_SMEM,
 ) -> TiledMma {
     let what = "sm103_make_blockscaled_trivial_tiled_mma";
     let (m, n) = mma_tiler_mn;
@@ -191,13 +197,13 @@ pub fn sm103_make_blockscaled_trivial_tiled_mma(
 /// of 128 bits.
 #[track_caller]
 pub fn get_smem_layout_atom_ab(
-    major_mode: OperandMajorMode,
+    major_mode: MN_Major_Or_K_Major,
     element_type: DType,
     smem_shape_mn_k: (usize, usize),
     sparsity: usize,
-) -> SmemLayoutAtomKind {
-    use SmemLayoutAtomKind::*;
-    let k_major = major_mode == OperandMajorMode::K;
+) -> MmaSharedMemoryLayoutPattern {
+    use MmaSharedMemoryLayoutPattern::*;
+    let k_major = major_mode == MN_Major_Or_K_Major::K_Major;
     let size = if k_major { smem_shape_mn_k.1 } else { smem_shape_mn_k.0 };
     assert!(
         size.is_multiple_of(8),
@@ -213,8 +219,11 @@ pub fn get_smem_layout_atom_ab(
         bits.is_multiple_of(128),
         "get_smem_layout_atom_ab: the major mode spans {bits} bits of {element_type}, not a multiple of 128"
     );
-    let [sw128, sw64, sw32, inter] =
-        if k_major { [K_SW128, K_SW64, K_SW32, K_INTER] } else { [MN_SW128, MN_SW64, MN_SW32, MN_INTER] };
+    let [sw128, sw64, sw32, inter] = if k_major {
+        [K_SW128, K_SW64, K_SW32, K_NO_SW_INTERLEAVED]
+    } else {
+        [MN_SW128, MN_SW64, MN_SW32, MN_NO_SW_INTERLEAVED]
+    };
     if !k_major && element_type.bits() == 32 && bits.is_multiple_of(1024) {
         MN_SW128_32B
     } else if bits.is_multiple_of(1024) {
@@ -235,13 +244,13 @@ pub fn get_smem_layout_atom_ab(
 /// each mode then coalesced.
 #[track_caller]
 pub fn make_smem_layout(
-    leading_mode: OperandMajorMode,
+    leading_mode: MN_Major_Or_K_Major,
     smem_tile_shape: (usize, usize),
     a_dtype: DType,
     num_stages: usize,
 ) -> ComposedLayout {
     let atom = make_smem_layout_atom_dtype(get_smem_layout_atom_ab(leading_mode, a_dtype, smem_tile_shape, 1), a_dtype);
-    let order: &[usize] = if leading_mode == OperandMajorMode::K { &[0, 1, 2] } else { &[1, 0, 2] };
+    let order: &[usize] = if leading_mode == MN_Major_Or_K_Major::K_Major { &[0, 1, 2] } else { &[1, 0, 2] };
     let (mn, k) = smem_tile_shape;
     let tiled = tile_to_shape_ordered(&atom, (mn, k, num_stages), order);
     let profile = IntTuple::from(vec![1usize, 1, 1]);
@@ -260,7 +269,7 @@ fn staged_mma_shape(shape: &Shape, num_stages: usize, what: &str) -> ((usize, us
 
 /// The staged layout of one operand from its partition shape.
 fn make_smem_layout_operand(
-    major: OperandMajorMode,
+    major: MN_Major_Or_K_Major,
     shape: &Shape,
     dtype: DType,
     num_stages: usize,
@@ -268,15 +277,15 @@ fn make_smem_layout_operand(
 ) -> ComposedLayout {
     let (ext, staged) = staged_mma_shape(shape, num_stages, what);
     let atom = make_smem_layout_atom_dtype(get_smem_layout_atom_ab(major, dtype, ext, 1), dtype);
-    let order: &[usize] = if major == OperandMajorMode::K { &[0, 1, 2] } else { &[1, 0, 2] };
+    let order: &[usize] = if major == MN_Major_Or_K_Major::K_Major { &[0, 1, 2] } else { &[1, 0, 2] };
     tile_to_mma_shape(&atom, staged, Some(order))
 }
 
-fn op_majors(tiled_mma: &TiledMma, what: &str) -> (OperandMajorMode, OperandMajorMode) {
-    let crate::atom::mma::MmaOp::Sm100(kind) = tiled_mma.atom().op() else {
+fn op_majors(tiled_mma: &TiledMma, what: &str) -> (MN_Major_Or_K_Major, MN_Major_Or_K_Major) {
+    let crate::atom::mma::MmaOp::Sm100_Blackwell(kind) = tiled_mma.atom().op() else {
         panic!("{what}: the tiled MMA {:?} is not a tcgen05 MMA", tiled_mma.atom().op())
     };
-    let major = |t: bool| if t { OperandMajorMode::MN } else { OperandMajorMode::K };
+    let major = |t: bool| if t { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
     (major(kind.trans_a), major(kind.trans_b))
 }
 
@@ -300,9 +309,9 @@ pub fn make_smem_layout_a(
     let major = match is_k_major {
         Some(k) => {
             if k {
-                OperandMajorMode::K
+                MN_Major_Or_K_Major::K_Major
             } else {
-                OperandMajorMode::MN
+                MN_Major_Or_K_Major::MN_Major
             }
         }
         None => op_majors(tiled_mma, what).0,
@@ -325,9 +334,9 @@ pub fn make_smem_layout_b(
     let major = match is_k_major {
         Some(k) => {
             if k {
-                OperandMajorMode::K
+                MN_Major_Or_K_Major::K_Major
             } else {
-                OperandMajorMode::MN
+                MN_Major_Or_K_Major::MN_Major
             }
         }
         None => op_majors(tiled_mma, what).1,
@@ -351,6 +360,6 @@ pub fn make_smem_layout_c(
     is_m_major: bool,
 ) -> ComposedLayout {
     let (m, n, _) = mma_tiler_mnk;
-    let major = if is_m_major { OperandMajorMode::MN } else { OperandMajorMode::K };
+    let major = if is_m_major { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
     make_smem_layout_operand(major, &tiled_mma.partition_shape_c((m, n)), c_dtype, num_stages, "make_smem_layout_c")
 }

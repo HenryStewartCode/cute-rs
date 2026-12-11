@@ -165,8 +165,8 @@ fn run_pair<T: Numeric>(i: usize, base: &Ptr<T>, out: &Tensor<T>, slot: usize, p
 fn shapes_kernel() -> Kernel {
     Kernel::builder("tmem_ldst_shapes").block_dim([THREADS as u32, 1, 1]).target(Arch::Sm100a).build(|| {
         let (n32, n16) = (slots(false), 2 * slots(true));
-        let out32 = param_tensor::<u32>("out32", Layout::col_major(THREADS * n32));
-        let out16 = param_tensor::<u16>("out16", Layout::col_major(THREADS * n16));
+        let out32 = global_parameter_tensor::<u32>("out32", Layout::col_major(THREADS * n32));
+        let out16 = global_parameter_tensor::<u16>("out16", Layout::col_major(THREADS * n16));
         let slot = alloc_smem::<u32>(1, 4);
         let barrier = pipeline::NamedBarrier::new(1, THREADS as u32);
         if_(warp_idx().eq(0), || alloc_tmem(COLUMNS, &slot, None, Arch::Sm100a));
@@ -270,8 +270,8 @@ pub fn tmem_ldst_shapes() -> Case {
 /// `Ld32x32bOp(x64)` one into `output`.
 fn copy_f32_kernel() -> Kernel {
     Kernel::builder("tmem_copy_f32").block_dim([THREADS as u32, 1, 1]).target(Arch::Sm100a).build(|| {
-        let input = param_tensor::<f32>("input", Layout::new((128, 64), (64, 1)));
-        let output = param_tensor::<f32>("output", Layout::new((128, 64), (64, 1)));
+        let input = global_parameter_tensor::<f32>("input", Layout::new((128, 64), (64, 1)));
+        let output = global_parameter_tensor::<f32>("output", Layout::new((128, 64), (64, 1)));
         let slot = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
         let barrier = pipeline::NamedBarrier::new(1, THREADS as u32);
@@ -279,19 +279,19 @@ fn copy_f32_kernel() -> Kernel {
         barrier.arrive_and_wait();
         let tmem = make_tensor(retrieve_tmem_ptr::<f32>(16, &slot), Layout::new((128, 64), (1 << 16, 1)));
         let st = make_tmem_copy(&make_copy_atom::<f32>(St16x256bOp::new(Repetition::X2)), &tmem);
-        let st_thr = st.get_slice(t);
-        let frag = make_fragment_like::<f32, _>(&st_thr.partition_s(&input));
-        basic_copy(&st_thr.partition_s(&input), &frag);
-        copy(&st, &frag, &st_thr.partition_d(&tmem));
+        let st_thr = st.copy_thread_view(t);
+        let frag = make_fragment_like::<f32, _>(&st_thr.create_source_view_for_thread(&input));
+        basic_copy(&st_thr.create_source_view_for_thread(&input), &frag);
+        copy(&st, &frag, &st_thr.create_destination_view_for_thread(&tmem));
         fence_view_async_tmem_store();
         // Other warps' quadrants are untouched, but the barrier would order them.
         barrier.arrive_and_wait();
         let ld = make_tmem_copy(&make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X64)), &tmem);
-        let ld_thr = ld.get_slice(t);
-        let back = make_fragment_like::<f32, _>(&ld_thr.partition_d(&output));
-        copy(&ld, &ld_thr.partition_s(&tmem), &back);
+        let ld_thr = ld.copy_thread_view(t);
+        let back = make_fragment_like::<f32, _>(&ld_thr.create_destination_view_for_thread(&output));
+        copy(&ld, &ld_thr.create_source_view_for_thread(&tmem), &back);
         fence_view_async_tmem_load();
-        basic_copy(&back, &ld_thr.partition_d(&output));
+        basic_copy(&back, &ld_thr.create_destination_view_for_thread(&output));
         barrier.arrive_and_wait();
         if_(warp_idx().eq(0), || {
             relinquish_tmem_alloc_permit(None);
@@ -321,8 +321,8 @@ pub fn tmem_copy_f32() -> Case {
 /// one subtile, then stored to global memory per subtile.
 fn copy_f16_kernel() -> Kernel {
     Kernel::builder("tmem_copy_f16").block_dim([THREADS as u32, 1, 1]).target(Arch::Sm100a).build(|| {
-        let input = param_tensor::<F16>("input", Layout::new((128, 128), (128, 1)));
-        let output = param_tensor::<F16>("output", Layout::new((128, 128), (128, 1)));
+        let input = global_parameter_tensor::<F16>("input", Layout::new((128, 128), (128, 1)));
+        let output = global_parameter_tensor::<F16>("output", Layout::new((128, 128), (128, 1)));
         let slot = alloc_smem::<u32>(1, 4);
         let t = thread_idx().x;
         let barrier = pipeline::NamedBarrier::new(1, THREADS as u32);
@@ -330,10 +330,10 @@ fn copy_f16_kernel() -> Kernel {
         barrier.arrive_and_wait();
         let acc = make_tensor(retrieve_tmem_ptr::<F16>(16, &slot), Layout::new((128, 128), (1 << 17, 1)));
         let st = make_tmem_copy(&make_copy_atom::<F16>(St32x32bOp::new(Repetition::X64)), &acc);
-        let st_thr = st.get_slice(t);
-        let frag = make_fragment_like::<F16, _>(&st_thr.partition_s(&input));
-        basic_copy(&st_thr.partition_s(&input), &frag);
-        copy(&st, &frag, &st_thr.partition_d(&acc));
+        let st_thr = st.copy_thread_view(t);
+        let frag = make_fragment_like::<F16, _>(&st_thr.create_source_view_for_thread(&input));
+        basic_copy(&st_thr.create_source_view_for_thread(&input), &frag);
+        copy(&st, &frag, &st_thr.create_destination_view_for_thread(&acc));
         fence_view_async_tmem_store();
         barrier.arrive_and_wait();
         // (EpiTile, NumTiles)
@@ -341,10 +341,10 @@ fn copy_f16_kernel() -> Kernel {
         let acc_epi = zipped_divide(&acc, epi_tiler.clone());
         let out_epi = zipped_divide(&output, epi_tiler);
         let ld = make_tmem_copy(&make_copy_atom::<F16>(Ld16x64bOp::new(Repetition::X8)), &acc_epi.slice((.., 0)));
-        let ld_thr = ld.get_slice(t);
+        let ld_thr = ld.copy_thread_view(t);
         // (TmemCpy, NumTmemCpy, NumTiles)
-        let t_acc = ld_thr.partition_s(&acc_epi);
-        let t_out = ld_thr.partition_d(&out_epi);
+        let t_acc = ld_thr.create_source_view_for_thread(&acc_epi);
+        let t_out = ld_thr.create_destination_view_for_thread(&out_epi);
         for tile in 0..4i32 {
             let frag = make_fragment_like::<F16, _>(&t_out.slice((.., .., tile)));
             copy(&ld, &t_acc.slice((.., .., tile)), &frag);

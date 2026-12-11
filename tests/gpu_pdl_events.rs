@@ -39,7 +39,7 @@ fn load<'c>(ctx: &'c CudaContext, tc: &Toolchain, k: &Kernel) -> CudaFunction<'c
 fn slow_fill() -> Kernel {
     Kernel::builder("slow_fill").block_dim([128, 1, 1]).build(|| {
         let iters = param_scalar::<i32>("iters");
-        let x = param_tensor::<f32>("x", Layout::col_major(N));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
         let i = block_idx().x * 128 + thread_idx().x;
         let acc = for_range_carry(0, iters, 1, Float32::from(0.0f32), |_, acc| acc * 0.5f32 + 1.0f32);
         x.store(i, i.to::<f32>() + select(acc.gt(100.0f32), 1.0f32, 0.0f32));
@@ -49,8 +49,8 @@ fn slow_fill() -> Kernel {
 /// `y[i] = x[i] + 1`.
 fn plus_one() -> Kernel {
     Kernel::builder("plus_one").block_dim([128, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(N));
-        let y = param_tensor::<f32>("y", Layout::col_major(N));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major(N));
         let i = block_idx().x * 128 + thread_idx().x;
         y.store(i, x.load(i) + 1.0f32);
     })

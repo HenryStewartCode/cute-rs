@@ -32,8 +32,8 @@ pub fn build<T: Numeric>(n: usize, threads: usize) -> Kernel {
     assert!(int || T::DTYPE == DType::F32, "red.py reduces Int32 or Float32");
     let name = if int { "red_s32" } else { "red_f32" };
     Kernel::builder(name).block_dim([threads as u32, 1, 1]).build(move || {
-        let src = param_tensor::<T>("src", Layout::col_major(n));
-        let out = param_tensor::<T>("out", Layout::col_major(if int { 2 } else { 1 }));
+        let src = global_parameter_tensor::<T>("src", Layout::col_major(n));
+        let out = global_parameter_tensor::<T>("out", Layout::col_major(if int { 2 } else { 1 }));
         let tidx = thread_idx().x;
         let bidx = block_idx().x;
         let idx = bidx * threads as i32 + tidx;

@@ -570,8 +570,9 @@ impl UmmaKind {
             d::Tcgen05InputFormat::for_dtype(self.kind, t)
                 .unwrap_or_else(|| panic!("tcgen05.mma.kind::{}: no operand format for {t}", self.kind.ptx()))
         };
-        let major =
-            |trans: bool| if trans { crate::nvgpu::OperandMajorMode::MN } else { crate::nvgpu::OperandMajorMode::K };
+        let major = |trans: bool| {
+            if trans { crate::nvgpu::MN_Major_Or_K_Major::MN_Major } else { crate::nvgpu::MN_Major_Or_K_Major::K_Major }
+        };
         let wide = self.sm107.is_some_and(|r| r.wide_k);
         let fail = |e: String| -> u32 { panic!("tcgen05.mma.kind::{} instruction descriptor: {e}", self.kind.ptx()) };
         let bits = |b: d::Bits<u32>| b.as_static().expect("a descriptor of constants");

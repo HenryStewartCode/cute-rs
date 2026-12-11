@@ -92,8 +92,8 @@ fn clc_kernel(case: Case, faults: Faults) -> Kernel {
     let cs = case.cluster_size();
     Kernel::builder(format!("clc_persistent_{}x{}", cm, cn)).block_dim([64, 1, 1]).target(Arch::Sm100a).build(
         move || {
-            let owners = param_tensor::<i32>("owners", Layout::col_major(case.ntiles()));
-            let hits = param_tensor::<i32>("hits", Layout::col_major(case.ntiles()));
+            let owners = global_parameter_tensor::<i32>("owners", Layout::col_major(case.ntiles()));
+            let hits = global_parameter_tensor::<i32>("hits", Layout::col_major(case.ntiles()));
             let response = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
             let consumers = if faults.short_empty_count { 32 } else { 32 * (cs + 1) };
             let pipeline = PipelineClcFetchAsync::create(
@@ -167,8 +167,8 @@ fn static_owners(case: Case) -> Vec<i32> {
     let params = case.static_params();
     let grid = params.get_grid_shape(u32::MAX / 64);
     let kernel = Kernel::builder("static_order").block_dim([32, 1, 1]).build(move || {
-        let owners = param_tensor::<i32>("owners", Layout::col_major(case.ntiles()));
-        let hits = param_tensor::<i32>("hits", Layout::col_major(case.ntiles()));
+        let owners = global_parameter_tensor::<i32>("owners", Layout::col_major(case.ntiles()));
+        let hits = global_parameter_tensor::<i32>("hits", Layout::col_major(case.ntiles()));
         let sched = StaticPersistentTileScheduler::create(&params, block_idx(), grid_dim());
         let work = sched.initial_work_tile_info();
         if_(work.is_valid_tile(), || record(case, work.tile_idx(), block_idx().z, &owners, &hits));
@@ -277,7 +277,7 @@ fn an_empty_barrier_count_short_of_the_clusters_consumers_is_reported() {
 #[test]
 fn a_multicast_query_after_a_cta_exited_is_reported() {
     let kernel = Kernel::builder("clc_after_exit").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
-        let flag = param_tensor::<i32>("flag", Layout::col_major(1));
+        let flag = global_parameter_tensor::<i32>("flag", Layout::col_major(1));
         let response = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
         let bar = make_smem_tensor_aligned::<u64>(Layout::col_major(1), 8);
         if_(thread_idx().x.eq(0), || mbarrier_init(&bar.ptr(), 1));
@@ -311,7 +311,7 @@ fn a_multicast_query_after_a_cta_exited_is_reported() {
 #[test]
 fn queries_cancel_clusters_in_launch_order() {
     let kernel = Kernel::builder("clc_order").block_dim([32, 1, 1]).target(Arch::Sm100a).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(4 * 4));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4 * 4));
         let response = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
         let bar = make_smem_tensor_aligned::<u64>(Layout::col_major(1), 8);
         if_(thread_idx().x.eq(0), || mbarrier_init(&bar.ptr(), 1));
@@ -438,8 +438,8 @@ fn mixed_kernel(clc: bool) -> Kernel {
     let ntiles = MIXED_TILES.0 * MIXED_TILES.1;
     Kernel::builder(if clc { "mixed_clc" } else { "mixed_static" }).block_dim([64, 1, 1]).target(Arch::Sm100a).build(
         move || {
-            let hits = param_tensor::<i32>("hits", Layout::col_major(ntiles));
-            let arms = param_tensor::<i32>("arms", Layout::col_major(ntiles));
+            let hits = global_parameter_tensor::<i32>("hits", Layout::col_major(ntiles));
+            let arms = global_parameter_tensor::<i32>("arms", Layout::col_major(ntiles));
             let response = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
             let barriers = make_smem_tensor_aligned::<u64>(Layout::col_major(2), 8);
             let record = |arm: ClusterArm, tile: [Int32; 3]| {

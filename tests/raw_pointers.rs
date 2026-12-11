@@ -147,7 +147,7 @@ fn vector_width_follows_the_assumed_alignment() {
 #[test]
 fn wild_address() {
     let k = kernel("wild", || {
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
         let p = make_ptr::<f32>(Int64::from(0x1000), AddressSpace::Gmem, None);
         out.store(thread_idx().x, p.load());
     });
@@ -168,7 +168,7 @@ fn wild_address() {
         s.store_at(thread_idx().x, 1);
         let p = make_ptr::<i32>((s + 64).toint_i32(), AddressSpace::Smem, None);
         let _ = p.load();
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         out.store(thread_idx().x, p.load());
     });
     let e = sim_err(&k, &mut [KernelArg::i32(vec![0; 32])]);
@@ -208,7 +208,7 @@ fn align_refusals() {
     assert!(e.contains("tensor-memory address is not a byte address"), "{e}");
     let e = build_panic(|| {
         kernel("load_tmem", || {
-            let out = param_tensor::<f32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
             let t = make_ptr::<f32>(Int32::from(0), AddressSpace::Tmem, None);
             out.store(0, t.load());
         });
@@ -236,7 +236,7 @@ fn tospace_refusals() {
     });
     assert!(e.contains("a gmem pointer cannot become a smem pointer directly"), "{e}");
     let k = kernel("shared_as_global", || {
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
         let s = alloc_smem::<f32>(32, 16);
         let t = thread_idx().x;
         s.store_at(t, 2.0);
@@ -256,11 +256,15 @@ fn raw_pointers_in_buffer_only_copies() {
         kernel("raw_cp_async", || {
             let x = param_ptr::<f32>("x");
             let raw = make_ptr::<f32>(x.toint(), AddressSpace::Gmem, Some(16));
-            let s = make_smem_tensor::<f32>(Layout::col_major(128));
+            let s = make_shared_memory_tensor::<f32>(Layout::col_major(128));
             let atom = make_copy_atom::<f32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
             let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-            let thr = tiled.get_slice(thread_idx().x);
-            copy(&tiled, &thr.partition_s(&make_tensor(&raw, 128)), &thr.partition_d(&s));
+            let thr = tiled.copy_thread_view(thread_idx().x);
+            copy(
+                &tiled,
+                &thr.create_source_view_for_thread(&make_tensor(&raw, 128)),
+                &thr.create_destination_view_for_thread(&s),
+            );
         });
     });
     assert!(e.contains("cp.async: the source is a tensor over a raw gmem pointer"), "{e}");
@@ -271,8 +275,8 @@ fn raw_pointers_in_buffer_only_copies() {
             let src = make_tensor(&raw, Layout::col_major((16, 16)));
             let atom = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false });
             let tiled = make_tiled_copy_tv(&atom, &Layout::col_major((16, 2)), &Layout::col_major((1, 8)));
-            let thr = tiled.get_slice(thread_idx().x);
-            let part = thr.partition_s(&src);
+            let thr = tiled.copy_thread_view(thread_idx().x);
+            let part = thr.create_source_view_for_thread(&src);
             let frag = make_fragment_like::<F16, F16>(&part);
             copy(&tiled, &part, &frag);
         });

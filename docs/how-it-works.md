@@ -2,7 +2,7 @@
 
 ## Kernel arguments
 
-A kernel's parameters can be declared one by one (`param_tensor`,
+A kernel's parameters can be declared one by one (`global_parameter_tensor`,
 `param_scalar`, `param_extent`, ...) and passed as a flat list of
 `KernelArg`s, or through the kernel argument protocol in `cute_rs::params`,
 which keeps the two sides in step. A type implementing `KernelParam`
@@ -83,7 +83,7 @@ Rust kernel code ──► builder ──► IR ──► validate ──┬─�
   unrolled in Rust, `size(&layout, &[])` an `IndexExpr`.
 * **Tensors take runtime extents too,** as CuTe DSL's framework tensors do.
   A tensor parameter of launch-time extents,
-  `param_tensor("a", Layout::row_major((m, k)))` with `m` and `k` from
+  `global_parameter_tensor("a", Layout::row_major((m, k)))` with `m` and `k` from
   `param_extent` (or `make_tensor` on a pointer), tiles with `local_tile`
   into tiles of the tiler's static extents and rest modes of runtime extent
   that count the tiles, and partitions among threads with tiled copies and

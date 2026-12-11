@@ -81,15 +81,15 @@ pub fn block_copy<'a, T: Numeric, S: CopyElem<T>, D: CopyElem<T>>(
                     atom.op()
                 )
             };
-            let thr = tiled.get_slice(0);
+            let thr = tiled.copy_thread_view(0);
             // The broadcast mode, which filtering would remove, goes in after it.
             let mut s = filter_zeros(&src.retyped::<T>());
             let l = s.layout();
             if atom.op().s2t_broadcast_factor() > Some(1) && l.rank() >= 2 && l.mode(0).rank() == 2 {
                 s = crate::tcgen05::append_s2t_broadcast_mode(atom.op(), &s);
             }
-            let s = thr.partition_s(&s);
-            let d = thr.partition_d(&filter_zeros(&dst.retyped::<T>()));
+            let s = thr.create_source_view_for_thread(&s);
+            let d = thr.create_destination_view_for_thread(&filter_zeros(&dst.retyped::<T>()));
             let desc = crate::tcgen05::get_s2t_smem_desc_tensor(tiled, &s);
             copy_with(atom, &desc, &d, args);
         }

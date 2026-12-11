@@ -91,7 +91,7 @@ use std::ops::Range;
 use super::tmem::{TMEM_COLUMNS, TmemWriter};
 use super::{AsyncOp, AsyncRead, DeferredArrival, Machine, R, Trigger, from_f32, smem_place, tf32_truncate, to_f64};
 use crate::ir::{BufferId, CollectorOp, DType, Inst, Loc, Op, UmmaDataKind, UmmaKind};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::nvgpu::tcgen05::{UmmaDescEncoding, UmmaOperandMap};
 use crate::tensor::AddressSpace;
 
@@ -452,7 +452,7 @@ impl<'a> Machine<'a> {
         // The operands: with a pair, each CTA holds half of A's rows and half of B's at the
         // descriptors' addresses in its own shared memory.
         let v = pair.len();
-        let major = |t: bool| if t { OperandMajorMode::MN } else { OperandMajorMode::K };
+        let major = |t: bool| if t { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
         // A Rubin MMA's descriptors have the sm_107 encoding.
         let enc = if kind.sm107.is_some() { UmmaDescEncoding::Sm107 } else { UmmaDescEncoding::Sm100 };
         let mut ranges: Vec<(usize, BufferId, Range<usize>)> = Vec::new();
@@ -1251,7 +1251,7 @@ impl<'a> Machine<'a> {
     fn umma_operand(
         &mut self,
         desc: u64,
-        major: OperandMajorMode,
+        major: MN_Major_Or_K_Major,
         data: UmmaDataKind,
         ty: DType,
         mn: usize,

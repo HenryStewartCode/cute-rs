@@ -27,10 +27,10 @@ use std::sync::OnceLock;
 
 use cute_rs::atom::copy::{CopyArgs, CopyAtom, CopyOp};
 use cute_rs::cpasync::{self, Im2colOptions};
-use cute_rs::nvgpu::OperandMajorMode;
+use cute_rs::nvgpu::MN_Major_Or_K_Major;
 use cute_rs::nvgpu::warpgroup::{SmemLayoutAtomKind, make_smem_layout_atom_dtype};
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Ld32x32bOp, OperandSource, make_tmem_copy};
+use cute_rs::tcgen05::{Ld32x32bOp, MmaNumberOfBlocksInvolved, TMEM_or_SMEM, make_tmem_copy};
 use cute_rs::tensor::Ident;
 use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 
@@ -223,10 +223,10 @@ fn statics(v: &[IndexExpr]) -> String {
     format!("({})", e.join(","))
 }
 
-fn major(s: &str) -> OperandMajorMode {
+fn major(s: &str) -> MN_Major_Or_K_Major {
     match s {
-        "K" => OperandMajorMode::K,
-        "MN" => OperandMajorMode::MN,
+        "K" => MN_Major_Or_K_Major::K_Major,
+        "MN" => MN_Major_Or_K_Major::MN_Major,
         _ => panic!("unreadable major mode {s}"),
     }
 }
@@ -261,7 +261,7 @@ fn frag_answer(op: &str, a: &[&str]) -> String {
                     _ => format!("warpgroup.MmaF8Op({dt},{dt},Float32,(64,{n},32),SMEM,{ma},{mb})"),
                 };
                 let tm = make_tiled_mma(crate::atoms::mma_op(&spec), Layout::col_major((m / 64, 1, 1)));
-                let thr = tm.get_slice(0);
+                let thr = tm.create_mma_thread_view(0);
                 let (w, mj, rows) = match q {
                     "part_A" | "desc_A" => ("A", ma, m),
                     _ => ("B", mb, n.parse().unwrap()),
@@ -270,7 +270,7 @@ fn frag_answer(op: &str, a: &[&str]) -> String {
                 let lay = tile_to_shape_swizzled_ordered(&atom, (rows, kt.parse::<usize>().unwrap(), 2), &[0, 1, 2]);
                 with_type!(ab, T => {
                     let st = make_smem_tensor_aligned::<T>(lay, 1024);
-                    let part = if w == "A" { thr.partition_a(&st) } else { thr.partition_b(&st) };
+                    let part = if w == "A" { thr.create_thread_view_a(&st) } else { thr.create_thread_view_b(&st) };
                     match q {
                         "part_A" | "part_B" => ptr_text(&part, ab.bits()),
                         "desc_A" => tm.make_fragment_a(&part).layout().to_string(),
@@ -288,9 +288,9 @@ fn frag_answer(op: &str, a: &[&str]) -> String {
                     major(a[2]),
                     major(a[3]),
                     DType::F32,
-                    CtaGroup::ONE,
+                    MmaNumberOfBlocksInvolved::ONE,
                     (mn[0], mn[1]),
-                    OperandSource::SMEM,
+                    TMEM_or_SMEM::SMEM,
                 );
                 let tiler = (mn[0], mn[1], 4 * tm.tile_size(2));
                 let lay = |w: &str| {
@@ -315,12 +315,12 @@ fn frag_answer(op: &str, a: &[&str]) -> String {
                 let tm = make_trivial_tiled_mma(
                     DType::F16,
                     DType::F16,
-                    OperandMajorMode::K,
-                    OperandMajorMode::K,
+                    MN_Major_Or_K_Major::K_Major,
+                    MN_Major_Or_K_Major::K_Major,
                     DType::F32,
-                    CtaGroup::ONE,
+                    MmaNumberOfBlocksInvolved::ONE,
                     (mn[0], mn[1]),
-                    OperandSource::SMEM,
+                    TMEM_or_SMEM::SMEM,
                 );
                 let acc = tm.make_fragment_c::<f32>(&tm.partition_shape_c((mn[0], mn[1])));
                 let acc_mma = acc.layout().mode(0);
@@ -332,11 +332,11 @@ fn frag_answer(op: &str, a: &[&str]) -> String {
                 match q {
                     "tv" => tc.layout_tv_tiled().to_string(),
                     "tiler" => crate::atoms::tiler_text(tc.tiler_mn()),
-                    "part_S" => tc.get_slice(tid()).partition_s(&acc_epi).layout().to_string(),
+                    "part_S" => tc.copy_thread_view(tid()).create_source_view_for_thread(&acc_epi).layout().to_string(),
                     "part_D" => {
                         let c = make_tensor(0usize, Layout::col_major((mn[0], mn[1])));
-                        let g = zipped_divide(&tm.get_slice(0).partition_c(&c), epi);
-                        crate::atoms::tensor_text(&tc.get_slice(tid()).partition_d(&g))
+                        let g = zipped_divide(&tm.create_mma_thread_view(0).create_thread_view_c(&c), epi);
+                        crate::atoms::tensor_text(&tc.copy_thread_view(tid()).create_destination_view_for_thread(&g))
                     }
                     _ => panic!("unknown operation {op}"),
                 }
@@ -662,7 +662,7 @@ fn gather_answer(op: &str, a: &[&str]) -> String {
     let kernel = Kernel::builder("g4").target(Arch::Sm100a).build(|| {
         out = with_type!(dt, T => {
             let g = param_tensor_aligned::<T>("a", gmem.clone(), 16);
-            let idx = param_tensor::<i32>("idx", index.clone());
+            let idx = global_parameter_tensor::<i32>("idx", index.clone());
             let options = cpasync::TmaAtomOptions::new().gmem_coord_tensor(&idx);
             let tile = Tiler::from(&IntTuple::from(tiler.clone()));
             let info = cpasync::make_tiled_tma_atom_with(cop, &g, s.clone(), tile.clone(), mc, &options);

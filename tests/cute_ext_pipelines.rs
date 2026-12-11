@@ -33,7 +33,8 @@ use cute_rs::pipeline::{
 };
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    self, CtaGroup, Field, Ld32x32bOp, MmaF16BF16Op, OperandSource, Repetition, SmemLayoutAtomKind,
+    self, BlackwellMmaF16BF16Op, Field, Ld32x32bOp, MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern,
+    Repetition, TMEM_or_SMEM,
 };
 
 use OperationType::*;
@@ -72,11 +73,11 @@ const STAGES: usize = 2;
 /// `counts` gets the producer's (true, false) tokens and the consumer's.
 fn token_kernel(arch: Arch, producer_count: i32) -> Kernel {
     Kernel::builder("cute_ext_pipe_tokens").block_dim([64, 1, 1]).target(arch).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(ITEMS * 32));
-        let sums = param_tensor::<u32>("sums", Layout::col_major(32));
-        let counts = param_tensor::<u32>("counts", Layout::col_major(4));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(ITEMS * 32));
+        let sums = global_parameter_tensor::<u32>("sums", Layout::col_major(32));
+        let counts = global_parameter_tensor::<u32>("counts", Layout::col_major(4));
         let pipe = GenericPipeline::create(StShared, LdShared, producer_count, 32, STAGES, None);
-        let data = make_smem_tensor::<u32>(Layout::col_major(STAGES * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(STAGES * 32));
         let lane = lane_idx();
         let zero = || Uint32::from(0u32);
         let write_counts = |base: i32, yes: Uint32, no: Uint32| {
@@ -187,10 +188,10 @@ const SWEEP_ROUNDS: usize = 3;
 /// read at (round, stage).
 fn sweep_kernel() -> Kernel {
     Kernel::builder("cute_ext_pipe_sweep").block_dim([64, 1, 1]).target(Arch::Sm90a).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(SWEEP_ROUNDS * SWEEP_STAGES * 32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(SWEEP_ROUNDS * SWEEP_STAGES * 32));
         let (pipe, pstate, _) =
             experimental::create_pipeline(SWEEP_STAGES, StShared, LdShared, 32, 32, ArrivalMask::None, None);
-        let data = make_smem_tensor::<i32>(Layout::col_major(SWEEP_STAGES * 32));
+        let data = make_shared_memory_tensor::<i32>(Layout::col_major(SWEEP_STAGES * 32));
         let lane = lane_idx();
         if_else(
             warp_idx().eq(0),
@@ -252,7 +253,7 @@ const TA_TILES: usize = 6;
 fn tma_async_kernel() -> Kernel {
     Kernel::builder("cute_ext_pipe_tma_async").block_dim([160, 1, 1]).target(Arch::Sm90a).build(|| {
         let a = param_tensor_aligned::<f32>("a", Layout::new((TA_TILES * 32, 32), (32, 1)), 16);
-        let out = param_tensor::<f32>("out", Layout::col_major(128));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(128));
         let s = experimental::allocate::<f32>(AddressSpace::Smem, Layout::new((32, 32, 2), (32, 1, 1024)), 128);
         let pipe = TMAToAsyncPipeline::create(2, LdShared, 128);
         assert_eq!(pipe.raw_pipeline().class(), PipelineClass::TmaAsync);
@@ -311,7 +312,7 @@ fn tma_to_async_pipeline_matches_rust() {
 /// CTAs 1, 2 and 3 in launch order, and the fourth finds the queue empty.
 fn clc_kernel() -> Kernel {
     Kernel::builder("cute_ext_pipe_clc").block_dim([64, 1, 1]).target(Arch::Sm100a).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(16));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(16));
         let response = make_smem_tensor_aligned::<i32>(Layout::col_major(8), 16);
         let count = experimental::get_arrival_count(
             2,
@@ -380,10 +381,10 @@ const CB_UNITS: usize = 24;
 /// consumer_release at unit offset 0), so the producer refills it while units remain.
 fn circular_kernel(c: usize, i: usize, premature: bool) -> Kernel {
     Kernel::builder("cute_ext_pipe_circular").block_dim([64, 1, 1]).target(Arch::Sm90a).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(CB_UNITS * 32));
-        let sums = param_tensor::<u32>("sums", Layout::col_major(32));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(CB_UNITS * 32));
+        let sums = global_parameter_tensor::<u32>("sums", Layout::col_major(32));
         let (pipe, pstate, cstate) = experimental::create_pipeline(CB_STAGES, StShared, LdShared, 32, 32, false, None);
-        let data = make_smem_tensor::<u32>(Layout::col_major(CB_STAGES * c * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(CB_STAGES * c * 32));
         let lane = lane_idx();
         if_else(
             warp_idx().eq(0),
@@ -509,23 +510,23 @@ impl Feed {
 }
 
 fn umma_op() -> TiledMma {
-    let op = MmaF16BF16Op::new(
+    let op = BlackwellMmaF16BF16Op::new(
         DType::F16,
         DType::F32,
         (M, NT),
-        CtaGroup::ONE,
-        OperandSource::SMEM,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MmaNumberOfBlocksInvolved::ONE,
+        TMEM_or_SMEM::SMEM,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
     );
     make_tiled_mma(op, Layout::col_major((1, 1, 1)))
 }
 
 fn staged(mn: usize, ks: usize) -> ComposedLayout {
     let kind = match ks {
-        16 => SmemLayoutAtomKind::K_SW32,
-        32 => SmemLayoutAtomKind::K_SW64,
-        _ => SmemLayoutAtomKind::K_SW128,
+        16 => MmaSharedMemoryLayoutPattern::K_SW32,
+        32 => MmaSharedMemoryLayoutPattern::K_SW64,
+        _ => MmaSharedMemoryLayoutPattern::K_SW128,
     };
     tile_to_shape_swizzled(&tcgen05::make_smem_layout_atom::<F16>(kind), (mn, ks, AB_STAGES))
 }
@@ -614,9 +615,9 @@ fn mma_unit(
     stage: Int32,
     kb: usize,
 ) {
-    let thr = mma.get_slice(0);
-    let fa = mma.make_fragment_a(&thr.partition_a(&sa.slice((.., .., stage))));
-    let fb = mma.make_fragment_b(&thr.partition_b(&sb.slice((.., .., stage))));
+    let thr = mma.create_mma_thread_view(0);
+    let fa = mma.make_fragment_a(&thr.create_thread_view_a(&sa.slice((.., .., stage))));
+    let fb = mma.make_fragment_b(&thr.create_thread_view_b(&sb.slice((.., .., stage))));
     gemm(m, acc, &fa.slice((.., .., kb)), &fb.slice((.., .., kb)), acc);
     m.set(Field::ACCUMULATE, true);
 }
@@ -628,7 +629,7 @@ fn gemm_kernel(name: &'static str, feed: Feed) -> Kernel {
     Kernel::builder(name).block_dim([threads as u32, 1, 1]).target(Arch::Sm100a).build(move || {
         let a = param_tensor_aligned::<F16>("a", Layout::new((M, K), (K, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((N, K), (K, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((M, N), (N, 1)));
         let mma = umma_op();
         let ups = feed.units_per_stage();
         let ks = ups * 16;
@@ -746,8 +747,9 @@ fn gemm_kernel(name: &'static str, feed: Feed) -> Kernel {
                 let tile = make_tensor(acc.ptr(), Layout::from_modes([block.mode(0), block.mode(1)]));
                 let ctile = local_tile(&c, (M, NT), (0, n));
                 let tiled = tcgen05::make_tmem_copy(&make_copy_atom::<f32>(Ld32x32bOp::new(Repetition::X64)), &tile);
-                let thr = tiled.get_slice(t);
-                let (src, dst) = (thr.partition_s(&tile), thr.partition_d(&ctile));
+                let thr = tiled.copy_thread_view(t);
+                let (src, dst) =
+                    (thr.create_source_view_for_thread(&tile), thr.create_destination_view_for_thread(&ctile));
                 let frag = make_fragment_like::<f32, _>(&dst);
                 copy(&tiled, &src, &frag);
                 cc.consumer_release_and_advance();

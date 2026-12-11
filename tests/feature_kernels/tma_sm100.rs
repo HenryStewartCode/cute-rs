@@ -29,8 +29,8 @@ const G_TILE: usize = 8;
 pub fn tma_gather4() -> Case {
     let kernel = Kernel::builder("tma_gather4").block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<f32>("a", Layout::new((G_ROWS, G_COLS), (G_COLS, 1)), 16);
-        let idx = param_tensor::<i32>("idx", Layout::new((G_ROWS, G_COLS), (1, 0)));
-        let out = param_tensor::<f32>("out", Layout::new((G_TILE, G_COLS), (G_COLS, 1)));
+        let idx = global_parameter_tensor::<i32>("idx", Layout::new((G_ROWS, G_COLS), (1, 0)));
+        let out = global_parameter_tensor::<f32>("out", Layout::new((G_TILE, G_COLS), (G_COLS, 1)));
         let smem = Layout::new((G_TILE, G_COLS), (G_COLS, 1));
         let opts = cpasync::TmaAtomOptions::new().gmem_coord_tensor(&idx);
         let op = cpasync::CopyBulkTensor2DGather4G2SOp::default();
@@ -94,7 +94,7 @@ const SCATTER_ROWS: [i32; G_TILE] = [3, 13, 0, 7, 11, 12, 5, 9];
 pub fn tma_scatter4() -> Case {
     let kernel = Kernel::builder("tma_scatter4").block_dim([THREADS as u32, 1, 1]).build(|| {
         let out = param_tensor_aligned::<f32>("out", Layout::new((G_ROWS, G_COLS), (G_COLS, 1)), 16);
-        let idx = param_tensor::<i32>("idx", Layout::new((G_ROWS, G_COLS), (1, 0)));
+        let idx = global_parameter_tensor::<i32>("idx", Layout::new((G_ROWS, G_COLS), (1, 0)));
         let smem = Layout::new((G_TILE, G_COLS), (G_COLS, 1));
         let opts = cpasync::TmaAtomOptions::new().gmem_coord_tensor(&idx);
         let op = cpasync::CopyBulkTensor2DScatter4S2GOp;
@@ -160,8 +160,8 @@ const MASK_BYTES: usize = 64;
 pub fn bulk_store_byte_mask() -> Case {
     let kernel = Kernel::builder("bulk_store_byte_mask").block_dim([THREADS as u32, 1, 1]).build(|| {
         let n = MASK_BYTES * BYTE_MASKS.len();
-        let x = param_tensor::<u8>("x", Layout::col_major(n));
-        let y = param_tensor::<u8>("y", Layout::col_major(n));
+        let x = global_parameter_tensor::<u8>("x", Layout::col_major(n));
+        let y = global_parameter_tensor::<u8>("y", Layout::col_major(n));
         let out = param_tensor_aligned::<u8>("out", Layout::col_major(n), 16);
         let sx = make_smem_tensor_aligned::<u8>(Layout::col_major(n), 128);
         let sy = make_smem_tensor_aligned::<u8>(Layout::col_major(n), 128);
@@ -253,7 +253,7 @@ fn raw<E: Copy>(v: &[E]) -> Vec<u8> {
 pub fn tma_fp4_packed() -> Case {
     let kernel = Kernel::builder("tma_fp4_packed").block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F4E2M1FN>("a", Layout::new((SUB_ROWS, SUB_COLS), (SUB_COLS, 1)), 32);
-        let out = param_tensor::<u8>("out", Layout::col_major(SUB_ROWS * SUB_COLS / 2));
+        let out = global_parameter_tensor::<u8>("out", Layout::col_major(SUB_ROWS * SUB_COLS / 2));
         let smem = Layout::new((SUB_ROWS, SUB_COLS), (SUB_COLS, 1));
         let op = cpasync::CopyBulkTensorTileG2SOp::default();
         let (atom, tma_tensor) = cpasync::make_tiled_tma_atom(op, &a, smem.clone(), (SUB_ROWS, SUB_COLS), 1).into();
@@ -315,7 +315,7 @@ where
 {
     Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<E>("a", Layout::new((SUB_ROWS, SUB_COLS), (SUB_COLS, 1)), 32);
-        let out = param_tensor::<u8>("out", Layout::col_major(SUB_ROWS * SUB_COLS));
+        let out = global_parameter_tensor::<u8>("out", Layout::col_major(SUB_ROWS * SUB_COLS));
         let smem = Layout::new((SUB_ROWS, SUB_COLS), (SUB_COLS, 1));
         let opts = cpasync::TmaAtomOptions::new().internal_type(DType::U8);
         let op = cpasync::CopyBulkTensorTileG2SOp::default();
@@ -371,7 +371,7 @@ pub fn tma_override() -> Case {
     let kernel = Kernel::builder("tma_override").block_dim([THREADS as u32, 1, 1]).target(Arch::Sm107f).build(|| {
         let a = param_tensor_aligned::<f32>("a", Layout::new((O_ROWS, O_COLS), (O_COLS, 1)), 16);
         let b = param_tensor_aligned::<f32>("b", Layout::new((O_ROWS, O_COLS), (O_COLS, 1)), 16);
-        let out = param_tensor::<f32>("out", Layout::new((32, 64), (64, 1)));
+        let out = global_parameter_tensor::<f32>("out", Layout::new((32, 64), (64, 1)));
         let smem = Layout::new((16, 32), (32, 1));
         let load_op = cpasync::CopyBulkTensorTileG2SOverrideOp::default();
         let (load, _) = cpasync::make_tiled_tma_atom(load_op, &a, smem.clone(), (16, 32), 1).into();

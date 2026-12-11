@@ -493,7 +493,7 @@ fn symbolic_strides_survive_the_algebra() {
 // marked "cutegen" from cutlass_compiler/cutegen/test (CUTLASS 4.8.1).
 
 use crate::ir::{Op, ValueId};
-use crate::{Int32, Kernel, increment_coord, param_tensor, thread_idx};
+use crate::{Int32, Kernel, global_parameter_tensor, increment_coord, thread_idx};
 
 fn lay(s: &str) -> Layout {
     s.parse().unwrap_or_else(|e| panic!("{e}"))
@@ -751,7 +751,7 @@ fn congruence() {
     assert!(is_congruent(&c, &tup("(4,(2,3))")));
     assert!(!is_congruent(&c, &tup("(4,6)")));
     Kernel::build("congruent_tensor", || {
-        let x = param_tensor::<f32>("x", Layout::col_major((4, (2, 2))));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((4, (2, 2))));
         assert!(is_congruent(&x, &tup("(1,(1,1))")));
         assert!(is_weakly_congruent(&tup("(1,1)"), &x));
         assert!(!is_congruent(&x, &x.layout().flatten()));
@@ -813,7 +813,7 @@ fn congruence_through_references() {
     let sw = make_composed_layout(make_swizzle(3, 3, 3), 0, Layout::row_major((8, 64)));
     assert!(is_congruent(&&tup("(1,1)"), &&sw) && !is_weakly_congruent(&&&c, &&sw));
     Kernel::build("congruent_through_references", || {
-        let t = param_tensor::<f32>("t", Layout::col_major((2, (3, 4))));
+        let t = global_parameter_tensor::<f32>("t", Layout::col_major((2, (3, 4))));
         assert!(is_congruent(&t.layout(), &c) && !is_congruent(&t.layout(), &&a));
         assert!(is_weakly_congruent(&&a, &t.layout()) && !is_weakly_congruent(&&t, &a));
     });
@@ -981,7 +981,7 @@ fn property_increment_coord_counts_colexicographically() {
 #[test]
 fn increment_coord_folds_what_it_can() {
     let kernel = Kernel::build("increment_structure", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(12));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(12));
         let t = thread_idx().x;
         let d = t.as_index();
         let s = |v: usize| IndexExpr::Static(v);
@@ -1085,7 +1085,7 @@ fn tile_to_shape_dialect_examples() {
     let atom = make_composed_layout(make_swizzle(3, 4, 3), 0, lay("(3,2):(1,3)"));
     let tiled = tile_to_shape_swizzled(&atom, (6, 8));
     assert_eq!(tiled.swizzle().unwrap(), make_swizzle(3, 4, 3));
-    assert_cute_eq(&tiled.outer, "((3,2),(2,4)):((1,6),(3,12))");
+    assert_cute_eq(&tiled.first_layout, "((3,2),(2,4)):((1,6),(3,12))");
     let block = lay("(128,128):(128,1)");
     let natural = "((128,8),(128,4)):((128,16384),(1,131072))";
     assert_cute_eq(&tile_to_shape_ordered(&block, (1024, 512), &[0, 1]), natural);
@@ -1094,7 +1094,7 @@ fn tile_to_shape_dialect_examples() {
     let swizzled =
         tile_to_shape_swizzled_ordered(&make_composed_layout(make_swizzle(3, 4, 3), 0, block), (1024, 512), &[1, 0]);
     assert_eq!(swizzled.swizzle().unwrap(), make_swizzle(3, 4, 3));
-    assert_cute_eq(&swizzled.outer, "((128,8),(128,4)):((128,65536),(1,16384))");
+    assert_cute_eq(&swizzled.first_layout, "((128,8),(128,4)):((128,65536),(1,16384))");
 }
 
 #[test]
@@ -1588,7 +1588,7 @@ fn size_and_cosize_queries() {
     assert_eq!(shape(&sw, &[1]), Tree::Leaf(st(64)));
     // Tensors have shapes.
     Kernel::build("size_of_tensors", || {
-        let t = param_tensor::<f32>("t", Layout::col_major((4, (2, 3))));
+        let t = global_parameter_tensor::<f32>("t", Layout::col_major((4, (2, 3))));
         assert_eq!((size(&t, &[]), size(&t, &[1]), size(&t, &[1, 1])), (st(24), st(6), st(3)));
         assert_eq!(shape(&t, &[1]), Shape::from((2, 3)));
         assert_eq!(t.shape().mode(1).size(), 6);
@@ -1675,7 +1675,7 @@ fn tuple_helpers_with_dynamic_extents() {
     // increment_coord compares against runtime extents (a compare and two
     // selects per leaf that can wrap), and folds static ones.
     let kernel = Kernel::build("increment_dynamic_extent", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(4));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4));
         let t = thread_idx().x;
         let extent = t + 2;
         let c = increment_coord((1usize, t), (extent, 8));
@@ -2829,7 +2829,7 @@ fn recast_layout_dialect_examples() {
     let composed = make_composed_layout(Swizzle::new(3, 5, 4), 0, src);
     let r = recast_layout(32, 8, &composed);
     assert_eq!(r.swizzle().unwrap(), Swizzle::new(3, 3, 4));
-    assert_eq!(r.outer.to_string(), "(8,?):(1,?)");
+    assert_eq!(r.first_layout.to_string(), "(8,?):(1,?)");
     // A downcast of a dynamic layout keeps its runtime leaves runtime.
     let dynamic: Layout = "(?,4):(1,?)".parse().unwrap();
     // (?,4):(1,?), the runtime leaves now known to be multiples of 4.
@@ -2863,7 +2863,7 @@ fn recast_layout_worked_vectors() {
     assert_eq!(Swizzle::new(3, 3, 3).downcast(2), Swizzle::new(3, 4, 3));
     let c = make_composed_layout(Swizzle::new(3, 3, 3), 0, Layout::row_major((8, 64)));
     let d = recast_layout(8, 16, &c);
-    assert_eq!((d.swizzle().unwrap(), d.outer.clone()), (Swizzle::new(3, 4, 3), l((8, 128), (128, 1))));
+    assert_eq!((d.swizzle().unwrap(), d.first_layout.clone()), (Swizzle::new(3, 4, 3), l((8, 128), (128, 1))));
     assert_eq!(recast_layout(16, 8, &d), c);
 }
 
@@ -3074,8 +3074,8 @@ fn slicing_swizzled_layouts() {
     assert!(sliced.is_normal());
     let off = offset.as_leaf().unwrap().as_static().unwrap();
     for i in 0..64 {
-        assert_eq!(sliced.call(i), sliced.outer.call(i));
-        assert_eq!(master.offset_of(&(i, 16).into()).as_static().unwrap(), off + sliced.outer.call(i));
+        assert_eq!(sliced.call(i), sliced.first_layout.call(i));
+        assert_eq!(master.offset_of(&(i, 16).into()).as_static().unwrap(), off + sliced.first_layout.call(i));
     }
     let (sliced, offset) = master.slice_and_offset((32, ..));
     assert!(!sliced.is_normal());
@@ -3092,12 +3092,15 @@ fn slicing_swizzled_layouts() {
         (2, 4),
         (Tree::Leaf(StrideLeaf::Int(st(1))), Tree::Leaf(StrideLeaf::Int(IndexExpr::from_signed(-2)))),
     );
-    assert_eq!(sl.outer.coalesce(), want);
+    assert_eq!(sl.first_layout.coalesce(), want);
     let c: SliceCoord = ((0, ..), (.., 0)).into();
     let (sl, o) = l.slice_and_offset(c.clone());
     assert!(!sl.is_normal());
-    assert_eq!((sl.inner.clone(), sl.offset.clone(), o), (l.inner.clone(), Tree::Leaf(st(0)), Tree::Leaf(st(0))));
-    assert_eq!(sl.outer, l.outer.slice(&c).0);
+    assert_eq!(
+        (sl.second_transformation_layout_or_swizzle.clone(), sl.intermediate_offset.clone(), o),
+        (l.second_transformation_layout_or_swizzle.clone(), Tree::Leaf(st(0)), Tree::Leaf(st(0)))
+    );
+    assert_eq!(sl.first_layout, l.first_layout.slice(&c).0);
 }
 
 /// cutegen SliceAffineLayouts: a layout inner keeps the offset inside, and
@@ -3107,12 +3110,12 @@ fn slicing_layout_inner_composed_layouts() {
     let lay = make_composed_layout(Layout::new((3, 8), (1, 3)), 0, Layout::new((2, 3), (3, 1)));
     let (slice, offset) = lay.slice_and_offset((0, 2));
     assert_eq!(
-        (slice.inner.clone(), slice.offset.clone(), offset),
-        (lay.inner.clone(), Tree::Leaf(st(2)), Tree::Leaf(st(2)))
+        (slice.second_transformation_layout_or_swizzle.clone(), slice.intermediate_offset.clone(), offset),
+        (lay.second_transformation_layout_or_swizzle.clone(), Tree::Leaf(st(2)), Tree::Leaf(st(2)))
     );
     let (slice, offset) = lay.slice_and_offset((1, ..));
-    assert_eq!((slice.offset.clone(), offset), (Tree::Leaf(st(3)), Tree::Leaf(st(0))));
-    assert_eq!(slice.outer.to_string(), "(3):(1)");
+    assert_eq!((slice.intermediate_offset.clone(), offset), (Tree::Leaf(st(3)), Tree::Leaf(st(0))));
+    assert_eq!(slice.first_layout.to_string(), "(3):(1)");
     // slice_ (CuTe DSL) moves the offset in too.
     assert_eq!(lay.slice((1, ..)), slice);
 }
@@ -3142,7 +3145,11 @@ fn composed_layout_modes_recasts_and_cosize() {
     // A normal composed layout decays to its outer layout.
     let normal = make_composed_layout(make_swizzle(0, 0, 0), 0, Layout::col_major((4, 4)));
     assert_eq!(normal.as_layout(), Some(&Layout::col_major((4, 4))));
-    assert_eq!(normal.inner, Inner::Swizzle(Swizzle::new(0, 4, 3)), "make_swizzle(0, ..) is S<0,4,3>");
+    assert_eq!(
+        normal.second_transformation_layout_or_swizzle,
+        LayoutOrSwizzle::Swizzle(Swizzle::new(0, 4, 3)),
+        "make_swizzle(0, ..) is S<0,4,3>"
+    );
     assert_eq!(make_composed_layout(a, 0, Layout::col_major(4)).as_layout(), None);
 }
 
@@ -3190,7 +3197,7 @@ fn swizzle_shifts_and_units() {
 /// `inner(offset + outer(c))` with the outer layout's own results.
 #[test]
 fn composed_layout_algebra_brute_force() {
-    let inners: Vec<Inner> =
+    let inners: Vec<LayoutOrSwizzle> =
         vec![make_swizzle(2, 2, 3).into(), Swizzle::new(2, 4, -3).into(), Layout::new((8, 64), (64, 1)).into()];
     for inner in inners {
         let c = make_composed_layout(inner.clone(), 4, Layout::row_major((8, 32)));
@@ -3201,7 +3208,7 @@ fn composed_layout_algebra_brute_force() {
         assert!((0..b.size()).all(|i| cb.call(i) == f(b.call(i))), "{c} o {b}");
         // Divides: the divide of c by a tiler is c composed with the divide
         // of the identity of its domain.
-        let id = Layout::col_major(c.outer.shape().clone());
+        let id = Layout::col_major(c.first_layout.shape().clone());
         for tiler in [
             Tiler::from(Layout::new(4, 1)),
             Tree::Branch(vec![Tree::Leaf(Some(Layout::new(2, 1))), Tree::Leaf(Some(Layout::new(8, 4)))]),
@@ -3228,13 +3235,20 @@ fn composed_layout_algebra_brute_force() {
         // outer layout's product.
         let t = Layout::col_major((2, 2));
         for (p, q) in [
-            (blocked_product(&c, &t), blocked_product(&c.outer, &t)),
-            (raked_product(&c, &t), raked_product(&c.outer, &t)),
-            (logical_product(&c, t.clone()), logical_product(&c.outer, t.clone())),
-            (tile_to_shape(&c, (16, 64)), tile_to_shape(&c.outer, (16, 64))),
-            (coalesce(&c), coalesce(&c.outer)),
+            (blocked_product(&c, &t), blocked_product(&c.first_layout, &t)),
+            (raked_product(&c, &t), raked_product(&c.first_layout, &t)),
+            (logical_product(&c, t.clone()), logical_product(&c.first_layout, t.clone())),
+            (tile_to_shape(&c, (16, 64)), tile_to_shape(&c.first_layout, (16, 64))),
+            (coalesce(&c), coalesce(&c.first_layout)),
         ] {
-            assert_eq!((p.inner.clone(), p.offset.clone(), p.outer.clone()), (c.inner.clone(), c.offset.clone(), q));
+            assert_eq!(
+                (
+                    p.second_transformation_layout_or_swizzle.clone(),
+                    p.intermediate_offset.clone(),
+                    p.first_layout.clone()
+                ),
+                (c.second_transformation_layout_or_swizzle.clone(), c.intermediate_offset.clone(), q)
+            );
         }
         assert_eq!(crd2idx((3, 5), &c), c.offset_of(&(3, 5).into()));
         assert_eq!(c.group_modes(0, 2).rank(), 1);

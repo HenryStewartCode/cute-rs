@@ -42,7 +42,7 @@ fn mma_v_map(tiled_mma: &TiledMma, glayout: &Layout, tile: (usize, usize), which
 /// coordinates), flattened to `(FrgV, Rest_i, Rest_j)`: C++ CuTe's
 /// `layout<1>(mma.thrfrg_X(g_tile))(_, repeat<rank(g_tile)>(_))`.
 pub(crate) fn mma_v_map_of(tiled_mma: &TiledMma, g_tile: &Layout, which: Operand) -> Layout {
-    let frg = tiled_mma.thrfrg(g_tile, which).mode(1);
+    let frg = tiled_mma.make_thread_fragment_layout(g_tile, which).mode(1);
     let rest = frg.mode(1);
     Layout::from_modes([frg.mode(0), rest.mode(0), rest.mode(1)])
 }

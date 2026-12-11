@@ -77,7 +77,10 @@ mod gpu_device;
 
 use cute_rs::prelude::*;
 use cute_rs::prims::*;
-use cute_rs::tcgen05::{self, CtaGroup, Ld32x32bOp, MmaF8F6F4Op, MmaF16BF16Op, MmaI8Op, MmaMXF8F6F4Op, OperandSource};
+use cute_rs::tcgen05::{
+    self, BlackwellMmaF16BF16Op, Ld32x32bOp, MmaF8F6F4Op, MmaI8Op, MmaMXF8F6F4Op, MmaNumberOfBlocksInvolved,
+    TMEM_or_SMEM,
+};
 use cute_rs::tcgen05::{Repetition, St32x32bOp};
 
 const LANE: i32 = 1 << 16;
@@ -335,7 +338,7 @@ fn tmem_image(c: &Case) -> Vec<u32> {
 
 /// The instruction descriptor (D Float32, or Int32 for `.kind::i8`).
 fn idesc(c: &Case) -> u32 {
-    let b_major = if c.b_mn { OperandMajorMode::MN } else { OperandMajorMode::K };
+    let b_major = if c.b_mn { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
     let (m, n) = (c.m as u32, c.n as u32);
     if c.kind == Kind::Mxf8f6f4 {
         let f = Tcgen05MxInstrDescFields { b_major, m, n, ..Default::default() };
@@ -377,10 +380,10 @@ fn probe_kernel(c: Case, raw: bool) -> Kernel {
     let name = format!("n_step_{}{}", c.name, if raw { "" } else { "_prims" });
     Kernel::builder(name).block_dim([128, 1, 1]).target(Arch::Sm100a).build(move || {
         let (v, oc) = (ctas(&c), out_cols(&c));
-        let group = if c.pair { CtaGroup::TWO } else { CtaGroup::ONE };
-        let img = param_tensor::<u32>("smem", Layout::col_major(v * SMEM / 4));
-        let tin = param_tensor::<u32>("tin", Layout::col_major(128 * TIN));
-        let out = param_tensor::<u32>("out", Layout::col_major(v * 128 * oc));
+        let group = if c.pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
+        let img = global_parameter_tensor::<u32>("smem", Layout::col_major(v * SMEM / 4));
+        let tin = global_parameter_tensor::<u32>("tin", Layout::col_major(128 * TIN));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(v * 128 * oc));
         let rank = if c.pair { block_idx_in_cluster() } else { Int32::from(0) };
         let sync = || {
             if c.pair {
@@ -555,25 +558,27 @@ fn verdict(c: &Case, got: &[u32]) -> String {
 /// cute-rs's atom and `prims` take exactly the shapes a B200 ran, and refuse those it faulted on.
 #[test]
 fn cute_rs_takes_what_the_device_does() {
-    use OperandMajorMode::{K, MN};
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
     let takes = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     for c in CASES {
-        let one = if c.pair { CtaGroup::TWO } else { CtaGroup::ONE };
-        let src = if c.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM };
-        let bm = if c.b_mn { MN } else { K };
+        let one = if c.pair { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
+        let src = if c.a_tmem { TMEM_or_SMEM::TMEM } else { TMEM_or_SMEM::SMEM };
+        let bm = if c.b_mn { MN_Major } else { K_Major };
         let shape = (c.m, c.n);
         let atom = takes(&|| match c.kind {
-            Kind::I8 => _ = MmaI8Op::new(DType::I8, shape, one, src, K, bm),
-            Kind::F16 => _ = MmaF16BF16Op::new(DType::F16, DType::F32, shape, one, src, K, bm),
-            Kind::F8F6F4 => _ = MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, shape, one, src, K, bm),
-            Kind::Mxf8f6f4 => _ = MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, shape, one, src, K, bm),
+            Kind::I8 => _ = MmaI8Op::new(DType::I8, shape, one, src, K_Major, bm),
+            Kind::F16 => _ = BlackwellMmaF16BF16Op::new(DType::F16, DType::F32, shape, one, src, K_Major, bm),
+            Kind::F8F6F4 => {
+                _ = MmaF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, DType::F32, shape, one, src, K_Major, bm)
+            }
+            Kind::Mxf8f6f4 => _ = MmaMXF8F6F4Op::new(DType::F8E4M3FN, DType::F8E4M3FN, shape, one, src, K_Major, bm),
         });
         // `prims` have no dense block-scaled MMA: their `.kind::mxf8f6f4` descriptor checks the shape.
         let prims = if c.kind == Kind::Mxf8f6f4 {
             let (e4, sf, mn) = (DType::F8E4M3FN, DType::F8E8M0FNU, (c.m as u32, c.n as u32));
-            Tcgen05MxInstrDesc::for_mma(e4, e4, sf, mn, one, K, bm).is_ok()
+            Tcgen05MxInstrDesc::for_mma(e4, e4, sf, mn, one, K_Major, bm).is_ok()
         } else {
             takes(&|| _ = probe_kernel(*c, false))
         };

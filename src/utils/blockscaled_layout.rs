@@ -23,7 +23,7 @@
 //! of 8-bit scale factors, the 4 of a row adjacent (one 32-bit TMEM word).
 
 use crate::layout::{Layout, Shape, tile_to_shape_ordered};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 
 /// The SM100 scale-factor atom (CuTe DSL's
 /// `cutlass.utils.BlockScaledBasicChunk(sf_vec_size, major_mode)`, CuTe
@@ -31,7 +31,7 @@ use crate::nvgpu::OperandMajorMode;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockScaledBasicChunk {
     pub sf_vec_size: usize,
-    pub major_mode: OperandMajorMode,
+    pub major_mode: MN_Major_Or_K_Major,
     layout: Layout,
 }
 
@@ -39,12 +39,12 @@ impl BlockScaledBasicChunk {
     /// The atom for scale-factor vectors of `sf_vec_size` elements: K-major
     /// `((32,4),(sf_vec_size,4)):((16,4),(0,1))`, MN-major the two modes
     /// swapped.
-    pub fn new(sf_vec_size: usize, major_mode: OperandMajorMode) -> BlockScaledBasicChunk {
+    pub fn new(sf_vec_size: usize, major_mode: MN_Major_Or_K_Major) -> BlockScaledBasicChunk {
         let mn = Layout::new((32, 4), (16, 4));
         let k = Layout::new((sf_vec_size, 4), (0, 1));
         let layout = match major_mode {
-            OperandMajorMode::K => Layout::from_modes([mn, k]),
-            OperandMajorMode::MN => Layout::from_modes([k, mn]),
+            MN_Major_Or_K_Major::K_Major => Layout::from_modes([mn, k]),
+            MN_Major_Or_K_Major::MN_Major => Layout::from_modes([k, mn]),
         };
         BlockScaledBasicChunk { sf_vec_size, major_mode, layout }
     }
@@ -61,19 +61,19 @@ impl BlockScaledBasicChunk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sm103BlockScaledBasicChunk {
     pub sf_vec_size: usize,
-    pub major_mode: OperandMajorMode,
+    pub major_mode: MN_Major_Or_K_Major,
     layout: Layout,
 }
 
 impl Sm103BlockScaledBasicChunk {
     /// K-major `((8,4,4),(sf_vec_size,4)):((16,128,4),(0,1))`, MN-major the
     /// two modes swapped.
-    pub fn new(sf_vec_size: usize, major_mode: OperandMajorMode) -> Sm103BlockScaledBasicChunk {
+    pub fn new(sf_vec_size: usize, major_mode: MN_Major_Or_K_Major) -> Sm103BlockScaledBasicChunk {
         let mn = Layout::new((8, 4, 4), (16, 128, 4));
         let k = Layout::new((sf_vec_size, 4), (0, 1));
         let layout = match major_mode {
-            OperandMajorMode::K => Layout::from_modes([mn, k]),
-            OperandMajorMode::MN => Layout::from_modes([k, mn]),
+            MN_Major_Or_K_Major::K_Major => Layout::from_modes([mn, k]),
+            MN_Major_Or_K_Major::MN_Major => Layout::from_modes([k, mn]),
         };
         Sm103BlockScaledBasicChunk { sf_vec_size, major_mode, layout }
     }
@@ -100,7 +100,7 @@ pub fn tile_atom_to_shape_sf(shape: impl Into<Shape>, sf_vec_size: usize) -> Lay
         3 => &[1, 0, 2],
         r => panic!("tile_atom_to_shape_SF: the shape {shape} has rank {r}; it must be (MN, K) or (MN, K, L)"),
     };
-    let atom = BlockScaledBasicChunk::new(sf_vec_size, OperandMajorMode::K);
+    let atom = BlockScaledBasicChunk::new(sf_vec_size, MN_Major_Or_K_Major::K_Major);
     tile_to_shape_ordered(atom.layout(), shape, order)
 }
 
@@ -218,7 +218,7 @@ const SF_TMEM_LANE: usize = 1 << 18;
 /// (vector) modes.
 #[track_caller]
 pub fn make_smem_layout_sf(tile_shape: impl Into<Shape>, sf_vec_size: usize, num_stages: usize) -> Layout {
-    let chunk = BlockScaledBasicChunk::new(sf_vec_size, OperandMajorMode::K);
+    let chunk = BlockScaledBasicChunk::new(sf_vec_size, MN_Major_Or_K_Major::K_Major);
     let tile = tile_to_shape_ordered(chunk.layout(), tile_shape, &[1, 0]);
     let stage = tile.filter_zeros().cosize();
     tile.append(Layout::new(num_stages, stage))
@@ -250,7 +250,7 @@ fn smem_layout_sf_mma(
         "cute: {what}: the tile's K extent {k} is not a multiple of 4 scale-factor vectors ({})",
         4 * sf_vec_size
     );
-    let chunk = BlockScaledBasicChunk::new(sf_vec_size, OperandMajorMode::K);
+    let chunk = BlockScaledBasicChunk::new(sf_vec_size, MN_Major_Or_K_Major::K_Major);
     // ((Atom_MN, Rest_MN), (Atom_K, Rest_K))
     let tile = tile_to_shape_ordered(chunk.layout(), (mn, k), &[1, 0]);
     // ((Inst_MN, Inst_K), MMA_MN, MMA_K)
@@ -371,7 +371,7 @@ fn tmem_restride(logical: &Layout) -> Layout {
 fn is_sfb_2x2(tiled_mma: &crate::TiledMma) -> bool {
     matches!(
         tiled_mma.atom().op(),
-        crate::atom::mma::MmaOp::Sm100(k @ crate::ir::UmmaKind { scale: Some(_), two_cta: true, m: 128, .. })
+        crate::atom::mma::MmaOp::Sm100_Blackwell(k @ crate::ir::UmmaKind { scale: Some(_), two_cta: true, m: 128, .. })
             if !k.prims.ws
     )
 }
@@ -528,7 +528,7 @@ pub fn make_tmem_layout_sfb(
 fn check_tmem_sf_mma(what: &str, tiled_mma: &crate::TiledMma) {
     let atom = tiled_mma.atom();
     assert!(
-        matches!(atom.op(), crate::atom::mma::MmaOp::Sm100(crate::ir::UmmaKind { scale: Some(_), .. })),
+        matches!(atom.op(), crate::atom::mma::MmaOp::Sm100_Blackwell(crate::ir::UmmaKind { scale: Some(_), .. })),
         "cute: {what}: the tiled MMA's atom {:?} is not a tcgen05 block-scaled MMA",
         atom.op()
     );
@@ -586,9 +586,11 @@ fn sm103_staged(atom: &Layout, tiler: (usize, usize), num_stages: usize) -> Layo
 }
 
 /// The A operand's major mode of a tcgen05 tiled MMA (`tiled_mma.op.a_major_mode`).
-fn a_major_mode(tiled_mma: &crate::TiledMma) -> OperandMajorMode {
+fn a_major_mode(tiled_mma: &crate::TiledMma) -> MN_Major_Or_K_Major {
     match tiled_mma.atom().op() {
-        crate::atom::mma::MmaOp::Sm100(crate::ir::UmmaKind { trans_a: true, .. }) => OperandMajorMode::MN,
-        _ => OperandMajorMode::K,
+        crate::atom::mma::MmaOp::Sm100_Blackwell(crate::ir::UmmaKind { trans_a: true, .. }) => {
+            MN_Major_Or_K_Major::MN_Major
+        }
+        _ => MN_Major_Or_K_Major::K_Major,
     }
 }

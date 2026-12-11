@@ -31,11 +31,11 @@ use std::panic::Location;
 
 use crate::atom::copy::CopyOp;
 use crate::builder::{self, user_panic};
-use crate::cpasync::{CtaGroup, TmaInfo, TmaOpMode};
+use crate::cpasync::{MmaNumberOfBlocksInvolved, TmaInfo, TmaOpMode};
 use crate::ir::{DType, Param, ValueId};
 use crate::layout::{IndexExpr, Layout, ScaledBasis, StrideLeaf, Tiler, Tree, make_identity_layout};
 use crate::nvgpu::tma_atom::{TmaAtomInfo, TmaAtomMode, tma_swizzle};
-use crate::tensor::{Engine, SmemLayout, Tensor, TensorInner, make_coord_tensor};
+use crate::tensor::{SmemLayout, SwizzlingOptions, Tensor, TensorStorageKind, make_coord_tensor};
 use crate::tma::{Im2colParams, TmaDescSpec};
 use crate::value::{IntoValue, Numeric};
 
@@ -231,7 +231,7 @@ pub(crate) fn make_im2col_core<T: Numeric>(
     let num_multicast = options.num_multicast;
     let load = match op {
         CopyOp::TmaLoadMode { mode: TmaOpMode::Im2col, multicast, cta_group } => {
-            if cta_group == CtaGroup::TWO
+            if cta_group == MmaNumberOfBlocksInvolved::TWO
                 && let Err(why) = crate::nvgpu::tma_atom::check_pair_load_target()
             {
                 fail(why);
@@ -261,7 +261,7 @@ pub(crate) fn make_im2col_core<T: Numeric>(
     };
 
     // The global tensor: a buffer parameter, ((w, h, d, n), c).
-    let Engine::Memory { buffer, space, .. } = gmem_tensor.engine else {
+    let TensorStorageKind::Memory { buffer, space, .. } = gmem_tensor.tensor_storage_kind else {
         fail("the global tensor is not in memory".to_string())
     };
     let (is_param, decl) = builder::with(|b| {
@@ -269,11 +269,11 @@ pub(crate) fn make_im2col_core<T: Numeric>(
     });
     if space != crate::ir::MemSpace::Global || !is_param {
         fail(format!(
-            "`{}` is not a global tensor on a kernel buffer parameter (param_tensor, or make_tensor on param_ptr)",
+            "`{}` is not a global tensor on a kernel buffer parameter (global_parameter_tensor, or make_tensor on param_ptr)",
             decl.name
         ));
     }
-    if !matches!(gmem_tensor.inner, TensorInner::Identity) {
+    if !matches!(gmem_tensor.swizzling_options, SwizzlingOptions::Identity_NoSwizzle) {
         fail(format!("`{}` is swizzled or composed: TMA describes a plain strided tensor", decl.name));
     }
     let glayout = gmem_tensor.layout();
@@ -401,7 +401,7 @@ pub(crate) fn make_im2col_core<T: Numeric>(
         fail(format!("the SMEM layout {smem} is composed with a layout, not a swizzle, which TMA cannot write"))
     };
     let swizzle = tma_swizzle(sw, T::DTYPE.bits()).unwrap_or_else(|e| fail(e));
-    let slayout = smem.outer.clone();
+    let slayout = smem.first_layout.clone();
     if !slayout.is_static() || slayout.has_scaled_basis() {
         fail(format!("the SMEM layout {slayout} is not static with integer strides"));
     }

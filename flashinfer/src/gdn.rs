@@ -1103,9 +1103,11 @@ fn prefill_kernel_of<T: Numeric, S: Numeric>(
         let ldsm = make_copy_atom::<T>(CopyOp::LdMatrix { num: 4, trans: false });
         let ldsm_t = make_copy_atom::<T>(CopyOp::LdMatrix { num: 4, trans: true });
         let ldsm_h = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false });
-        let mma = make_tiled_mma(MmaF16BF16Op::new(ab, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
-        let mma_h =
-            make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
+        let mma = make_tiled_mma(PreHopperMmaF16BF16Op::new(ab, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
+        let mma_h = make_tiled_mma(
+            PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)),
+            Layout::col_major((1, 1, 1)),
+        );
 
         let load_vec = |src: &Tensor<T>, gv: Int32, sv: Int32, pred: Boolean| {
             let pf = make_fragment::<bool>(1);
@@ -1241,7 +1243,7 @@ fn prefill_kernel_of<T: Numeric, S: Numeric>(
             // The thread index, re-read from shared memory every chunk: derived from
             // `thread_idx()`, LLVM hoists every lane-dependent shared address out of the
             // chunk loop, where they stay live and spill.
-            let sidx = make_smem_tensor::<i32>(Layout::col_major(THREADS));
+            let sidx = make_shared_memory_tensor::<i32>(Layout::col_major(THREADS));
             sidx.store(tid, tid);
             let tid0 = tid;
 

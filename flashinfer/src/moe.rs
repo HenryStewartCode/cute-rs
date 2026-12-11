@@ -112,7 +112,7 @@ fn k_major_smem(rows: usize, bk: usize, stages: usize) -> ComposedLayout {
 
 fn tiled_mma(ab: DType, tile: Tile) -> TiledMma {
     let warps = Layout::col_major((tile.wm, tile.wn, 1));
-    let mma = make_tiled_mma(MmaF16BF16Op::new(ab, DType::F32, (16, 8, 16)), warps);
+    let mma = make_tiled_mma(PreHopperMmaF16BF16Op::new(ab, DType::F32, (16, 8, 16)), warps);
     let perm = |n: usize| Some(Layout::new(n, 1));
     mma.with_permutation_mnk([perm(16 * tile.wm), perm(16 * tile.wn), perm(16)])
 }
@@ -125,38 +125,38 @@ fn mainloop<AB: Numeric>(
     g_a: &Tensor<AB>,
     a_rows: Int32,
     g_b: &Tensor<AB>,
-) -> (ThrMma, Tensor<f32>) {
+) -> (MmaThreadView, Tensor<f32>) {
     let Tile { bm, bn, bk, stages, .. } = tile;
     validate(tile);
     let threads = tile.threads();
     let tid = thread_idx().x;
-    let s_a = make_smem_tensor::<AB>(k_major_smem(bm, bk, stages));
-    let s_b = make_smem_tensor::<AB>(k_major_smem(bn, bk, stages));
+    let s_a = make_shared_memory_tensor::<AB>(k_major_smem(bm, bk, stages));
+    let s_b = make_shared_memory_tensor::<AB>(k_major_smem(bn, bk, stages));
     let cp = make_copy_atom::<AB>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
     let tpr = bk / VEC;
     let g2s = make_tiled_copy_tv(&cp, &Layout::row_major((threads / tpr, tpr)), &Layout::row_major((1, VEC)));
-    let thr = g2s.get_slice(tid);
-    let t_a_g = thr.partition_s(g_a);
-    let t_a_s = thr.partition_d(&s_a);
-    let t_b_g = thr.partition_s(g_b);
-    let t_b_s = thr.partition_d(&s_b);
-    let c_a = thr.partition_s(&make_identity_tensor((bm, bk)));
+    let thr = g2s.copy_thread_view(tid);
+    let t_a_g = thr.create_source_view_for_thread(g_a);
+    let t_a_s = thr.create_destination_view_for_thread(&s_a);
+    let t_b_g = thr.create_source_view_for_thread(g_b);
+    let t_b_s = thr.create_destination_view_for_thread(&s_b);
+    let c_a = thr.create_source_view_for_thread(&make_identity_tensor((bm, bk)));
     let p_a = make_predicate(&c_a, |c| elem_less(c.mode(0).clone(), a_rows));
 
     let mma = tiled_mma(AB::DTYPE, tile);
-    let thr_mma = mma.get_slice(tid);
-    let r_a = thr_mma.partition_fragment_a::<AB, _>(&s_a.slice((.., .., 0)));
-    let r_b = thr_mma.partition_fragment_b::<AB, _>(&s_b.slice((.., .., 0)));
-    let acc = thr_mma.partition_fragment_c::<f32, _>(&make_identity_tensor((bm, bn)));
+    let thr_mma = mma.create_mma_thread_view(tid);
+    let r_a = thr_mma.create_fragment_tensor_for_a::<AB, _>(&s_a.slice((.., .., 0)));
+    let r_b = thr_mma.create_fragment_tensor_for_b::<AB, _>(&s_b.slice((.., .., 0)));
+    let acc = thr_mma.create_fragment_c::<f32, _>(&make_identity_tensor((bm, bn)));
     acc.fill(0.0);
     let s2r_a = make_tiled_copy_a(&make_copy_atom::<AB>(CopyOp::LdMatrix { num: 4, trans: false }), &mma);
     let s2r_b = make_tiled_copy_b(&make_copy_atom::<AB>(CopyOp::LdMatrix { num: 4, trans: false }), &mma);
-    let thr_s2r_a = s2r_a.get_slice(tid);
-    let thr_s2r_b = s2r_b.get_slice(tid);
-    let t_a_sv = thr_s2r_a.partition_s(&s_a);
-    let t_b_sv = thr_s2r_b.partition_s(&s_b);
-    let r_a_v = thr_s2r_a.retile_d(&r_a);
-    let r_b_v = thr_s2r_b.retile_d(&r_b);
+    let thr_s2r_a = s2r_a.copy_thread_view(tid);
+    let thr_s2r_b = s2r_b.copy_thread_view(tid);
+    let t_a_sv = thr_s2r_a.create_source_view_for_thread(&s_a);
+    let t_b_sv = thr_s2r_b.create_source_view_for_thread(&s_b);
+    let r_a_v = thr_s2r_a.retile_destination(&r_a);
+    let r_b_v = thr_s2r_b.retile_destination(&r_b);
     let k_blocks = r_a.shape().mode(2).size();
 
     let issue = |k_tile: Int32, stage: Int32| {
@@ -246,8 +246,8 @@ pub fn routing_kernel(num_experts: usize, top_k: usize, bm1: usize, bm2: usize) 
         let warp = warp_idx();
         let e_n = num_experts as i32;
         let nt = ROUTE_THREADS as i32;
-        let counts = make_smem_tensor::<i32>(Layout::col_major(num_experts));
-        let warp_sums = make_smem_tensor::<i32>(Layout::col_major((warps, 3)));
+        let counts = make_shared_memory_tensor::<i32>(Layout::col_major(num_experts));
+        let warp_sums = make_shared_memory_tensor::<i32>(Layout::col_major((warps, 3)));
         if_(tid.lt(e_n), || counts.store(tid, Int32::from(0)));
         sync_threads();
 
@@ -935,8 +935,8 @@ fn gemm1_of<T: Numeric>(dtype: Dtype, shape: MoeShape, tile: Tile) -> Kernel {
             // first half; the gate columns alias the up columns and are predicated off.
             let o_t = out.offset(row0 * inter as i32 + n_tile * h as i32);
             let g_c = make_tensor(&o_t, Layout::new((bm, (h, 2)), (inter, (1, 0))));
-            let t_c_g = thr_mma.partition_c(&g_c);
-            let c_c = thr_mma.partition_c(&make_identity_tensor((bm, bn)));
+            let t_c_g = thr_mma.create_thread_view_c(&g_c);
+            let c_c = thr_mma.create_thread_view_c(&make_identity_tensor((bm, bn)));
             let pred = make_predicate(&c_c, |c| {
                 elem_less(c.mode(0).clone(), rows) & elem_less(c.mode(1).clone(), Int32::from(h as i32))
             });
@@ -990,8 +990,8 @@ fn gemm2_of<T: Numeric>(dtype: Dtype, shape: MoeShape, tile: Tile) -> Kernel {
             let (thr_mma, acc) = mainloop(tile, k / bk, &g_a, rows, &g_b);
             let y_t = y.offset(row0 * n as i32 + n_tile * bn as i32);
             let g_c = make_tensor(&y_t, Layout::new((bm, bn), (n, 1)));
-            let t_c_g = thr_mma.partition_c(&g_c);
-            let c_c = thr_mma.partition_c(&make_identity_tensor((bm, bn)));
+            let t_c_g = thr_mma.create_thread_view_c(&g_c);
+            let c_c = thr_mma.create_thread_view_c(&make_identity_tensor((bm, bn)));
             let pred = make_predicate(&c_c, |c| elem_less(c.mode(0).clone(), rows));
             let o = make_fragment_like::<T, _>(&acc);
             for i in 0..acc.size() {

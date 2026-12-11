@@ -18,27 +18,28 @@ use std::str::FromStr;
 /// shared memory, and a register A is always `K`; those rules belong to the
 /// MMA operations that take the mode. `"k"` and `"mn"` parse to it, in
 /// either case, as CuTe DSL's enum accepts strings.
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum OperandMajorMode {
-    MN,
-    K,
+pub enum MN_Major_Or_K_Major {
+    MN_Major,
+    K_Major,
 }
 
-impl fmt::Display for OperandMajorMode {
+impl fmt::Display for MN_Major_Or_K_Major {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OperandMajorMode::MN => f.write_str("OperandMajorMode.MN"),
-            OperandMajorMode::K => f.write_str("OperandMajorMode.K"),
+            MN_Major_Or_K_Major::MN_Major => f.write_str("OperandMajorMode.MN"),
+            MN_Major_Or_K_Major::K_Major => f.write_str("OperandMajorMode.K"),
         }
     }
 }
 
-impl FromStr for OperandMajorMode {
+impl FromStr for MN_Major_Or_K_Major {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
         match s.to_ascii_uppercase().as_str() {
-            "MN" => Ok(OperandMajorMode::MN),
-            "K" => Ok(OperandMajorMode::K),
+            "MN" => Ok(MN_Major_Or_K_Major::MN_Major),
+            "K" => Ok(MN_Major_Or_K_Major::K_Major),
             _ => Err(format!("OperandMajorMode: {s:?} is neither \"MN\" nor \"K\"")),
         }
     }

@@ -20,7 +20,7 @@ use cute_rs::prelude::*;
 /// One thread that adds one to a counter.
 pub fn hello_world_kernel() -> Kernel {
     Kernel::builder("hello_world_kernel").block_dim([1, 1, 1]).build(|| {
-        let count = param_tensor::<i32>("count", Layout::col_major((1,)));
+        let count = global_parameter_tensor::<i32>("count", Layout::col_major((1,)));
         let _ = atomic_add(&count.ptr(), 1i32);
     })
 }

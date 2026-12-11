@@ -16,11 +16,11 @@
 //! fragments, TMEM accumulators, [`gemm`](crate::gemm),
 //! [`commit`](super::commit)).
 
-use super::mma::OperandSource;
+use super::mma::TMEM_or_SMEM;
 use crate::atom::mma::{MmaAtom, MmaOp};
 use crate::ir::{DType, UmmaDataKind, UmmaKind};
-use crate::nvgpu::OperandMajorMode;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::MN_Major_Or_K_Major;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::nvgpu::warpgroup::InstructionShape;
 
 /// The checks every dense tcgen05 MMA shares (CuTe DSL's `MmaOp` base):
@@ -31,18 +31,18 @@ use crate::nvgpu::warpgroup::InstructionShape;
 fn check_common(
     name: &str,
     instruction_shape: (usize, usize),
-    cta_group: CtaGroup,
-    a_src: OperandSource,
+    cta_group: MmaNumberOfBlocksInvolved,
+    a_src: TMEM_or_SMEM,
     b_dtype: DType,
-    b_major_mode: OperandMajorMode,
+    b_major_mode: MN_Major_Or_K_Major,
 ) -> (usize, usize) {
     super::mma::check_pair_a_source(name, cta_group, a_src);
     super::mma::check_instruction_shape(name, instruction_shape, cta_group, b_dtype, b_major_mode)
 }
 
 /// `kind` issued by a CTA pair when `cta_group` is `CtaGroup::TWO`.
-fn grouped(mut kind: UmmaKind, cta_group: CtaGroup) -> UmmaKind {
-    kind.two_cta = cta_group == CtaGroup::TWO;
+fn grouped(mut kind: UmmaKind, cta_group: MmaNumberOfBlocksInvolved) -> UmmaKind {
+    kind.two_cta = cta_group == MmaNumberOfBlocksInvolved::TWO;
     kind
 }
 
@@ -73,20 +73,20 @@ macro_rules! umma_accessors {
                 self.kind.shape_mnk()
             }
 
-            pub fn cta_group(&self) -> CtaGroup {
-                if self.kind.two_cta { CtaGroup::TWO } else { CtaGroup::ONE }
+            pub fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+                if self.kind.two_cta { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
             }
 
-            pub fn a_src(&self) -> OperandSource {
-                if self.kind.a_tmem { OperandSource::TMEM } else { OperandSource::SMEM }
+            pub fn a_src(&self) -> TMEM_or_SMEM {
+                if self.kind.a_tmem { TMEM_or_SMEM::TMEM } else { TMEM_or_SMEM::SMEM }
             }
 
-            pub fn a_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_a { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn a_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_a { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
-            pub fn b_major_mode(&self) -> OperandMajorMode {
-                if self.kind.trans_b { OperandMajorMode::MN } else { OperandMajorMode::K }
+            pub fn b_major_mode(&self) -> MN_Major_Or_K_Major {
+                if self.kind.trans_b { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major }
             }
 
             /// The instruction it issues.
@@ -97,7 +97,7 @@ macro_rules! umma_accessors {
 
         impl From<$t> for MmaOp {
             fn from(op: $t) -> MmaOp {
-                MmaOp::Sm100(op.kind)
+                MmaOp::Sm100_Blackwell(op.kind)
             }
         }
 
@@ -117,9 +117,9 @@ fn umma_kind(
     a: DType,
     b: DType,
     acc: DType,
-    a_src: OperandSource,
-    a_major_mode: OperandMajorMode,
-    b_major_mode: OperandMajorMode,
+    a_src: TMEM_or_SMEM,
+    a_major_mode: MN_Major_Or_K_Major,
+    b_major_mode: MN_Major_Or_K_Major,
 ) -> UmmaKind {
     super::mma::check_a_source(name, a_src, a_major_mode, a);
     UmmaKind {
@@ -129,10 +129,10 @@ fn umma_kind(
         a,
         b,
         acc,
-        trans_a: a_major_mode == OperandMajorMode::MN,
-        trans_b: b_major_mode == OperandMajorMode::MN,
+        trans_a: a_major_mode == MN_Major_Or_K_Major::MN_Major,
+        trans_b: b_major_mode == MN_Major_Or_K_Major::MN_Major,
         two_cta: false,
-        a_tmem: a_src == OperandSource::TMEM,
+        a_tmem: a_src == TMEM_or_SMEM::TMEM,
         scale: None,
         sparse: false,
         sm107: None,
@@ -156,10 +156,10 @@ impl MmaTF32Op {
     #[track_caller]
     pub fn new(
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaTF32Op {
         let (m, n, k) = instruction_shape.mnk();
         check_k("MmaTF32Op", k, 8);
@@ -201,10 +201,10 @@ impl MmaI8Op {
     pub fn new(
         ab_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaI8Op {
         assert!(
             matches!(ab_dtype, DType::I8 | DType::U8),
@@ -263,10 +263,10 @@ impl MmaF8F6F4Op {
         b_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaF8F6F4Op {
         Self::checked(
             "MmaF8F6F4Op",
@@ -288,10 +288,10 @@ impl MmaF8F6F4Op {
         b_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaF8F6F4Op {
         for (what, t, major) in [("a_dtype", a_dtype, a_major_mode), ("b_dtype", b_dtype, b_major_mode)] {
             assert!(
@@ -300,7 +300,7 @@ impl MmaF8F6F4Op {
                  Float8E5M2, Float6E2M3FN, Float6E3M2FN and Float4E2M1FN)"
             );
             assert!(
-                t.bits() == 8 || major == OperandMajorMode::K,
+                t.bits() == 8 || major == MN_Major_Or_K_Major::K_Major,
                 "cute: tcgen05.{name}: '{what}' is {t} and MN-major, but FP6 and FP4 operands (read from the padded \
                  16-byte slots) must be K-major; only 8-bit operands may be MN-major"
             );
@@ -336,10 +336,10 @@ impl MmaFP8Op {
         ab_dtype: DType,
         acc_dtype: DType,
         instruction_shape: impl InstructionShape,
-        cta_group: CtaGroup,
-        a_src: OperandSource,
-        a_major_mode: OperandMajorMode,
-        b_major_mode: OperandMajorMode,
+        cta_group: MmaNumberOfBlocksInvolved,
+        a_src: TMEM_or_SMEM,
+        a_major_mode: MN_Major_Or_K_Major,
+        b_major_mode: MN_Major_Or_K_Major,
     ) -> MmaFP8Op {
         assert!(
             matches!(ab_dtype, DType::F8E4M3FN | DType::F8E5M2),
@@ -366,22 +366,24 @@ umma_accessors!(MmaFP8Op);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use OperandMajorMode::{K, MN};
+    use MN_Major_Or_K_Major::{K_Major, MN_Major};
 
     #[test]
     fn instruction_descriptor_fields() {
-        let s = OperandSource::SMEM;
+        let s = TMEM_or_SMEM::SMEM;
         // TF32 -> F32, 128 x 64: a_format = b_format = 2.
-        let tf = MmaTF32Op::new((128, 64), CtaGroup::ONE, s, K, MN).kind();
+        let tf = MmaTF32Op::new((128, 64), MmaNumberOfBlocksInvolved::ONE, s, K_Major, MN_Major).kind();
         assert_eq!(tf.k(), 8);
         assert_eq!(tf.idesc(), 1 << 4 | 2 << 7 | 2 << 10 | 1 << 16 | 8 << 17 | 8 << 24);
         // S8 -> S32: c_format 2, a_format = b_format = 1; U8: 0.
-        let i8 = MmaI8Op::new(DType::I8, (64, 48), CtaGroup::ONE, s, K, K).kind();
+        let i8 = MmaI8Op::new(DType::I8, (64, 48), MmaNumberOfBlocksInvolved::ONE, s, K_Major, K_Major).kind();
         assert_eq!((i8.k(), i8.idesc()), (32, 2 << 4 | 1 << 7 | 1 << 10 | 6 << 17 | 4 << 24));
-        let u8 = MmaI8Op::new(DType::U8, (128, 16), CtaGroup::ONE, s, MN, MN).kind();
+        let u8 = MmaI8Op::new(DType::U8, (128, 16), MmaNumberOfBlocksInvolved::ONE, s, MN_Major, MN_Major).kind();
         assert_eq!(u8.idesc(), 2 << 4 | 1 << 15 | 1 << 16 | 2 << 17 | 8 << 24);
         // F8F6F4: E2M1 (5) x E3M2 (4) -> F16, E5M2 (1) x E2M3 (3) -> F32.
-        let f = |a, b, acc| MmaF8F6F4Op::new(a, b, acc, (128, 256), CtaGroup::ONE, s, K, K).kind().idesc();
+        let f = |a, b, acc| {
+            MmaF8F6F4Op::new(a, b, acc, (128, 256), MmaNumberOfBlocksInvolved::ONE, s, K_Major, K_Major).kind().idesc()
+        };
         assert_eq!(f(DType::F4E2M1FN, DType::F6E3M2FN, DType::F16), 5 << 7 | 4 << 10 | 32 << 17 | 8 << 24);
         assert_eq!(f(DType::F8E5M2, DType::F6E2M3FN, DType::F32), 1 << 4 | 1 << 7 | 3 << 10 | 32 << 17 | 8 << 24);
         assert_eq!(f(DType::F8E4M3FN, DType::F8E4M3FN, DType::F32), 1 << 4 | 32 << 17 | 8 << 24);

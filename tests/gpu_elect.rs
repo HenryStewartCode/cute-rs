@@ -15,7 +15,7 @@ use cute_rs::prelude::*;
 fn elect_kernel(threads: u32) -> Kernel {
     Kernel::builder(format!("elect_in_{threads}_threads")).block_dim([threads, 1, 1]).build(|| {
         let mask = param_scalar::<i32>("mask");
-        let out = param_tensor::<i32>("out", Layout::col_major((32,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((32,)));
         let lane = lane_idx();
         if_(((mask >> lane) & 1).ne(0), || {
             if_(elect_one(), || out.store(lane, Int32::from(1)));

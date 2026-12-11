@@ -47,8 +47,8 @@ fn order_kernel(s: i64, step: i32, bounds: Option<(i32, i32)>) -> Kernel {
             Some((lo, hi)) => (Int32::from(lo), Int32::from(hi)),
             None => (param_scalar::<i32>("lo"), param_scalar::<i32>("hi")),
         };
-        let out = param_tensor::<i32>("out", Layout::col_major(RECORDS * 3 + 3));
-        let ring = make_smem_tensor::<i32>(Layout::col_major(RING));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(RECORDS * 3 + 3));
+        let ring = make_shared_memory_tensor::<i32>(Layout::col_major(RING));
         let pos = Var::new(Int32::from(0));
         let log = |k: Int32, role: i32, value: Int32| {
             let p = pos.get();
@@ -235,11 +235,11 @@ const SW_TILE: usize = 128;
 pub fn single_warp_cp_async(stages: usize, ahead: i64, bounded: bool) -> Kernel {
     Kernel::builder(format!("single_warp_cp_async_s{stages}_a{ahead}")).block_dim([32, 1, 1]).target(Arch::Sm89).build(
         move || {
-            let src = param_tensor::<u32>("src", Layout::col_major(SW_ITEMS * SW_TILE));
-            let out = param_tensor::<u32>("out", Layout::col_major(SW_ITEMS * SW_TILE));
+            let src = global_parameter_tensor::<u32>("src", Layout::col_major(SW_ITEMS * SW_TILE));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(SW_ITEMS * SW_TILE));
             let warp = CooperativeGroup::new(Agent::Warp, 1);
             let pipeline = PipelineCpAsync::create(stages, warp, warp, PipelineCpAsyncOptions::default());
-            let data = make_smem_tensor::<u32>(Layout::col_major(stages * SW_TILE));
+            let data = make_shared_memory_tensor::<u32>(Layout::col_major(stages * SW_TILE));
             let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
             let chunk = Layout::col_major(4);
             let t = thread_idx().x;
@@ -329,14 +329,14 @@ fn tma_wgmma_loop() -> Kernel {
     Kernel::builder("tma_wgmma_pipelined_loop").block_dim([128, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, K), (K, 1)), 16);
         let b = param_tensor_aligned::<F16>("b", Layout::new((TW_N, K), (K, 1)), 16);
-        let c = param_tensor::<f32>("c", Layout::new((64, TW_N), (TW_N, 1)));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((64, TW_N), (TW_N, 1)));
         let op = warpgroup::MmaF16BF16Op::new(
             DType::F16,
             DType::F32,
             (64, TW_N),
             OperandSource::SMEM,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
         );
         let mut mma = make_tiled_mma(op, Layout::col_major((1, 1, 1)));
         let atom = make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
@@ -360,11 +360,11 @@ fn tma_wgmma_loop() -> Kernel {
         let (tsa, tga) = cpasync::tma_partition(&atom_a, 0, &one, &sa.group_modes(0, 2), &ga.group_modes(0, 2));
         let (tsb, tgb) = cpasync::tma_partition(&atom_b, 0, &one, &sb.group_modes(0, 2), &gb.group_modes(0, 2));
         let t = thread_idx().x;
-        let thr = mma.get_slice(t);
-        let (tcsa, tcsb) = (thr.partition_a(&sa), thr.partition_b(&sb));
+        let thr = mma.create_mma_thread_view(t);
+        let (tcsa, tcsb) = (thr.create_thread_view_a(&sa), thr.create_thread_view_b(&sb));
         let (tcra, tcrb) = (mma.make_fragment_a(&tcsa), mma.make_fragment_b(&tcsb));
-        let tcgc = thr.partition_c(&c);
-        let acc = thr.partition_fragment_c::<f32, _>(&c);
+        let tcgc = thr.create_thread_view_c(&c);
+        let acc = thr.create_fragment_c::<f32, _>(&c);
         mma.set(MmaField::ACCUMULATE, false);
         let producer_state = make_pipeline_state(PipelineUserType::Producer, TW_STAGES);
         let consumer_state = make_pipeline_state(PipelineUserType::Consumer, TW_STAGES);

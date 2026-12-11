@@ -97,8 +97,8 @@ pub fn elementwise_apply<T: Numeric>(name: &str, inputs: usize, op: impl Fn(&[Te
     let remap_block = make_ordered_layout((rest_n, rest_m), &[1, 0]);
     let kernel = Kernel::builder(name).block_dim([THREADS, 1, 1]).build(|| {
         let ins: Vec<Tensor<T>> =
-            (0..inputs).map(|i| param_tensor::<T>(&format!("in{i}"), Layout::row_major((M, N)))).collect();
-        let c = param_tensor::<T>("c", Layout::row_major((M, N)));
+            (0..inputs).map(|i| global_parameter_tensor::<T>(&format!("in{i}"), Layout::row_major((M, N)))).collect();
+        let c = global_parameter_tensor::<T>("c", Layout::row_major((M, N)));
         let tidx = thread_idx().x;
         let bid = block_idx();
         let view = |t: &Tensor<T>| thread_view(t, &tiler_mn, &remap_block, &tv_layout, bid, tidx);

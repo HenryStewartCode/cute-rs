@@ -119,7 +119,7 @@ fn kernel(m_a: &Tensor<f32>, m_b: &Tensor<f32>, m_c: &Tensor<f32>) {
     let tidx = thread_idx().x;
     let bid = block_idx();
     let tiler_coord = (bid.x, bid.y, ..);
-    let thr_mma = tiled_mma.get_slice(tidx);
+    let thr_mma = tiled_mma.create_mma_thread_view(tidx);
 
     let g_a = local_tile_proj(m_a, (BM, BN, BK), tiler_coord, &[true, false, true]);
     let g_b = local_tile_proj(m_b, (BM, BN, BK), tiler_coord, &[false, true, true]);
@@ -131,22 +131,22 @@ fn kernel(m_a: &Tensor<f32>, m_b: &Tensor<f32>, m_c: &Tensor<f32>) {
     let g_a = domain_offset((0, residue_k.clone(), 0), &g_a);
     let g_b = domain_offset((0, residue_k.clone(), 0), &g_b);
 
-    let s_a = make_smem_tensor::<f32>(s_a_layout);
-    let s_b = make_smem_tensor::<f32>(s_b_layout);
-    let thr_copy_a = tiled_copy_a.get_slice(tidx);
-    let thr_copy_b = tiled_copy_b.get_slice(tidx);
-    let t_a_g_a = thr_copy_a.partition_s(&g_a); // (CPY, CPY_M, CPY_K, k)
-    let t_a_s_a = thr_copy_a.partition_d(&s_a); // (CPY, CPY_M, CPY_K, PIPE)
-    let t_b_g_b = thr_copy_b.partition_s(&g_b);
-    let t_b_s_b = thr_copy_b.partition_d(&s_b);
+    let s_a = make_shared_memory_tensor::<f32>(s_a_layout);
+    let s_b = make_shared_memory_tensor::<f32>(s_b_layout);
+    let thr_copy_a = tiled_copy_a.copy_thread_view(tidx);
+    let thr_copy_b = tiled_copy_b.copy_thread_view(tidx);
+    let t_a_g_a = thr_copy_a.create_source_view_for_thread(&g_a); // (CPY, CPY_M, CPY_K, k)
+    let t_a_s_a = thr_copy_a.create_destination_view_for_thread(&s_a); // (CPY, CPY_M, CPY_K, PIPE)
+    let t_b_g_b = thr_copy_b.create_source_view_for_thread(&g_b);
+    let t_b_s_b = thr_copy_b.create_destination_view_for_thread(&s_b);
 
     // The coordinates of the tiles, shifted as the tiles are.
     let c_a = local_tile_proj(&make_identity_tensor(m_a.shape()), (BM, BN, BK), tiler_coord, &[true, false, true]);
     let c_b = local_tile_proj(&make_identity_tensor(m_b.shape()), (BM, BN, BK), tiler_coord, &[false, true, true]);
     let c_a = domain_offset((0, residue_k.clone(), 0), &c_a);
     let c_b = domain_offset((0, residue_k, 0), &c_b);
-    let t_a_c_a = thr_copy_a.partition_s(&c_a).slice((.., .., .., 0));
-    let t_b_c_b = thr_copy_b.partition_s(&c_b).slice((.., .., .., 0));
+    let t_a_c_a = thr_copy_a.create_source_view_for_thread(&c_a).slice((.., .., .., 0));
+    let t_b_c_b = thr_copy_b.create_source_view_for_thread(&c_b).slice((.., .., .., 0));
 
     // Predicates: M (or N) only, for every K tile but the first, and with
     // the K residue for the first, where `k < 0` is outside the tensor.
@@ -187,9 +187,9 @@ fn kernel(m_a: &Tensor<f32>, m_b: &Tensor<f32>, m_c: &Tensor<f32>) {
     // The MMA partitions, and per-thread fragments that the k-block loop
     // indexes at run time (CuTe DSL's register tensors are memory, which
     // LLVM promotes to registers once the loop is unrolled).
-    let t_c_s_a = thr_mma.partition_a(&s_a); // (MMA, MMA_M, MMA_K, PIPE)
-    let t_c_s_b = thr_mma.partition_b(&s_b);
-    let t_c_g_c = thr_mma.partition_c(&g_c); // (MMA, MMA_M, MMA_N)
+    let t_c_s_a = thr_mma.create_thread_view_a(&s_a); // (MMA, MMA_M, MMA_K, PIPE)
+    let t_c_s_b = thr_mma.create_thread_view_b(&s_b);
+    let t_c_g_c = thr_mma.create_thread_view_c(&g_c); // (MMA, MMA_M, MMA_N)
     let t_c_r_a = make_rmem_tensor::<f32>(Layout::col_major(t_c_s_a.slice((.., .., .., 0)).shape().clone()));
     let t_c_r_b = make_rmem_tensor::<f32>(Layout::col_major(t_c_s_b.slice((.., .., .., 0)).shape().clone()));
     let t_c_r_c = make_rmem_tensor::<f32>(Layout::col_major(t_c_g_c.shape().clone()));
@@ -257,7 +257,7 @@ fn kernel(m_a: &Tensor<f32>, m_b: &Tensor<f32>, m_c: &Tensor<f32>) {
     // Epilogue: the identity epilogue_op, and stores predicated with the
     // residues of this block's tile.
     let c_c = make_identity_tensor(g_c.shape());
-    let t_c_p_c = thr_mma.partition_c(&c_c);
+    let t_c_p_c = thr_mma.create_thread_view_c(&c_c);
     let residue_m = Int32::from(size(m_c, &[0])) - BM as i32 * bid.x;
     let residue_n = Int32::from(size(m_c, &[1])) - BN as i32 * bid.y;
     let pred_c = make_predicate(&t_c_p_c, |c| elem_less(c.clone(), (residue_m, residue_n)));

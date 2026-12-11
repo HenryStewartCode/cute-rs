@@ -21,7 +21,8 @@ use std::panic::Location;
 use crate::builder;
 use crate::ir::{DType, Loc, Op, ValueId};
 use crate::layout::{
-    BasisScale, ComposedLayout, FnComposedLayout, IndexExpr, Inner, IntTuple, Layout, ScaledBasis, StrideLeaf, Tree,
+    BasisScale, ComposedLayout, FnComposedLayout, IndexExpr, IntTuple, Layout, LayoutOrSwizzle, ScaledBasis,
+    StrideLeaf, Tree,
 };
 use crate::tensor::{Ptr, Tensor};
 use crate::tensor_ssa::{PrintTensor, TensorSsa};
@@ -177,14 +178,14 @@ impl Render {
 
     #[track_caller]
     fn composed(&mut self, c: &ComposedLayout) {
-        match &c.inner {
-            Inner::Swizzle(sw) => self.text(&sw.to_string()),
-            Inner::Layout(l) => self.layout(l),
+        match &c.second_transformation_layout_or_swizzle {
+            LayoutOrSwizzle::Swizzle(sw) => self.text(&sw.to_string()),
+            LayoutOrSwizzle::Layout(l) => self.layout(l),
         }
         self.text(" o ");
-        self.tree(&c.offset, &mut |r, e| r.int(e));
+        self.tree(&c.intermediate_offset, &mut |r, e| r.int(e));
         self.text(" o ");
-        self.layout(&c.outer);
+        self.layout(&c.first_layout);
     }
 
     fn arg(self, what: &'static str) -> PrintArg {

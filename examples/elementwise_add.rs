@@ -50,9 +50,9 @@ const N: usize = 512;
 
 pub fn naive() -> Kernel {
     Kernel::builder("elementwise_add_naive").block_dim([256, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::row_major((M, N)));
-        let b = param_tensor::<f32>("b", Layout::row_major((M, N)));
-        let c = param_tensor::<f32>("c", Layout::row_major((M, N)));
+        let a = global_parameter_tensor::<f32>("a", Layout::row_major((M, N)));
+        let b = global_parameter_tensor::<f32>("b", Layout::row_major((M, N)));
+        let c = global_parameter_tensor::<f32>("c", Layout::row_major((M, N)));
 
         let idx = block_idx().x * 256 + thread_idx().x;
         let (m, n) = (idx / N as i32, idx % N as i32);
@@ -70,9 +70,9 @@ pub fn tiled() -> Kernel {
     let (tiler_mn, _) = make_layout_tv(&thr_layout, &val_layout);
 
     Kernel::builder("elementwise_add_tiled").block_dim([128, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::row_major((M, N)));
-        let b = param_tensor::<f32>("b", Layout::row_major((M, N)));
-        let c = param_tensor::<f32>("c", Layout::row_major((M, N)));
+        let a = global_parameter_tensor::<f32>("a", Layout::row_major((M, N)));
+        let b = global_parameter_tensor::<f32>("b", Layout::row_major((M, N)));
+        let c = global_parameter_tensor::<f32>("c", Layout::row_major((M, N)));
         let tidx = thread_idx().x;
         let bid = block_idx();
 
@@ -84,12 +84,12 @@ pub fn tiled() -> Kernel {
         // 128-bit loads and stores: four f32 per instruction.
         let atom = make_copy_atom::<f32>(CopyOp::Universal { bits: 128 });
         let tiled_copy = make_tiled_copy_tv(&atom, &thr_layout, &val_layout);
-        let thr = tiled_copy.get_slice(tidx);
+        let thr = tiled_copy.copy_thread_view(tidx);
 
-        let thr_a = thr.partition_s(&blk_a);
-        let thr_b = thr.partition_s(&blk_b);
-        let thr_c = thr.partition_d(&blk_c);
-        let thr_coord = thr.partition_s(&blk_coord);
+        let thr_a = thr.create_source_view_for_thread(&blk_a);
+        let thr_b = thr.create_source_view_for_thread(&blk_b);
+        let thr_c = thr.create_destination_view_for_thread(&blk_c);
+        let thr_coord = thr.create_source_view_for_thread(&blk_coord);
 
         // Rows past M belong to the partial last tile and are skipped.
         let pred = make_predicate(&thr_coord, |crd| elem_less(crd, (M, N)));
@@ -156,14 +156,14 @@ pub fn dynamic() -> TypedKernel<DynParams> {
             let tiled_copy_a = make_tiled_copy_tv(&copy_atom_load, &thr_layout, &val_layout);
             let tiled_copy_b = make_tiled_copy_tv(&copy_atom_load, &thr_layout, &val_layout);
             let tiled_copy_c = make_tiled_copy_tv(&copy_atom_store, &thr_layout, &val_layout);
-            let thr_a = tiled_copy_a.get_slice(tidx).partition_s(&blk_a);
-            let thr_b = tiled_copy_b.get_slice(tidx).partition_s(&blk_b);
-            let thr_c = tiled_copy_c.get_slice(tidx).partition_s(&blk_c);
+            let thr_a = tiled_copy_a.copy_thread_view(tidx).create_source_view_for_thread(&blk_a);
+            let thr_b = tiled_copy_b.copy_thread_view(tidx).create_source_view_for_thread(&blk_b);
+            let thr_c = tiled_copy_c.copy_thread_view(tidx).create_source_view_for_thread(&blk_c);
             let frg_a = make_fragment_like::<f32, _>(&thr_a);
             let frg_b = make_fragment_like::<f32, _>(&thr_b);
             let frg_c = make_fragment_like::<f32, _>(&thr_c);
 
-            let thr_crd = tiled_copy_c.get_slice(tidx).partition_s(&blk_crd);
+            let thr_crd = tiled_copy_c.copy_thread_view(tidx).create_source_view_for_thread(&blk_crd);
             let frg_pred = make_fragment::<bool>(thr_crd.shape().clone());
             for i in 0..frg_pred.size() {
                 frg_pred.store(i, elem_less(thr_crd.coord(i), shape.clone()));

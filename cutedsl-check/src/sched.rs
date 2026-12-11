@@ -60,7 +60,7 @@ fn tiles(
     let ctas = max_clusters * cluster[0] * cluster[1];
     let total = (problem[0] + cluster[0] * 4) * (problem[1] + cluster[1] * 4) * problem[2];
     let kernel = Kernel::builder("sched_kernel").block_dim([1, 1, 1]).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(ctas * total * 3));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(ctas * total * 3));
         let (b, g) = (block_idx(), grid_dim());
         let cta = b.x + g.x * (b.y + g.y * b.z);
         let sched = StaticPersistentTileScheduler::create(&p, block_idx(), grid_dim());
@@ -117,7 +117,7 @@ fn clc_tiles(problem: &[usize], cluster: &[usize], swizzle_size: usize, raster_a
     let grid = p.get_grid_shape();
     let ctas = grid.iter().map(|&g| g as usize).product::<usize>();
     let kernel = Kernel::builder("clc_kernel").block_dim([1, 1, 1]).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(ctas * 3));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(ctas * 3));
         let (b, g) = (block_idx(), grid_dim());
         let cta = b.x + g.x * (b.y + g.y * b.z);
         let response = make_smem_tensor_aligned::<i32>(Layout::col_major(4), 16);
@@ -153,8 +153,8 @@ fn grouped(groups: &[Vec<usize>], cluster: &[usize], tile: &[usize], max_cluster
     let ctas = max_clusters * cluster[0] * cluster[1];
     let rows = clusters + 1;
     let kernel = Kernel::builder("grouped_kernel").block_dim([32, 1, 1]).build(move || {
-        let shapes = param_tensor::<i32>("shapes", Layout::new((count, 4), (4, 1)));
-        let out = param_tensor::<i32>("out", Layout::col_major(ctas * rows * 10));
+        let shapes = global_parameter_tensor::<i32>("shapes", Layout::new((count, 4), (4, 1)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(ctas * rows * 10));
         let (b, g) = (block_idx(), grid_dim());
         let cta = b.x + g.x * (b.y + g.y * b.z);
         let mut sched = StaticPersistentGroupTileScheduler::create(

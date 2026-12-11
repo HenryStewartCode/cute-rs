@@ -89,8 +89,8 @@ fn kernels() -> Vec<(Kernel, LaunchConfig)> {
 /// ignores `--maxrregcount`) that keeps 80 loaded values live at once.
 fn register_hog() -> Kernel {
     Kernel::build("register_hog", || {
-        let xs = param_tensor::<f32>("xs", Layout::col_major(4096));
-        let out = param_tensor::<f32>("out", Layout::col_major(64));
+        let xs = global_parameter_tensor::<f32>("xs", Layout::col_major(4096));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let loaded: Vec<Float32> = (0..80).map(|i| xs.load(t + i * 40)).collect();
         let mut sum = loaded[79];
@@ -233,7 +233,7 @@ fn jit_flags_and_logs() {
 fn invalid_inline_ptx_reports_the_assemblers_message() {
     let Some((ctx, t)) = device() else { return };
     let kernel = Kernel::builder("bad_ptx").block_dim([32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(32));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(32));
         let t = thread_idx().x;
         let bits: Uint32 = inline_ptx_with_sim("bogus.instruction.b32 $0, $1;", &[xs.load(t).into()], |a| vec![a[0]]);
         xs.store(t, bits);
@@ -265,9 +265,9 @@ fn invalid_inline_ptx_reports_the_assemblers_message() {
 ///   the 8-byte stores of `casts` into such pairs.
 fn ptxas_12_8_probe() -> Kernel {
     Kernel::builder("ptxas_12_8_probe").block_dim([64, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(64));
-        let sat = param_tensor::<i32>("sat", Layout::col_major(64));
-        let wide = param_tensor::<i64>("wide", Layout::col_major(64));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(64));
+        let sat = global_parameter_tensor::<i32>("sat", Layout::col_major(64));
+        let wide = global_parameter_tensor::<i64>("wide", Layout::col_major(64));
         let t = thread_idx().x;
         let x = xs.load(t);
         sat.store(t, sub_sat_int(x, i32::MIN));

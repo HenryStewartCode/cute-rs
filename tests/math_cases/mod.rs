@@ -1004,8 +1004,8 @@ fn kernel_name(name: &str, t: DType, fastmath: bool) -> String {
 
 fn unary_generic<T: Float>(name: &'static str, n: usize, fastmath: bool) -> Kernel {
     Kernel::builder(kernel_name(name, T::DTYPE, fastmath)).block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let x = param_tensor::<T>("x", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::col_major(n));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::col_major(n));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || y.store(i, apply(name, x.load(i), fastmath)));
     })
@@ -1023,9 +1023,9 @@ pub fn unary_kernel(name: &'static str, ty: Ty, n: usize, fastmath: bool) -> Ker
 
 fn binary_generic<T: Float>(name: &'static str, n: usize, fastmath: bool) -> Kernel {
     Kernel::builder(kernel_name(name, T::DTYPE, fastmath)).block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<T>("a", Layout::col_major(n));
-        let b = param_tensor::<T>("b", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::col_major(n));
+        let a = global_parameter_tensor::<T>("a", Layout::col_major(n));
+        let b = global_parameter_tensor::<T>("b", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::col_major(n));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || y.store(i, apply2(name, a.load(i), b.load(i), fastmath)));
     })
@@ -1092,9 +1092,9 @@ impl Stats {
 
 fn fpowi_generic<T: Float>(n: usize) -> Kernel {
     Kernel::builder("fpowi").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<T>("a", Layout::col_major(n));
-        let e = param_tensor::<i32>("e", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::col_major(n));
+        let a = global_parameter_tensor::<T>("a", Layout::col_major(n));
+        let e = global_parameter_tensor::<i32>("e", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::col_major(n));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || y.store(i, math::fpowi(a.load(i), e.load(i), false)));
     })
@@ -1131,8 +1131,8 @@ pub fn exact_inputs(ty: Ty) -> Vec<f64> {
 
 fn exact_unary_generic<T: Float>(n: usize) -> Kernel {
     Kernel::builder("exact_unary").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let x = param_tensor::<T>("x", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::row_major((n, 7)));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::row_major((n, 7)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let v = x.load(i);
@@ -1164,8 +1164,8 @@ pub fn exact_kernel(ty: Ty, n: usize) -> Kernel {
 
 fn classify_generic<T: Float>(n: usize) -> Kernel {
     Kernel::builder("classify").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let x = param_tensor::<T>("x", Layout::col_major(n));
-        let y = param_tensor::<bool>("y", Layout::row_major((n, 4)));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n));
+        let y = global_parameter_tensor::<bool>("y", Layout::row_major((n, 4)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let v = x.load(i);
@@ -1191,9 +1191,9 @@ pub fn classify_kernel(ty: Ty, n: usize) -> Kernel {
 /// A kernel computing six operations with explicit instruction options.
 fn options_generic<T: Float>(n: usize, opts: MathOptions) -> Kernel {
     Kernel::builder("options").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<T>("a", Layout::col_major(n));
-        let b = param_tensor::<T>("b", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::row_major((n, 6)));
+        let a = global_parameter_tensor::<T>("a", Layout::col_major(n));
+        let b = global_parameter_tensor::<T>("b", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::row_major((n, 6)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let (x, z) = (a.load(i), b.load(i));
@@ -1224,9 +1224,9 @@ pub fn options_kernel(ty: Ty, n: usize, opts: MathOptions) -> Kernel {
 
 fn minmax_generic<T: Float>(n: usize) -> Kernel {
     Kernel::builder("minmax").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<T>("a", Layout::col_major(n));
-        let b = param_tensor::<T>("b", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::row_major((n, 6)));
+        let a = global_parameter_tensor::<T>("a", Layout::col_major(n));
+        let b = global_parameter_tensor::<T>("b", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::row_major((n, 6)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let (x, z) = (a.load(i), b.load(i));
@@ -1301,9 +1301,9 @@ pub fn minmax_inputs(ty: Ty) -> Vec<(f64, f64)> {
 
 fn ipowi_generic<T: Integer + Bitwise>(n: usize) -> Kernel {
     Kernel::builder("ipowi").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<T>("a", Layout::col_major(n));
-        let e = param_tensor::<T>("e", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::col_major(n));
+        let a = global_parameter_tensor::<T>("a", Layout::col_major(n));
+        let e = global_parameter_tensor::<T>("e", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::col_major(n));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || y.store(i, math::ipowi(a.load(i), e.load(i))));
     })
@@ -1554,9 +1554,9 @@ pub fn approx_ops(ty: Ty, ftz: bool) -> Vec<ApproxOp> {
 
 fn approx_generic<T: Float>(n: usize, ftz: bool, count: usize) -> Kernel {
     Kernel::builder("approx").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<T>("a", Layout::col_major(n));
-        let b = param_tensor::<T>("b", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::row_major((n, count)));
+        let a = global_parameter_tensor::<T>("a", Layout::col_major(n));
+        let b = global_parameter_tensor::<T>("b", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::row_major((n, count)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let (x, z) = (a.load(i), b.load(i));
@@ -1714,9 +1714,9 @@ pub fn sign_bit_partners(ty: Ty) -> Vec<u64> {
 /// other kernels `abs.f32`.
 fn plain_generic<T: Float>(op: &'static str, n: usize) -> Kernel {
     Kernel::builder(format!("plain_{op}")).block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let x = param_tensor::<T>("x", Layout::col_major(n));
-        let s = param_tensor::<T>("s", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::col_major(n));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n));
+        let s = global_parameter_tensor::<T>("s", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::col_major(n));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let r = match op {
@@ -1762,10 +1762,10 @@ pub const SIGN_CONTEXT_INTS: usize = 3;
 
 fn sign_context_generic<T: Float, U: Integer + Bitwise>(n: usize) -> Kernel {
     Kernel::builder("sign_context").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let x = param_tensor::<T>("x", Layout::col_major(n));
-        let s = param_tensor::<T>("s", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::row_major((n, SIGN_CONTEXT_FLOATS)));
-        let z = param_tensor::<U>("z", Layout::row_major((n, SIGN_CONTEXT_INTS)));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n));
+        let s = global_parameter_tensor::<T>("s", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::row_major((n, SIGN_CONTEXT_FLOATS)));
+        let z = global_parameter_tensor::<U>("z", Layout::row_major((n, SIGN_CONTEXT_INTS)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let (v, w) = (x.load(i), s.load(i));
@@ -1847,9 +1847,9 @@ pub const FTZ_OPS: usize = 7;
 /// `min.ftz.NaN.f32` and `max.ftz.NaN.f32`.
 pub fn ftz_kernel(n: usize) -> Kernel {
     Kernel::builder("ftz").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let a = param_tensor::<f32>("a", Layout::col_major(n));
-        let b = param_tensor::<f32>("b", Layout::col_major(n));
-        let y = param_tensor::<f32>("y", Layout::row_major((n, FTZ_OPS)));
+        let a = global_parameter_tensor::<f32>("a", Layout::col_major(n));
+        let b = global_parameter_tensor::<f32>("b", Layout::col_major(n));
+        let y = global_parameter_tensor::<f32>("y", Layout::row_major((n, FTZ_OPS)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let (x, z) = (a.load(i), b.load(i));
@@ -1963,8 +1963,8 @@ pub fn ftz_want(a: u64, b: u64) -> [Option<u64>; FTZ_OPS] {
 
 fn absi_generic<T: Integer + Bitwise>(n: usize) -> Kernel {
     Kernel::builder("absi").block_dim([BLOCK as u32, 1, 1]).build(|| {
-        let x = param_tensor::<T>("x", Layout::col_major(n));
-        let y = param_tensor::<T>("y", Layout::row_major((n, 2)));
+        let x = global_parameter_tensor::<T>("x", Layout::col_major(n));
+        let y = global_parameter_tensor::<T>("y", Layout::row_major((n, 2)));
         let i = block_idx().x * BLOCK as i32 + thread_idx().x;
         if_(i.lt(n as i32), || {
             let v = x.load(i);

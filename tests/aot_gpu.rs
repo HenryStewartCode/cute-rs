@@ -32,9 +32,9 @@ const DIR_ENV: &str = "CUTE_RS_AOT_DIR";
 /// `out[i] = alpha * x[i] + y[i]` for `i < n` (a multiple of 4), 128 threads a block.
 fn axpy() -> Kernel {
     Kernel::builder("aot_axpy").block_dim([128, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((N,)));
-        let y = param_tensor::<f32>("y", Layout::col_major((N,)));
-        let out = param_tensor::<f32>("out", Layout::col_major((N,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((N,)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((N,)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((N,)));
         let alpha = param_scalar::<f32>("alpha");
         let n = param_extent("n", 4);
         let i = block_idx().x * 128 + thread_idx().x;

@@ -76,7 +76,7 @@ pub use super::tma_atom::{
 /// `.cta_group` qualifier): `ONE`, the CTA that issues it, or `TWO`, the
 /// CTA pair of SM100's 2-CTA MMAs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum CtaGroup {
+pub enum MmaNumberOfBlocksInvolved {
     #[default]
     ONE = 1,
     TWO = 2,
@@ -118,7 +118,7 @@ impl ReductionKind {
 /// mode, SM90 and newer). Atoms of it come from [`make_tiled_tma_atom`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensorTileG2SOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensorTileG2SMulticastOp(cta_group)`: a TMA
@@ -126,7 +126,7 @@ pub struct CopyBulkTensorTileG2SOp {
 /// share and multicasting it to the others.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensorTileG2SMulticastOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensorTileS2GOp()`: a TMA store of a tile
@@ -283,7 +283,7 @@ pub enum TmaOpMode {
 /// [`make_im2col_tma_atom`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensorIm2ColG2SOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensorIm2ColG2SMulticastOp(cta_group)`: the multicast
@@ -291,7 +291,7 @@ pub struct CopyBulkTensorIm2ColG2SOp {
 /// pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensorIm2ColG2SMulticastOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensorIm2ColS2GOp()`: a TMA store through an im2col
@@ -309,7 +309,7 @@ pub struct CopyBulkTensorIm2ColS2GOp;
 /// [`TmaAtomOptions::gmem_coord_tensor`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensor2DGather4G2SOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensor2DGather4G2SMulticastOp(cta_group)`: the
@@ -318,7 +318,7 @@ pub struct CopyBulkTensor2DGather4G2SOp {
 /// `num_multicast` is 1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensor2DGather4G2SMulticastOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensor2DScatter4S2GOp()`: a TMA store of four rows to the
@@ -334,7 +334,7 @@ pub struct CopyBulkTensor2DScatter4S2GOp;
 /// [`tma_partition_override`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensorTileG2SOverrideOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
 }
 
 /// CuTe DSL's `cpasync.CopyBulkTensorTileG2SMulticastOverrideOp(cta_group,
@@ -343,7 +343,7 @@ pub struct CopyBulkTensorTileG2SOverrideOp {
 /// copy is the same).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CopyBulkTensorTileG2SMulticastOverrideOp {
-    pub cta_group: CtaGroup,
+    pub cta_group: MmaNumberOfBlocksInvolved,
     pub no_fully_oob_tile: bool,
 }
 

@@ -63,7 +63,7 @@ use cute_rs::pipeline::{
     PipelineUmmaOptions, PipelineUserType, make_pipeline_state,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, Field, OperandMajorMode, OperandSource};
+use cute_rs::tcgen05::{Field, MN_Major_Or_K_Major, MmaNumberOfBlocksInvolved, TMEM_or_SMEM};
 use cute_rs::utils::gemm::sm100::{
     EpilogueConfig, SmemCopyPartition, TmemCopyPartition, epilogue_smem_copy_and_partition,
     epilogue_tmem_copy_and_partition, transform_partitioned_tensor_layout,
@@ -178,8 +178,8 @@ impl DenseGemmEfc {
         DenseGemmEfc { cfg, efc }
     }
 
-    fn cta_group(&self) -> CtaGroup {
-        if self.cfg.use_2cta_instrs { CtaGroup::TWO } else { CtaGroup::ONE }
+    fn cta_group(&self) -> MmaNumberOfBlocksInvolved {
+        if self.cfg.use_2cta_instrs { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE }
     }
 
     fn atom_ctas(&self) -> usize {
@@ -242,12 +242,12 @@ impl DenseGemmEfc {
         let tiled_mma = make_trivial_tiled_mma(
             AbDtype::DTYPE,
             AbDtype::DTYPE,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
             self.cta_group(),
             self.cfg.mma_tiler_mn,
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
         let mma_inst_shape_k = tiled_mma.atom().shape_mnk()[2];
         let mma_inst_tile_k = 4;
@@ -440,7 +440,7 @@ fn slice_after<T>(t: &Tensor<T>, nones: usize, fixed: &[IndexExpr]) -> Tensor<T>
 
 /// What the epilogue warps and the epilogue-load warp share about the tiles.
 pub struct PartitionCtx<'a> {
-    pub thr_mma: &'a ThrMma,
+    pub thr_mma: &'a MmaThreadView,
     pub mma_tiler_mn: (usize, usize),
     pub epi_tile: &'a Tiler,
     pub tidx: Int32,
@@ -565,7 +565,7 @@ fn gmem_partition<T: Numeric>(side: &TmaSide<T>, k: &PartitionCtx) -> (Tensor<T>
     // (bM, bN, RestM, RestN)
     let g = local_tile(&side.tma_tensor, k.mma_tiler_mn, (.., ..));
     // ((MMA_ATOM_M, MMA_M), (MMA_ATOM_N, MMA_N), RestM, RestN)
-    let t_cg = transform_partitioned_tensor_layout(&k.thr_mma.partition_c(&g));
+    let t_cg = transform_partitioned_tensor_layout(&k.thr_mma.create_thread_view_c(&g));
     // (EPI_TILE_M, EPI_TILE_N, EPI_M, EPI_N, RestM, RestN)
     let g_epi = flat_divide(&t_cg, k.epi_tile.clone());
     let smem = side.smem.as_ref().expect("the SMEM is allocated");
@@ -625,7 +625,9 @@ impl<T: Numeric> Supplemental for Supp<T> {
             let t_tr_r_c = make_fragment::<T>(k.t_tr_r_acc_shape.clone());
             let atom = make_copy_atom::<T>(CopyOp::Universal { bits: T::DTYPE.bits().max(8) });
             let tiled_copy_s2r = make_tiled_copy_d(&atom, k.tiled_copy_t2r);
-            let t_sr_s_c = tiled_copy_s2r.get_slice(k.part.tidx).partition_d(r.smem.as_ref().expect("allocated"));
+            let t_sr_s_c = tiled_copy_s2r
+                .copy_thread_view(k.part.tidx)
+                .create_destination_view_for_thread(r.smem.as_ref().expect("allocated"));
             let t_sr_r_c = tiled_copy_s2r.retile(&t_tr_r_c);
             ReadRegs { tiled_copy_s2r, t_sr_s_c, t_sr_r_c, t_tr_r_c }
         });
@@ -898,9 +900,9 @@ fn kernel(args: KernelArgs) {
     let g_b = local_tile(tma_tensor_b, (mma_tiler.1, mma_tiler.2), (.., ..));
     let k_tile_cnt = size(&g_a, &[3]);
 
-    let thr_mma = tiled_mma.get_slice(mma_tile_coord_v);
-    let t_cg_a = thr_mma.partition_a(&g_a);
-    let t_cg_b = thr_mma.partition_b(&g_b);
+    let thr_mma = tiled_mma.create_mma_thread_view(mma_tile_coord_v);
+    let t_cg_a = thr_mma.create_thread_view_a(&g_a);
+    let t_cg_b = thr_mma.create_thread_view_b(&g_b);
 
     let coord = |i: usize| match &block_in_cluster_coord_vmnk {
         Tree::Branch(modes) => modes[i].clone(),
@@ -1035,7 +1037,7 @@ fn kernel(args: KernelArgs) {
         ecfg.num_c_stage = st.num_d_stage;
         let d = tensors.iter().find(|t| t.name() == st.roles.d_name_bigger).expect("D is used");
         let g_d = local_tile(d.written_tma_tensor().expect("D is written"), (mma_tiler.0, mma_tiler.1), (.., ..));
-        let t_cg_d = transform_partitioned_tensor_layout(&thr_mma.partition_c(&g_d));
+        let t_cg_d = transform_partitioned_tensor_layout(&thr_mma.create_thread_view_c(&g_d));
         let TmemCopyPartition { tiled_copy_t2r, t_tr_t_acc: t_tr_t_acc_base, t_tr_r_acc } =
             epilogue_tmem_copy_and_partition(&ecfg, tidx, &t_ct_acc, &t_cg_d, &st.epi_tile, dg.cfg.use_2cta_instrs);
 

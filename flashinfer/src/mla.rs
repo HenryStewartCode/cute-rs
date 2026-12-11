@@ -293,7 +293,10 @@ fn build(spec: &KernelSpec, name: String, fused_merge: bool) -> Kernel {
         let cp_async = make_copy_atom::<F16>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let ldsm = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: false });
         let ldsm_t = make_copy_atom::<F16>(CopyOp::LdMatrix { num: 4, trans: true });
-        let mma = make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((1, 1, 1)));
+        let mma = make_tiled_mma(
+            PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)),
+            Layout::col_major((1, 1, 1)),
+        );
 
         // A predicated 16-byte cp.async (zero-filled when off) from global vector `gvec`
         // of `src` to shared vector `svec`.

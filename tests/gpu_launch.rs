@@ -42,8 +42,8 @@ fn load<'c>(ctx: &'c CudaContext, tc: &Toolchain, k: &Kernel) -> CudaFunction<'c
 fn axpy() -> Kernel {
     Kernel::builder("axpy").block_dim([128, 1, 1]).build(|| {
         let a = param_scalar::<f32>("a");
-        let x = param_tensor::<f32>("x", Layout::col_major((1024,)));
-        let y = param_tensor::<f32>("y", Layout::col_major((1024,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((1024,)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((1024,)));
         let i = block_idx().x * 128 + thread_idx().x;
         y.store(i, x.load(i) * a + y.load(i));
     })
@@ -215,13 +215,13 @@ fn allocation_memset_and_copies_at_offsets() {
 /// `x = x * 2 + 1` then `y = y + x`: two dependent launches.
 fn graph_kernels() -> (Kernel, Kernel) {
     let double = Kernel::builder("double_plus_one").block_dim([128, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((1024,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((1024,)));
         let i = block_idx().x * 128 + thread_idx().x;
         x.store(i, x.load(i) * 2.0f32 + 1.0f32);
     });
     let accumulate = Kernel::builder("accumulate").block_dim([128, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((1024,)));
-        let y = param_tensor::<f32>("y", Layout::col_major((1024,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((1024,)));
+        let y = global_parameter_tensor::<f32>("y", Layout::col_major((1024,)));
         let i = block_idx().x * 128 + thread_idx().x;
         y.store(i, y.load(i) + x.load(i));
     });
@@ -376,7 +376,7 @@ fn signature_errors_on_the_gpu() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some((ctx, tc)) = device() else { return };
     let k = Kernel::builder("leaves").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major((64,)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((64,)));
         let n = param_extent("n", 4);
         let wide = param_extent_i64("wide", 1);
         let i = thread_idx().x;

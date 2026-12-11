@@ -117,8 +117,8 @@ pub fn enumeration_kernel(s: &TileSchedule, from: ParamsFrom) -> Kernel {
     Kernel::builder("enumerate_tiles").block_dim([32, 1, 1]).build(|| {
         let [gx, gy, gz] = s.grid().map(|g| g as usize);
         let ctas = gx * gy * gz;
-        let visits = param_tensor::<i32>("visits", Layout::row_major((ctas * rows, 4)));
-        let count = param_tensor::<i32>("count", Layout::col_major(ctas));
+        let visits = global_parameter_tensor::<i32>("visits", Layout::row_major((ctas * rows, 4)));
+        let count = global_parameter_tensor::<i32>("count", Layout::col_major(ctas));
         let params = match from {
             ParamsFrom::Static => s.params(),
             ParamsFrom::Host => PersistentTileSchedulerParams::param("sched", s.cluster, s.options()),
@@ -212,8 +212,8 @@ pub const RUNTIME_ROWS: usize = 64;
 /// per visit and the count of tiles executed.
 pub fn runtime_scheduler_kernel(ctas: usize, inner_mode: usize) -> Kernel {
     Kernel::builder("runtime_tile_scheduler").block_dim([32, 1, 1]).build(|| {
-        let visits = param_tensor::<i32>("visits", Layout::row_major((ctas * RUNTIME_ROWS, 3)));
-        let count = param_tensor::<i32>("count", Layout::col_major(ctas));
+        let visits = global_parameter_tensor::<i32>("visits", Layout::row_major((ctas * RUNTIME_ROWS, 3)));
+        let count = global_parameter_tensor::<i32>("count", Layout::col_major(ctas));
         let params = PersistentTileSchedulerParams::param("sched", [1, 1, 1], Default::default());
         let limit = param_scalar::<i32>("limit");
         let cta = block_idx().z;

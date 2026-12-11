@@ -52,7 +52,7 @@ fn ptx_for(kernel: &Kernel, arch: Arch) -> Option<String> {
 
 fn barrier_cta_red_kernel(threads: u32) -> Kernel {
     Kernel::builder("prims_barrier_cta_red").block_dim([threads, 1, 1]).build(move || {
-        let out = param_tensor::<i32>("out", Layout::col_major(4));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4));
         let t = thread_idx().x;
         let n = Some(Int32::constant(threads as i32));
         let any_lane0 = prims::barrier_cta_red_or(t.eq(0), 0, n);
@@ -112,7 +112,7 @@ fn barrier_cta_red_mixing_and_divergence_are_reported() {
 
 fn lifecycle_kernel() -> Kernel {
     Kernel::builder("prims_mbarrier_lifecycle").block_dim([1, 1, 1]).target(Arch::Sm90a).build(|| {
-        let dst = param_tensor::<i32>("dst", Layout::col_major(2));
+        let dst = global_parameter_tensor::<i32>("dst", Layout::col_major(2));
         let mbar = alloc_smem::<u64>(1, 8);
         mbarrier_init(&mbar, 1);
         mbarrier_init_fence();
@@ -152,7 +152,7 @@ fn mbarrier_lifecycle_example() {
 
 fn mbarrier_ops_kernel() -> Kernel {
     Kernel::builder("prims_mbarrier_ops").block_dim([1, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(8));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(8));
         let mbar = alloc_smem::<u64>(1, 8);
         mbarrier_init(&mbar, 3);
         // Phase 0 waits for 3: two non-completing arrivals, then a drop completes it.
@@ -184,7 +184,7 @@ fn arrive_drop_nocomplete_and_complete_tx() {
 
     // expect_tx and complete_tx (sm_90): the phase completes once its bytes are in.
     let k = Kernel::builder("prims_mbarrier_tx").block_dim([1, 1, 1]).target(Arch::Sm90a).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(3));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(3));
         let mbar = alloc_smem::<u64>(1, 8);
         mbarrier_init(&mbar, 1);
         let s = prims::mbarrier_arrive_drop_expect_tx(&mbar, 64);
@@ -255,7 +255,7 @@ fn mbarrier_misuse_is_reported() {
 #[test]
 fn inval_with_asynchronous_work_outstanding_is_refused() {
     let bulk = Kernel::builder("prims_inval_bulk").block_dim([32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(16));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(16));
         let bar = alloc_smem::<u64>(1, 8);
         let data = alloc_smem::<u32>(16, 128);
         if_(thread_idx().x.eq(0), || {
@@ -268,15 +268,15 @@ fn inval_with_asynchronous_work_outstanding_is_refused() {
     assert!(e.contains("mbarrier.inval on an mbarrier that 1 bulk copies or cp.async arrivals still report to"), "{e}");
 
     let cp_async = Kernel::builder("prims_inval_cp_async").block_dim([32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(128));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(128));
         let bar = alloc_smem::<u64>(1, 8);
-        let stage = make_smem_tensor::<u32>(Layout::col_major(128));
+        let stage = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         if_(thread_idx().x.eq(0), || mbarrier_init(&bar, 32));
         sync_threads();
         let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-        let thr = tiled.get_slice(lane_idx());
-        copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&stage));
+        let thr = tiled.copy_thread_view(lane_idx());
+        copy(&tiled, &thr.create_source_view_for_thread(&src), &thr.create_destination_view_for_thread(&stage));
         cp_async_mbarrier_arrive_noinc(&bar);
         if_(thread_idx().x.eq(0), || prims::mbarrier_inval(&bar));
     });
@@ -289,7 +289,7 @@ fn inval_with_asynchronous_work_outstanding_is_refused() {
 
 fn exit_kernel() -> Kernel {
     Kernel::builder("prims_exit").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         if_(warp_idx().eq(1), prims::exit);
         out.store(t, 1i32);
@@ -348,10 +348,10 @@ const KINDS: [(Dot, Dot); 4] = [
 
 fn dot_kernel() -> Kernel {
     Kernel::builder("prims_dot").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<u32>("a", Layout::col_major(32));
-        let b = param_tensor::<u32>("b", Layout::col_major(32));
-        let c = param_tensor::<i32>("c", Layout::col_major(32));
-        let out = param_tensor::<i32>("out", Layout::row_major((32, 12)));
+        let a = global_parameter_tensor::<u32>("a", Layout::col_major(32));
+        let b = global_parameter_tensor::<u32>("b", Layout::col_major(32));
+        let c = global_parameter_tensor::<i32>("c", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::row_major((32, 12)));
         let t = thread_idx().x;
         let (x, y, z) = (a.load(t), b.load(t), c.load(t));
         for (i, (at, bt)) in KINDS.into_iter().enumerate() {
@@ -402,7 +402,7 @@ fn dot_products_match_plain_rust() {
 
 fn markers_kernel() -> Kernel {
     Kernel::builder("prims_markers").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         prims::ptx_add_comment("cute-rs marker: $tile 0");
         prims::pmevent(3);
@@ -448,7 +448,7 @@ fn markers_fences_and_elect() {
 
 fn st_bulk_kernel(offset: usize, size: i64) -> Kernel {
     Kernel::builder("prims_st_bulk").block_dim([32, 1, 1]).target(Arch::Sm100a).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let smem = alloc_smem::<u32>(64, 16);
         let t = thread_idx().x;
         smem.offset(t).store(0xdead_0000u32 + t.to::<u32>());

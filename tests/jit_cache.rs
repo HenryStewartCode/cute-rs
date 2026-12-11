@@ -74,7 +74,7 @@ fn toolchain() -> Option<Toolchain> {
 
 fn kernel(name: &str) -> Kernel {
     Kernel::builder(name).block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let i = thread_idx().x;
         x.store(i, x.load(i) * 3.0f32 + 1.0f32);
     })
@@ -140,12 +140,12 @@ fn moving_code_keeps_the_key_unless_line_info_is_on() {
     let Some(tc) = toolchain() else { return };
     cache::clear_memory_cache();
     let a = Kernel::builder("jit_cache_moved").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         x.store(thread_idx().x, 2.0f32);
     });
 
     let b = Kernel::builder("jit_cache_moved").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         x.store(thread_idx().x, 2.0f32);
     });
     assert!(runs(&tc, &a, &opts()).0 > 0);
@@ -280,7 +280,7 @@ fn kernel_cache_memoizes_on_user_keys() {
             .get_or_compile(key, || {
                 builds += 1;
                 let k = Kernel::builder("kernel_cache").block_dim([32, 1, 1]).build(|| {
-                    let x = param_tensor::<f32>("x", &spec);
+                    let x = global_parameter_tensor::<f32>("x", &spec);
                     x.store(thread_idx().x, 1.0f32);
                 });
                 let c = k.compile_with(&tc, &opts())?;

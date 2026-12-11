@@ -4,8 +4,8 @@ use super::*;
 /// Warps 0-3 exchange values in shared memory, ordered by `order`.
 fn warp_group_exchange(order: fn()) -> Kernel {
     Kernel::builder("warp_group_exchange").block_dim([256, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(256));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(256));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         let t = thread_idx().x;
         if_(warp_idx().lt(4), || {
             smem.store(t, t.to::<u32>());
@@ -32,8 +32,8 @@ fn named_barrier_orders_a_subset_of_warps() {
 fn named_barrier_does_not_order_warps_outside_it() {
     // Warps 0-3 write, sync among themselves only, and warps 4-7 read.
     let kernel = Kernel::builder("outside").block_dim([256, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(256));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(256));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         let t = thread_idx().x;
         if_(warp_idx().lt(4), || {
             smem.store(t, t.to::<u32>());
@@ -50,8 +50,8 @@ fn named_barrier_whose_consumers_wait_first() {
     // The consumers wait first; the producers store and arrive later in program order.
     let kernel = |producers_arrive: bool| {
         Kernel::builder("late_arrival").block_dim([256, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(256));
-            let smem = make_smem_tensor::<u32>(Layout::col_major(128));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(256));
+            let smem = make_shared_memory_tensor::<u32>(Layout::col_major(128));
             let t = thread_idx().x;
             if_else(
                 warp_idx().ge(4),
@@ -149,9 +149,9 @@ enum Handoff {
 /// it and reads.
 fn mbarrier_handoff(mode: Handoff) -> Kernel {
     Kernel::builder("mbarrier_handoff").block_dim([64, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let bar = alloc_smem::<u64>(1, 8);
-        let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         if_(t.eq(0), || mbarrier_init(&bar, 32));
         sync_threads();
@@ -201,10 +201,10 @@ fn mbarrier_orders_a_handoff() {
 /// warp has not seen the previous phase complete.
 fn two_way_handoff(producers_wait: bool) -> Kernel {
     Kernel::builder("two_way_handoff").block_dim([128, 1, 1]).build(move || {
-        let out = param_tensor::<u32>("out", Layout::col_major(128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
         let t = thread_idx().x;
         let bar = alloc_smem::<u64>(1, 8);
-        let data = make_smem_tensor::<u32>(Layout::col_major(128));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         let spin = |parity: i32| while_carry((), |()| !mbarrier_test_wait(&bar, parity), |()| ());
         if_(t.eq(0), || mbarrier_init(&bar, 64));
         sync_threads();
@@ -292,8 +292,8 @@ enum Tx {
 /// arrive at (an SM90 kernel, checked in the simulator).
 fn bulk_copies(mode: Tx) -> Kernel {
     Kernel::builder("bulk_copies").block_dim([64, 1, 1]).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(32));
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let bar = alloc_smem::<u64>(1, 8);
         let data = alloc_smem::<u32>(32, 128);
@@ -436,7 +436,7 @@ fn mbarrier_target_requirements() {
 #[test]
 fn make_warp_uniform_checks_its_promise() {
     let kernel = Kernel::builder("not_uniform").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         out.store(t, make_warp_uniform(t / 4));
     });
@@ -484,7 +484,7 @@ fn partial_sync_threads_counts_the_threads_of_its_own_block() {
 fn exited_warps_report_the_waiting_barrier_and_its_block() {
     let line = std::cell::Cell::new(0);
     let kernel = Kernel::builder("exit_before_sync").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         if_(block_idx().x.eq(1) & warp_idx().eq(0), || {
             line.set(here() + 1);
             sync_threads()
@@ -531,8 +531,8 @@ fn cluster_barriers_order_the_cluster() {
     late_init.simulate(cluster, &mut []).unwrap_or_else(|e| panic!("{e}"));
     let split = |arrive: &'static str| {
         Kernel::builder("split").block_dim([64, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(128));
-            let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
+            let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
             let t = thread_idx().x;
             let lane = t % 32;
             if_(warp_idx().eq(0), || {
@@ -712,7 +712,7 @@ fn named_barrier_left_to_exited_warps() {
 fn spins_that_cannot_succeed_are_hangs() {
     let poll_line = std::cell::Cell::new(0);
     let flag = Kernel::builder("unwritten_flag").block_dim([32, 1, 1]).build(|| {
-        let flag = param_tensor::<i32>("flag", Layout::col_major(1));
+        let flag = global_parameter_tensor::<i32>("flag", Layout::col_major(1));
         let acquire = LoadOptions { sem: MemoryOrder::Acquire, scope: Some(MemoryScope::Gpu), ..Default::default() };
         poll_line.set(here() + 1);
         let _ = while_carry(0i32.into_value(), |v| v.eq(0), |_| load(&flag.ptr(), acquire));
@@ -766,7 +766,7 @@ fn spins_that_cannot_succeed_are_hangs() {
 fn a_hang_is_reported_at_the_polling_load() {
     let poll_line = std::cell::Cell::new(0);
     let kernel = Kernel::builder("polls_unwritten_flag").block_dim([32, 1, 1]).build(|| {
-        let flag = param_tensor::<i32>("flag", Layout::col_major(1));
+        let flag = global_parameter_tensor::<i32>("flag", Layout::col_major(1));
         let acquire = LoadOptions { sem: MemoryOrder::Acquire, scope: Some(MemoryScope::Gpu), ..Default::default() };
         let _ = while_carry(
             0i32.into_value(),
@@ -921,8 +921,8 @@ fn remote_mbarriers_need_published_inits_and_live_peers() {
 fn happens_before_spans_the_cluster() {
     let kernel = |release: bool| {
         Kernel::builder("cluster_chain").block_dim([64, 1, 1]).build(move || {
-            let flags = param_tensor::<i32>("flags", Layout::col_major(2)).ptr();
-            let out = param_tensor::<u32>("out", Layout::col_major(1));
+            let flags = global_parameter_tensor::<i32>("flags", Layout::col_major(2)).ptr();
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(1));
             let bar = alloc_smem::<u64>(1, 8);
             let (t, rank, warp) = (thread_idx().x, block_in_cluster_idx().x, warp_idx());
             let gpu = Some(MemoryScope::Gpu);
@@ -970,8 +970,8 @@ fn happens_before_spans_the_cluster() {
 #[test]
 fn grid_barrier_needs_resident_clusters() {
     let kernel = Kernel::builder("grid_barrier").block_dim([32, 1, 1]).build(|| {
-        let counter = param_tensor::<i32>("counter", Layout::col_major(1));
-        let out = param_tensor::<i32>("out", Layout::col_major(4 * 32));
+        let counter = global_parameter_tensor::<i32>("counter", Layout::col_major(1));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(4 * 32));
         let t = thread_idx().x;
         let gpu = AtomicOptions::new(MemoryOrder::Release, MemoryScope::Gpu);
         if_(t.eq(0), || {
@@ -1056,12 +1056,12 @@ fn a_premature_read_is_found_under_the_other_completion() {
 #[test]
 fn async_copies_outliving_their_block_or_their_phase() {
     let kernel = Kernel::builder("exit_in_flight").block_dim([32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(128));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(128));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(128));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-        let thr = tiled.get_slice(thread_idx().x);
-        copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&smem));
+        let thr = tiled.copy_thread_view(thread_idx().x);
+        copy(&tiled, &thr.create_source_view_for_thread(&src), &thr.create_destination_view_for_thread(&smem));
         cp_async_commit_group();
     });
     let cfg = LaunchConfig::new([1, 1, 1], [32, 1, 1]);
@@ -1071,7 +1071,7 @@ fn async_copies_outliving_their_block_or_their_phase() {
         "{e}"
     );
     let short_tx = Kernel::builder("short_tx").block_dim([32, 1, 1]).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(16));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(16));
         let bar = alloc_smem::<u64>(1, 8);
         let data = alloc_smem::<u32>(16, 128);
         if_(thread_idx().x.eq(0), || {
@@ -1098,8 +1098,8 @@ fn run_all_orders(k: &Kernel, threads: u32, args: &mut [KernelArg]) -> Result<Si
 #[test]
 fn read_epochs_keep_concurrent_readers() {
     let k = Kernel::builder("p1").block_dim([128, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(128));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         let w = warp_idx();
         if_(w.eq(0), || smem.store(t % 32, 7u32));
@@ -1119,8 +1119,8 @@ fn read_epochs_keep_concurrent_readers() {
 #[test]
 fn read_epochs_forget_ordered_readers() {
     let k = Kernel::builder("p1b").block_dim([128, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(128));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         let w = warp_idx();
         if_(w.eq(0), || smem.store(t % 32, 7u32));
@@ -1142,8 +1142,8 @@ fn read_epochs_forget_ordered_readers() {
 #[test]
 fn forgotten_reader_still_races_with_later_readers() {
     let k = Kernel::builder("p2").block_dim([96, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(96));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(96));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         let w = warp_idx();
         if_(w.eq(0), || smem.store(t % 32, 7u32));
@@ -1167,8 +1167,8 @@ fn forgotten_reader_still_races_with_later_readers() {
 #[test]
 fn fence_then_relaxed_cluster_arrive_releases() {
     let k = Kernel::builder("p3").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(64));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(64));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         if_(warp_idx().eq(0), || smem.store(t, t.to::<u32>()));
         fence_acq_rel_cluster();
@@ -1218,8 +1218,8 @@ fn try_wait_may_give_up_several_times() {
 #[test]
 fn non_aligned_cluster_arrivals_in_branches() {
     let k = Kernel::builder("p5").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(128));
-        let smem = make_smem_tensor::<u32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
+        let smem = make_shared_memory_tensor::<u32>(Layout::col_major(32));
         let t = thread_idx().x;
         if_(warp_idx().eq(0), || smem.store(t, t.to::<u32>()));
         if_else((t % 32).lt(16), cluster_arrive, cluster_arrive);
@@ -1234,7 +1234,7 @@ fn non_aligned_cluster_arrivals_in_branches() {
 #[test]
 fn cluster_barrier_ignores_exited_ctas() {
     let k = Kernel::builder("p6").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
         if_(block_in_cluster_idx().x.eq(0), || {
             cluster_sync();
             out.store(thread_idx().x, 1u32);
@@ -1277,7 +1277,7 @@ fn remote_arrival_after_relaxed_init_publication() {
 #[test]
 fn register_only_loop_is_not_a_hang() {
     let k = Kernel::builder("p8").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(64));
         let t = thread_idx().x;
         let n = while_carry(0i32.into_value(), |i| i.lt(2000), |i| i + 1);
         sync_threads();

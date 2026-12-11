@@ -242,7 +242,7 @@ const PREFETCH_K: usize = 256;
 pub fn tma_prefetch_k_loop() -> Case {
     let kernel = Kernel::builder("tma_prefetch_k_loop").block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, PREFETCH_K), (PREFETCH_K, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((64, PREFETCH_K), (PREFETCH_K, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, PREFETCH_K), (PREFETCH_K, 1)));
         let staged = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64, 2));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
         let (atom, tma_tensor) = cpasync::make_tiled_tma_atom(g2s, &a, staged.clone(), (64, 64), 1).into();
@@ -343,10 +343,10 @@ pub fn tma_store_cases_sm90() -> Vec<Case> {
 pub fn copy_atom_cache_hints() -> Case {
     const N: usize = 64;
     let kernel = Kernel::builder("copy_atom_cache_hints").block_dim([N as u32, 1, 1]).build(|| {
-        let xs = param_tensor::<u32>("xs", Layout::col_major(N * 4));
-        let fs = param_tensor::<f32>("fs", Layout::col_major(N * 4));
-        let out = param_tensor::<u32>("out", Layout::col_major(N * 4));
-        let of = param_tensor::<f32>("of", Layout::col_major(N * 4));
+        let xs = global_parameter_tensor::<u32>("xs", Layout::col_major(N * 4));
+        let fs = global_parameter_tensor::<f32>("fs", Layout::col_major(N * 4));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(N * 4));
+        let of = global_parameter_tensor::<f32>("of", Layout::col_major(N * 4));
         let t = thread_idx().x;
         let policy: Int64 = inline_ptx_with_sim("createpolicy.fractional.L2::evict_last.b64 $0, 1.0;", &[], |_| {
             vec![CacheHintSm90::EVICT_LAST as u64]

@@ -83,8 +83,8 @@ use cute_rs::prelude::*;
 const N: usize = 1024;
 
 let kernel = Kernel::builder("scale").block_dim([256, 1, 1]).build(|| {
-    let x = param_tensor::<f32>("x", Layout::col_major(N));
-    let y = param_tensor::<f32>("y", Layout::col_major(N));
+    let x = global_parameter_tensor::<f32>("x", Layout::col_major(N));
+    let y = global_parameter_tensor::<f32>("y", Layout::col_major(N));
     let i = block_idx().x * 256 + thread_idx().x;
     y.store(i, x.load(i) * 2.0);
 });

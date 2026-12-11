@@ -53,7 +53,7 @@ use super::{LaunchConfig, SimError, SimOptions, SimReport};
 use crate::ir::{
     AtomicKind, AtomicType, BarrierKind, BarrierRedKind, BinaryOp, BufferDecl, BufferId, BulkCompletion, BulkDirection,
     CmpPred, DType, Inst, KernelIr, LaneMask, LdMatrixForm, Loc, MatchKind, MbarrierWaitKind, MemScopeKind, MemSpace,
-    MemoryOrder, MmaKind, Op, ReduxKind, Region, SharedMemoryLayout, ShuffleKind, SpecialReg, StMatrixForm,
+    MemoryOrder, Op, PreHopperMmaKind, ReduxKind, Region, SharedMemoryLayout, ShuffleKind, SpecialReg, StMatrixForm,
     Tcgen05Inst, UnaryOp, ValueId, VoteKind,
 };
 use crate::tensor::AddressSpace;
@@ -1527,8 +1527,8 @@ fn compare(pred: CmpPred, ty: DType, a: u64, b: u64) -> bool {
 /// / m16n8k32"). `g` is `groupID` and `t` is `threadID_in_group`. For a
 /// sparse kind the column is into the compressed A (the kept half of each
 /// row), which [`sparse_dense_col`] maps to the dense column.
-fn mma_a_coord(kind: MmaKind, lane: usize, i: usize) -> (usize, usize) {
-    use MmaKind::*;
+fn mma_a_coord(kind: PreHopperMmaKind, lane: usize, i: usize) -> (usize, usize) {
+    use PreHopperMmaKind::*;
     let (g, t) = (lane >> 2, lane % 4);
     match kind {
         // .f16/.bf16 m16n8k16: rows g (a0, a1, a4, a5) and g + 8; columns
@@ -1558,8 +1558,8 @@ fn mma_a_coord(kind: MmaKind, lane: usize, i: usize) -> (usize, usize) {
 }
 
 /// `(k, n)` of value `i` of lane `lane` in an `mma.sync` B fragment.
-fn mma_b_coord(kind: MmaKind, lane: usize, i: usize) -> (usize, usize) {
-    use MmaKind::*;
+fn mma_b_coord(kind: PreHopperMmaKind, lane: usize, i: usize) -> (usize, usize) {
+    use PreHopperMmaKind::*;
     let (g, t) = (lane >> 2, lane % 4);
     match kind {
         // Pairs of rows 2t, 2t + 1, then 8 rows further for each next pair
@@ -1577,10 +1577,10 @@ fn mma_b_coord(kind: MmaKind, lane: usize, i: usize) -> (usize, usize) {
 }
 
 /// `(m, n)` of value `i` of lane `lane` in an `mma.sync` C/D fragment.
-fn mma_c_coord(kind: MmaKind, lane: usize, i: usize) -> (usize, usize) {
+fn mma_c_coord(kind: PreHopperMmaKind, lane: usize, i: usize) -> (usize, usize) {
     let (g, t) = (lane >> 2, lane % 4);
     match kind {
-        MmaKind::M8N8K4F64 => (g, 2 * t + i),
+        PreHopperMmaKind::M8N8K4F64 => (g, 2 * t + i),
         _ => (g + 8 * (i >> 1), 2 * t + (i & 1)),
     }
 }
@@ -2261,7 +2261,7 @@ mod async_tests {
     /// A machine with one block of 64 threads and a 64-byte shared buffer.
     fn with_machine(f: impl FnOnce(&mut Machine)) {
         let kernel = Kernel::builder("hooks").block_dim([64, 1, 1]).build(|| {
-            let smem = make_smem_tensor::<u32>(Layout::col_major(16));
+            let smem = make_shared_memory_tensor::<u32>(Layout::col_major(16));
             smem.store(thread_idx().x % 16, 1u32);
         });
         let ir = kernel.ir();

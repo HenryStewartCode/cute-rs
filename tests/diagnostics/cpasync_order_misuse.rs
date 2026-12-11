@@ -22,15 +22,15 @@ enum Misuse {
 /// 2-stage `PipelineCpAsync`; warp 1 copies them out.
 fn ring(misuse: Misuse) -> Kernel {
     Kernel::builder("cp_async_misuse").block_dim([64, 1, 1]).target(Arch::Sm89).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(ITEMS as usize * 128));
-        let out = param_tensor::<u32>("out", Layout::col_major(ITEMS as usize * 128));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(ITEMS as usize * 128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(ITEMS as usize * 128));
         let producers = match misuse {
             Misuse::CountInWarps => CooperativeGroup::new(Agent::Thread, 1),
             Misuse::CommitBeforeCopy => CooperativeGroup::new(Agent::Warp, 1),
         };
         let consumers = CooperativeGroup::new(Agent::Warp, 1);
         let pipeline = PipelineCpAsync::create(2, producers, consumers, PipelineCpAsyncOptions::default());
-        let data = make_smem_tensor::<u32>(Layout::col_major(2 * 128));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(2 * 128));
         let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
         let chunk = Layout::col_major(4);
         let lane = lane_idx();

@@ -26,18 +26,18 @@ fn roundtrip(name: &'static str, bits: usize, row_major: bool) {
     let one_value = bits == 32;
     let layout = if row_major { Layout::row_major((M, N)) } else { Layout::col_major((M, N)) };
     let kernel = Kernel::builder(name).block_dim([32, 1, 1]).build(move || {
-        let src = param_tensor::<f32>("src", layout.clone());
-        let out = param_tensor::<f32>("out", layout.clone());
+        let src = global_parameter_tensor::<f32>("src", layout.clone());
+        let out = global_parameter_tensor::<f32>("out", layout.clone());
         let t = thread_idx().x;
-        let mma = make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major(1));
-        let thr = mma.get_slice(t);
-        let held = thr.partition_c(&src);
-        let acc = thr.partition_fragment_c::<f32, _>(&out);
+        let mma = make_tiled_mma(PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major(1));
+        let thr = mma.create_mma_thread_view(t);
+        let held = thr.create_thread_view_c(&src);
+        let acc = thr.create_fragment_c::<f32, _>(&out);
         for i in 0..acc.size() {
             acc.store(i, held.load(i));
         }
         let c = make_tiled_copy_c_atom(&make_copy_atom::<f32>(CopyOp::Universal { bits }), &mma);
-        let dst = c.get_slice(t).partition_d(&out);
+        let dst = c.copy_thread_view(t).create_destination_view_for_thread(&out);
         if one_value {
             let pieces = make_fragment_like::<f32, f32>(&dst);
             for r in 0..4 {

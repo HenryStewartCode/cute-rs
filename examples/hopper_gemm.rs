@@ -600,9 +600,9 @@ impl HopperWgmmaGemmKernel {
         // /////////////////////////////////////////////////////////////////////
         let warp_group_idx = make_warp_uniform(tidx / self.num_threads_per_warp_group as i32);
         let warp_group_thread_layout = make_layout(self.mma_warp_groups, self.num_threads_per_warp_group);
-        let thr_mma = tiled_mma.get_slice(crd2idx(warp_group_idx, &warp_group_thread_layout));
+        let thr_mma = tiled_mma.create_mma_thread_view(crd2idx(warp_group_idx, &warp_group_thread_layout));
 
-        let t_cg_c = thr_mma.partition_c(&g_c_mnl);
+        let t_cg_c = thr_mma.create_thread_view_c(&g_c_mnl);
 
         // /////////////////////////////////////////////////////////////////////
         //  Partition shared tensor for TMA load A/B
@@ -636,8 +636,8 @@ impl HopperWgmmaGemmKernel {
         // /////////////////////////////////////////////////////////////////////
         //  Make fragments
         // /////////////////////////////////////////////////////////////////////
-        let t_cs_a = thr_mma.partition_a(&s_a);
-        let t_cs_b = thr_mma.partition_b(&s_b);
+        let t_cs_a = thr_mma.create_thread_view_a(&s_a);
+        let t_cs_b = thr_mma.create_thread_view_b(&s_b);
         let t_cr_a = tiled_mma.make_fragment_a(&t_cs_a);
         let t_cr_b = tiled_mma.make_fragment_b(&t_cs_b);
 
@@ -843,13 +843,13 @@ impl HopperWgmmaGemmKernel {
         let tiled_copy_r2s = make_tiled_copy_s(&copy_atom_r2s, &tiled_copy_c_atom);
 
         // (R2S, R2S_M, R2S_N, PIPE_D)
-        let thr_copy_r2s = tiled_copy_r2s.get_slice(tidx);
-        let t_rs_sd = thr_copy_r2s.partition_d(s_c);
+        let thr_copy_r2s = tiled_copy_r2s.copy_thread_view(tidx);
+        let t_rs_sd = thr_copy_r2s.create_destination_view_for_thread(s_c);
         // (R2S, R2S_M, R2S_N)
         let t_rs_racc = tiled_copy_r2s.retile(accumulators);
 
         // Allocate D registers.
-        let rd_shape = thr_copy_r2s.partition_s(s_c).shape().clone();
+        let rd_shape = thr_copy_r2s.create_source_view_for_thread(s_c).shape().clone();
         let t_rs_rd_shape: Shape = Tree::Branch((0..3).map(|i| rd_shape.mode(i).clone()).collect());
         let t_rs_rd = make_fragment::<Acc>(t_rs_rd_shape.clone());
         let size_t_rs_rd = t_rs_rd.size();
@@ -1256,7 +1256,7 @@ pub fn reference(gemm: &HopperWgmmaGemmKernel, problem: &Problem) -> Vec<f64> {
         v
     };
     let c = reference_gemm_values(&logical(&a, m, a_m), &logical(&b, n, b_n), (m, n, k, l));
-    let major = if c_m { OperandMajorMode::MN } else { OperandMajorMode::K };
+    let major = if c_m { MN_Major_Or_K_Major::MN_Major } else { MN_Major_Or_K_Major::K_Major };
     to_memory_order(&c, (m, n, l), major)
 }
 

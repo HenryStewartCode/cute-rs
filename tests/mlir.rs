@@ -200,35 +200,35 @@ fn tensorop_gemm_bf16_kernel() {
 fn every_mma_kind_compiles() {
     let Some(tc) = toolchain() else { return };
     let kinds = [
-        MmaKind::M16N8K16F32F16,
-        MmaKind::M16N8K8F32F16,
-        MmaKind::M16N8K16F16F16,
-        MmaKind::M16N8K8F16F16,
-        MmaKind::M16N8K16F32BF16,
-        MmaKind::M16N8K8F32BF16,
-        MmaKind::M16N8K4Tf32,
-        MmaKind::M16N8K8Tf32,
-        MmaKind::M8N8K4F64,
+        PreHopperMmaKind::M16N8K16F32F16,
+        PreHopperMmaKind::M16N8K8F32F16,
+        PreHopperMmaKind::M16N8K16F16F16,
+        PreHopperMmaKind::M16N8K8F16F16,
+        PreHopperMmaKind::M16N8K16F32BF16,
+        PreHopperMmaKind::M16N8K8F32BF16,
+        PreHopperMmaKind::M16N8K4Tf32,
+        PreHopperMmaKind::M16N8K8Tf32,
+        PreHopperMmaKind::M8N8K4F64,
     ];
     for kind in kinds {
-        fn build<TA: Numeric, TC: Numeric>(kind: MmaKind) -> Kernel {
+        fn build<TA: Numeric, TC: Numeric>(kind: PreHopperMmaKind) -> Kernel {
             Kernel::builder("one_mma").block_dim([32, 1, 1]).build(|| {
                 let (m, n, k) = kind.shape_mnk();
-                let a = param_tensor::<TA>("a", Layout::col_major((m, k)));
-                let b = param_tensor::<TA>("b", Layout::col_major((n, k)));
-                let c = param_tensor::<TC>("c", Layout::col_major((m, n)));
+                let a = global_parameter_tensor::<TA>("a", Layout::col_major((m, k)));
+                let b = global_parameter_tensor::<TA>("b", Layout::col_major((n, k)));
+                let c = global_parameter_tensor::<TC>("c", Layout::col_major((m, n)));
                 let mma = make_tiled_mma(kind, Layout::col_major((1, 1, 1)));
-                let thr = mma.get_slice(lane_idx());
+                let thr = mma.create_mma_thread_view(lane_idx());
                 let (fa, fb, acc) = (
-                    thr.partition_fragment_a::<TA, _>(&a),
-                    thr.partition_fragment_b::<TA, _>(&b),
-                    thr.partition_fragment_c::<TC, _>(&c),
+                    thr.create_fragment_tensor_for_a::<TA, _>(&a),
+                    thr.create_fragment_tensor_for_b::<TA, _>(&b),
+                    thr.create_fragment_c::<TC, _>(&c),
                 );
-                autovec_copy(&thr.partition_a(&a), &fa);
-                autovec_copy(&thr.partition_b(&b), &fb);
-                autovec_copy(&thr.partition_c(&c), &acc);
+                autovec_copy(&thr.create_thread_view_a(&a), &fa);
+                autovec_copy(&thr.create_thread_view_b(&b), &fb);
+                autovec_copy(&thr.create_thread_view_c(&c), &acc);
                 gemm(&mma, &acc, &fa, &fb, &acc);
-                autovec_copy(&acc, &thr.partition_c(&c));
+                autovec_copy(&acc, &thr.create_thread_view_c(&c));
             })
         }
         let kernel = match kind.dtypes() {
@@ -409,8 +409,8 @@ fn assemble_with_ptxas(ptx: &str, arch: Arch, name: &str) {
 /// runtime trip count (the `n` parameter) or a static one.
 fn hinted_loop(opts: LoopOptions, static_trips: Option<i32>) -> Kernel {
     Kernel::builder("hinted_loop").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32 * 256));
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32 * 256));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
         let n = param_scalar::<i32>("n");
         let t = thread_idx().x;
         let upper = static_trips.map_or(n, Int32::from);
@@ -809,9 +809,9 @@ fn int_instructions() {
 #[test]
 fn bit_field_operands_stay_where_the_gpu_follows_the_isa() {
     let kernel = Kernel::builder("bit_field_operands").block_dim([32, 1, 1]).build(|| {
-        let p = param_tensor::<i32>("p", Layout::col_major(32));
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
-        let y = param_tensor::<u64>("y", Layout::col_major(32));
+        let p = global_parameter_tensor::<i32>("p", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
+        let y = global_parameter_tensor::<u64>("y", Layout::col_major(32));
         let t = thread_idx().x;
         let (start, length, a, b) = (p.load(t), p.load((t + 1) % 32), x.load(t), y.load(t));
         p.store(t, bfe(a.bitcast::<i32>(), start, length));
@@ -1349,7 +1349,7 @@ fn line_info_maps_ptx_to_rust_lines() {
 
     // An operation built by a helper in another file than the kernel.
     let kernel = Kernel::builder("line_info_helper").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t, feature_kernels::triple_plus_one(x.load(t)));
     });
@@ -2097,7 +2097,7 @@ fn mlir_ops_are_emitted_as_written() {
 #[test]
 fn mlir_opt_errors_fail_the_compile() {
     let kernel = Kernel::builder("constraint_x").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         let y: Uint32 = InlineAsm::new("add.u32 $0, $1, $2;", "=r,r,r").output::<u32>().arg(x.load(t)).arg(t).emit();
         x.store(t, y);
@@ -2914,8 +2914,8 @@ fn float_conversion_instructions() {
     assert!(instructions(&lines, "cvt.rn.bf16.f32") >= 1, "{p}");
     // The packed conversion of the data (x, y) takes y, then x: x lands in the low half.
     let kernel = Kernel::builder("bf16x2_order").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<f32>("x", Layout::col_major(64));
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(64));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         out.store(t, cvt_f32x2_bf16x2::<Int32>([x.load(t), x.load(t + 32)]));
     });
@@ -3285,7 +3285,7 @@ fn autovec_max_alignment_in_ptx() {
     assert_eq!(vectors(&case.kernel), 2);
     let unknown = Kernel::builder("autovec_no_divisor").block_dim([4, 1, 1]).build(|| {
         let m = param_extent("m", 1);
-        let x = param_tensor::<f32>("x", Layout::col_major((m, 2)));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major((m, 2)));
         let tile = local_tile(&x, (4, 2), (thread_idx().x, 0));
         assert_eq!(tile.layout().max_alignment(), 1);
         let frag = make_fragment_like::<f32, f32>(&tile);
@@ -3382,7 +3382,7 @@ fn bulk_stores_and_proxy_fences_in_ptx() {
         assert!(e.contains("fence.mbarrier_init needs sm_90 or newer"), "{e}");
         // A kernel whose first sm_90 instruction is the bulk store.
         let store = Kernel::build("bulk_store_only", || {
-            let out = param_tensor::<f32>("out", Layout::col_major(64));
+            let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
             let smem = alloc_smem::<f32>(64, 128);
             cp_async_bulk_global_shared_cta(&out.ptr(), &smem, 256);
             cp_async_bulk_commit_group();
@@ -3539,7 +3539,7 @@ cute_struct! {
 #[test]
 fn struct_addressed_only_in_dynamic_window() {
     let kernel = Kernel::builder("struct_addressed_only").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let dynamic = get_dyn_smem::<f32>(None);
         let s = AddressedOnly::allocate();
         let at = (s.tail.data_ptr().toint_i64() - s.base().toint_i64()).to::<u32>();

@@ -26,7 +26,7 @@ use std::panic::Location;
 use crate::atom::copy::{CopyArgs, CopyAtom, CopyElem, CopyOp};
 use crate::builder;
 use crate::control::if_;
-use crate::cpasync::{CtaGroup, ReductionKind};
+use crate::cpasync::{MmaNumberOfBlocksInvolved, ReductionKind};
 use crate::ir::{DType, MemSpace, Op, ValueId};
 use crate::layout::{IndexExpr, Layout};
 use crate::tensor::{Ident, Tensor, index_operand};
@@ -258,12 +258,12 @@ pub(crate) fn tma_copy<T: Numeric, S: CopyElem<T>, D: CopyElem<T>>(
     match atom.op() {
         // Cta_group=CtaGroup::TWO loads for a CTA pair (`.cta_group::2`).
         CopyOp::TmaLoad { multicast, cta_group } => {
-            tma_load(atom, src, dst, args, multicast, cta_group == CtaGroup::TWO, func)
+            tma_load(atom, src, dst, args, multicast, cta_group == MmaNumberOfBlocksInvolved::TWO, func)
         }
         CopyOp::TmaStore => tma_store(atom, src, dst, args, None, func),
         CopyOp::TmaReduce(kind) => tma_store(atom, src, dst, args, Some(kind), func),
         CopyOp::TmaLoadMode { mode: crate::cpasync::TmaOpMode::Im2col, multicast, cta_group } => {
-            tma_load(atom, src, dst, args, multicast, cta_group == CtaGroup::TWO, func)
+            tma_load(atom, src, dst, args, multicast, cta_group == MmaNumberOfBlocksInvolved::TWO, func)
         }
         CopyOp::TmaStoreMode { mode: crate::cpasync::TmaOpMode::Im2col } => tma_store(atom, src, dst, args, None, func),
         // Gather4, scatter4 and the overrides take auxiliary operands.

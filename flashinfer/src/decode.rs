@@ -629,9 +629,9 @@ fn build<KV: KvElem, const VEC: usize>(
             sync_threads();
             make_tensor(&recast_ptr::<f32, KV>(&k_smem.ptr(), None), o_layout)
         } else {
-            make_smem_tensor::<f32>(o_layout)
+            make_shared_memory_tensor::<f32>(o_layout)
         };
-        let md_smem = make_smem_tensor::<f32>(Layout::col_major(bdz * BDY * 2));
+        let md_smem = make_shared_memory_tensor::<f32>(Layout::col_major(bdz * BDY * 2));
         let row = tz * BDY as i32 + ty;
         for (e, a) in acc.iter().enumerate() {
             o_smem.store(row * hd + tx * VEC as i32 + e as i32, a.get());

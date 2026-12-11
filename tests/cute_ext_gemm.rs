@@ -22,7 +22,7 @@ use cute_rs::experimental::{
     GenericPipeline, MmaOperand, OperationType, TMAStorePipeline, TMAToUMMAPipeline, plan_accumulator_buffering,
 };
 use cute_rs::prelude::*;
-use cute_rs::tcgen05::{CtaGroup, OperandSource, Repetition, St32x32bOp, make_tmem_copy};
+use cute_rs::tcgen05::{MmaNumberOfBlocksInvolved, Repetition, St32x32bOp, TMEM_or_SMEM, make_tmem_copy};
 use cute_rs::utils::sm100::{make_smem_layout_a, make_smem_layout_b, make_trivial_tiled_mma};
 use cute_rs::utils::{LayoutEnum, compute_epilogue_tile_shape};
 use gemm::{ONE_SM, ONE_SM_FALLBACK, PersistentDenseGemmConfig, TWO_SM, TWO_SM_MULTICAST};
@@ -123,9 +123,9 @@ fn drain_plan() -> AccumulatorBufferingPlan {
 /// row block `round` of `d`, doubling it, and take the amax into `amax`.
 fn drain_kernel(plan: AccumulatorBufferingPlan) -> Kernel {
     Kernel::builder("cute_ext_gemm_drain").block_dim([256, 1, 1]).target(Arch::Sm100a).build(move || {
-        let input = param_tensor::<f32>("input", Layout::row_major((ROUNDS, 128, EPI_N)));
+        let input = global_parameter_tensor::<f32>("input", Layout::row_major((ROUNDS, 128, EPI_N)));
         let d = param_tensor_aligned::<f32>("d", Layout::row_major((ROUNDS * 128, EPI_N)), 16);
-        let amax = param_tensor::<f32>("amax", Layout::col_major(1));
+        let amax = global_parameter_tensor::<f32>("amax", Layout::col_major(1));
         let buf = experimental::allocate::<f32>(AddressSpace::Tmem, plan.storage_layout().clone(), 32);
         let pipe = GenericPipeline::create(
             OperationType::Sm100CopyR2t,
@@ -146,10 +146,10 @@ fn drain_kernel(plan: AccumulatorBufferingPlan) -> Kernel {
                     let tile = make_tensor(view.ptr(), Layout::from_modes([m0.mode(0), m0.mode(1)]));
                     let src = input.slice((r, .., ..));
                     let st = make_tmem_copy(&make_copy_atom::<f32>(St32x32bOp::new(Repetition::X32)), &tile);
-                    let thr = st.get_slice(t - 128);
-                    let frag = make_fragment_like::<f32, _>(&thr.partition_s(&src));
-                    basic_copy(&thr.partition_s(&src), &frag);
-                    copy(&st, &frag, &thr.partition_d(&tile));
+                    let thr = st.copy_thread_view(t - 128);
+                    let frag = make_fragment_like::<f32, _>(&thr.create_source_view_for_thread(&src));
+                    basic_copy(&thr.create_source_view_for_thread(&src), &frag);
+                    copy(&st, &frag, &thr.create_destination_view_for_thread(&tile));
                     p.producer_commit_and_advance(false, false);
                     p
                 });
@@ -228,15 +228,15 @@ fn sm120_kernel(accumulate: bool) -> Kernel {
     let [m, n, ka] = atom.shape_mnk();
     let k = 2 * ka;
     Kernel::builder("cute_ext_gemm_sm120").block_dim([32, 1, 1]).target(Arch::Sm120a).build(move || {
-        let a = param_tensor::<u8>("a", Layout::new((m, k), (k, 1)));
-        let b = param_tensor::<u8>("b", Layout::new((n, k), (k, 1)));
-        let sfa = param_tensor::<Ue8>("sfa", sf_layout(m, k));
-        let sfb = param_tensor::<Ue8>("sfb", sf_layout(n, k));
-        let c = param_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
+        let a = global_parameter_tensor::<u8>("a", Layout::new((m, k), (k, 1)));
+        let b = global_parameter_tensor::<u8>("b", Layout::new((n, k), (k, 1)));
+        let sfa = global_parameter_tensor::<Ue8>("sfa", sf_layout(m, k));
+        let sfb = global_parameter_tensor::<Ue8>("sfb", sf_layout(n, k));
+        let c = global_parameter_tensor::<f32>("c", Layout::new((m, n), (n, 1)));
         let mma = make_tiled_mma(atom.clone(), Layout::col_major((1, 1, 1)));
-        let thr = mma.get_slice(lane_idx());
-        let (ta, tb) = (thr.partition_a(&a), thr.partition_b(&b));
-        let (fa, fb) = (thr.partition_fragment_a::<Fp4, _>(&a), thr.partition_fragment_b::<Fp4, _>(&b));
+        let thr = mma.create_mma_thread_view(lane_idx());
+        let (ta, tb) = (thr.create_thread_view_a(&a), thr.create_thread_view_b(&b));
+        let (fa, fb) = (thr.create_fragment_tensor_for_a::<Fp4, _>(&a), thr.create_fragment_tensor_for_b::<Fp4, _>(&b));
         for (frag, part) in [(&fa, &ta), (&fb, &tb)] {
             for i in 0..frag.size() {
                 let [lo, _]: [Value<Fp4>; 2] = unpack(part.load(i));
@@ -253,10 +253,10 @@ fn sm120_kernel(accumulate: bool) -> Kernel {
         for i in 0..psfb.size() {
             fsfb.store(i, psfb.load(i));
         }
-        let acc = thr.partition_fragment_c::<f32, _>(&c);
+        let acc = thr.create_fragment_c::<f32, _>(&c);
         acc.fill(5.0f32);
         experimental::mainloop_mma_sm120(&mma, &fa, &fsfa, &fb, &fsfb, &acc, 2, accumulate);
-        let tc = thr.partition_c(&c);
+        let tc = thr.create_thread_view_c(&c);
         for i in 0..acc.size() {
             tc.store(i, acc.load(i));
         }
@@ -314,31 +314,31 @@ fn tmem_layouts_and_cta_v_maps() {
         let mma = make_trivial_tiled_mma(
             DType::F16,
             DType::F16,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64),
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
         let acc = experimental::make_tmem_layout_acc(&mma, (128, 64, 64), 3);
         assert_eq!((acc.rank(), acc.mode(0).size(), acc.mode(3).size()), (4, 128 * 64, 3), "{acc}");
         let ts = make_trivial_tiled_mma(
             DType::F16,
             DType::F16,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64),
-            OperandSource::TMEM,
+            TMEM_or_SMEM::TMEM,
         );
         let a = experimental::make_tmem_layout_a(&ts, (128, 64), 2);
         assert_eq!((a.size(), a.mode(a.rank() - 1).size()), (128 * 64 * 2, 2), "{a}");
-        let x = param_tensor::<F16>("x", Layout::new((256, 128), (128, 1)));
+        let x = global_parameter_tensor::<F16>("x", Layout::new((256, 128), (128, 1)));
         let map = experimental::get_cta_v_map_ab(&x, (128, 64, 64), &mma, MmaOperand::A);
         assert_eq!(map.size(), 128 * 64, "{map}");
-        let y = param_tensor::<f32>("y", Layout::new((256, 128), (128, 1)));
+        let y = global_parameter_tensor::<f32>("y", Layout::new((256, 128), (128, 1)));
         let c = experimental::get_cta_v_map_c(&y, (128, 32));
         assert_eq!(c.shape().to_string(), "(128,32)", "{c}");
     });
@@ -413,12 +413,12 @@ fn epilogue_with(arv_count: usize, warp: i32) {
     let mma = make_trivial_tiled_mma(
         DType::F16,
         DType::F16,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         DType::F32,
-        CtaGroup::ONE,
+        MmaNumberOfBlocksInvolved::ONE,
         (128, 64),
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
     );
     let d = param_tensor_aligned::<f32>("d", Layout::new((128, 64), (64, 1)), 16);
     let acc = experimental::allocate::<f32>(
@@ -442,17 +442,17 @@ fn epilogue_with(arv_count: usize, warp: i32) {
 /// A mainloop over buffers of `stages` stages with `mma` and a pipeline of `pipe_stages`
 /// stages of `kind`.
 fn mainloop_with(two_sm_mma: bool, kind: OperationType, stages: usize, pipe_stages: usize, b_stages: usize) {
-    let group = if two_sm_mma { CtaGroup::TWO } else { CtaGroup::ONE };
+    let group = if two_sm_mma { MmaNumberOfBlocksInvolved::TWO } else { MmaNumberOfBlocksInvolved::ONE };
     let tiler = if two_sm_mma { (256, 64) } else { (128, 64) };
     let mma = make_trivial_tiled_mma(
         DType::F16,
         DType::F16,
-        OperandMajorMode::K,
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
+        MN_Major_Or_K_Major::K_Major,
         DType::F32,
         group,
         tiler,
-        OperandSource::SMEM,
+        TMEM_or_SMEM::SMEM,
     );
     let mnk = (tiler.0, tiler.1, 64);
     let a = experimental::allocate::<F16>(
@@ -488,12 +488,12 @@ fn diagnostics() {
             let mma = make_trivial_tiled_mma(
                 DType::F16,
                 DType::F16,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
                 DType::F32,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 (128, 64),
-                OperandSource::SMEM,
+                TMEM_or_SMEM::SMEM,
             );
             let mnk = (128, 64, 64);
             let a = experimental::allocate::<F16>(
@@ -519,12 +519,12 @@ fn diagnostics() {
             let mma = make_trivial_tiled_mma(
                 DType::F16,
                 DType::F16,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
                 DType::F32,
-                CtaGroup::ONE,
+                MmaNumberOfBlocksInvolved::ONE,
                 (128, 64),
-                OperandSource::SMEM,
+                TMEM_or_SMEM::SMEM,
             );
             let mnk = (128, 64, 64);
             let a = experimental::allocate::<F16>(
@@ -555,14 +555,14 @@ fn diagnostics() {
         let mma = make_trivial_tiled_mma(
             DType::F16,
             DType::F16,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
             DType::F32,
-            CtaGroup::ONE,
+            MmaNumberOfBlocksInvolved::ONE,
             (128, 64),
-            OperandSource::SMEM,
+            TMEM_or_SMEM::SMEM,
         );
-        let x = param_tensor::<F16>("x", Layout::new((256, 128), (128, 1)));
+        let x = global_parameter_tensor::<F16>("x", Layout::new((256, 128), (128, 1)));
         experimental::get_cta_v_map_ab(&x, (128, 64, 64), &mma, MmaOperand::SFA);
     });
     assert!(e.contains("not a block-scaled MMA") && e.contains("SFA"), "{e}");

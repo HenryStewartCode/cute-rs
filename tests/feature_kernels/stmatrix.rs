@@ -50,18 +50,18 @@ pub fn stsm_b8_offset(l: usize, v: usize) -> usize {
 /// the matching `ldmatrix` (`back`, which must give `a` again).
 pub fn stmatrix_forms() -> Case {
     let kernel = Kernel::builder("stmatrix_forms").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<F16>("a", Layout::col_major(B16_ELEMS));
-        let plain = param_tensor::<F16>("plain", Layout::col_major(B16_ELEMS));
-        let back = param_tensor::<F16>("back", Layout::col_major(B16_ELEMS));
+        let a = global_parameter_tensor::<F16>("a", Layout::col_major(B16_ELEMS));
+        let plain = global_parameter_tensor::<F16>("plain", Layout::col_major(B16_ELEMS));
+        let back = global_parameter_tensor::<F16>("back", Layout::col_major(B16_ELEMS));
         let lane = thread_idx().x;
         let (mut base, mut vbase) = (0i32, 0i32);
         for (num, trans, swizzled) in B16_FORMS {
             let rows = 8 * num;
             let layout = Layout::col_major((8, rows));
             let smem = if swizzled {
-                make_smem_tensor::<F16>(make_composed_layout(Swizzle::new(3, 3, 3), 0, layout))
+                make_shared_memory_tensor::<F16>(make_composed_layout(Swizzle::new(3, 3, 3), 0, layout))
             } else {
-                make_smem_tensor::<F16>(layout)
+                make_shared_memory_tensor::<F16>(layout)
             };
             let values = 2 * num as i32;
             let atom = make_copy_atom::<F16>(CopyOp::StMatrix { num, trans });
@@ -70,7 +70,7 @@ pub fn stmatrix_forms() -> Case {
             for v in 0..2 * num {
                 frag.store(v, a.load(vbase + lane * values + v as i32));
             }
-            copy(&tiled, &tiled.retile(&frag), &tiled.get_slice(lane).partition_d(&smem));
+            copy(&tiled, &tiled.retile(&frag), &tiled.copy_thread_view(lane).create_destination_view_for_thread(&smem));
             sync_threads();
             for i in 0..rows * 8 / 32 {
                 let k = lane + 32 * i as i32;
@@ -79,7 +79,7 @@ pub fn stmatrix_forms() -> Case {
             let latom = make_copy_atom::<F16>(CopyOp::LdMatrix { num, trans });
             let ltiled = make_tiled_copy(&latom, latom.layout_ref_tv(), (8, rows));
             let got = make_fragment::<F16>(2 * num);
-            copy(&ltiled, &ltiled.get_slice(lane).partition_s(&smem), &ltiled.retile(&got));
+            copy(&ltiled, &ltiled.copy_thread_view(lane).create_source_view_for_thread(&smem), &ltiled.retile(&got));
             for v in 0..2 * num {
                 back.store(vbase + lane * values + v as i32, got.load(v));
             }
@@ -117,22 +117,26 @@ pub fn stmatrix_epilogue() -> Case {
     const N: usize = 32;
     const K: usize = 16;
     let kernel = Kernel::builder("stmatrix_epilogue").block_dim([128, 1, 1]).build(|| {
-        let a = param_tensor::<F16>("a", Layout::row_major((M, K)));
-        let b = param_tensor::<F16>("b", Layout::row_major((N, K)));
-        let c = param_tensor::<F16>("c", Layout::row_major((M, N)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((M, K)));
+        let b = global_parameter_tensor::<F16>("b", Layout::row_major((N, K)));
+        let c = global_parameter_tensor::<F16>("c", Layout::row_major((M, N)));
         let t = thread_idx().x;
-        let mma = make_tiled_mma(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)), Layout::col_major((2, 2, 1)))
-            .with_permutation_mnk([None, Some(Layout::new(32, 1)), None]);
-        let thr_mma = mma.get_slice(t);
-        let (fa, fb) = (thr_mma.partition_fragment_a::<F16, _>(&a), thr_mma.partition_fragment_b::<F16, _>(&b));
-        let (pa, pb) = (thr_mma.partition_a(&a), thr_mma.partition_b(&b));
+        let mma = make_tiled_mma(
+            PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)),
+            Layout::col_major((2, 2, 1)),
+        )
+        .with_permutation_mnk([None, Some(Layout::new(32, 1)), None]);
+        let thr_mma = mma.create_mma_thread_view(t);
+        let (fa, fb) =
+            (thr_mma.create_fragment_tensor_for_a::<F16, _>(&a), thr_mma.create_fragment_tensor_for_b::<F16, _>(&b));
+        let (pa, pb) = (thr_mma.create_thread_view_a(&a), thr_mma.create_thread_view_b(&b));
         for i in 0..fa.size() {
             fa.store(i, pa.load(i));
         }
         for i in 0..fb.size() {
             fb.store(i, pb.load(i));
         }
-        let acc = thr_mma.partition_fragment_c::<f32, _>(&c);
+        let acc = thr_mma.create_fragment_c::<f32, _>(&c);
         acc.fill(0.0);
         gemm(&mma, &acc, &fa, &fb, &acc);
         let acc16 = make_fragment_like::<F16, f32>(&acc);
@@ -142,8 +146,8 @@ pub fn stmatrix_epilogue() -> Case {
         let atom = make_copy_atom::<F16>(CopyOp::StMatrix { num: 4, trans: false });
         let c_atom = make_tiled_copy_c_atom(&atom, &mma);
         let r2s = make_tiled_copy_s(&atom, &c_atom);
-        let sc = make_smem_tensor::<F16>(Layout::row_major((M, N)));
-        copy(&r2s, &r2s.retile(&acc16), &r2s.get_slice(t).partition_d(&sc));
+        let sc = make_shared_memory_tensor::<F16>(Layout::row_major((M, N)));
+        copy(&r2s, &r2s.retile(&acc16), &r2s.copy_thread_view(t).create_destination_view_for_thread(&sc));
         sync_threads();
         for i in 0..M * N / 128 {
             let k = t + 128 * i as i32;
@@ -169,14 +173,14 @@ pub fn stmatrix_b8_forms() -> Case {
     const NUMS: [usize; 3] = [1, 2, 4];
     const BYTES: usize = 128 * (1 + 2 + 4);
     let kernel = Kernel::builder("stmatrix_b8_forms").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<u8>("a", Layout::col_major(BYTES));
-        let plain = param_tensor::<u8>("plain", Layout::col_major(BYTES));
-        let back = param_tensor::<u8>("back", Layout::col_major(BYTES));
+        let a = global_parameter_tensor::<u8>("a", Layout::col_major(BYTES));
+        let plain = global_parameter_tensor::<u8>("plain", Layout::col_major(BYTES));
+        let back = global_parameter_tensor::<u8>("back", Layout::col_major(BYTES));
         let lane = thread_idx().x;
         let mut base = 0i32;
         for num in NUMS {
             let rows = 8 * num;
-            let smem = make_smem_tensor::<u8>(Layout::col_major((16, rows)));
+            let smem = make_shared_memory_tensor::<u8>(Layout::col_major((16, rows)));
             let values = 4 * num as i32;
             let atom = make_copy_atom::<u8>(CopyOp::StMatrix16x8x8b { num, trans: true });
             let tiled = make_tiled_copy(&atom, atom.layout_ref_tv(), (16, rows));
@@ -184,7 +188,7 @@ pub fn stmatrix_b8_forms() -> Case {
             for v in 0..4 * num {
                 frag.store(v, a.load(base + lane * values + v as i32));
             }
-            copy(&tiled, &tiled.retile(&frag), &tiled.get_slice(lane).partition_d(&smem));
+            copy(&tiled, &tiled.retile(&frag), &tiled.copy_thread_view(lane).create_destination_view_for_thread(&smem));
             sync_threads();
             for i in 0..rows * 16 / 32 {
                 let k = lane + 32 * i as i32;
@@ -194,7 +198,11 @@ pub fn stmatrix_b8_forms() -> Case {
                 let latom = make_copy_atom::<u8>(CopyOp::LdMatrix16x8x8b { num, trans: true, unpack_bits: None });
                 let ltiled = make_tiled_copy(&latom, latom.layout_ref_tv(), (16, rows));
                 let got = make_fragment::<u8>(4 * num);
-                copy(&ltiled, &ltiled.get_slice(lane).partition_s(&smem), &ltiled.retile(&got));
+                copy(
+                    &ltiled,
+                    &ltiled.copy_thread_view(lane).create_source_view_for_thread(&smem),
+                    &ltiled.retile(&got),
+                );
                 for v in 0..4 * num {
                     back.store(base + lane * values + v as i32, got.load(v));
                 }
@@ -234,11 +242,11 @@ pub fn stmatrix_b8_forms() -> Case {
 pub fn setmaxnreg_warp_specialized() -> Case {
     const N: usize = 256;
     let kernel = Kernel::builder("setmaxnreg_warp_specialized").block_dim([384, 1, 1]).build(|| {
-        let xs = param_tensor::<i32>("xs", Layout::col_major(N));
-        let out = param_tensor::<i32>("out", Layout::col_major(N));
+        let xs = global_parameter_tensor::<i32>("xs", Layout::col_major(N));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(N));
         let t = thread_idx().x;
         let wg = t / 128;
-        let smem = make_smem_tensor::<i32>(Layout::col_major(N));
+        let smem = make_shared_memory_tensor::<i32>(Layout::col_major(N));
         if_else(
             wg.eq(0),
             || {

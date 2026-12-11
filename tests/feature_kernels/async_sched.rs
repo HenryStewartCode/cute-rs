@@ -56,13 +56,13 @@ pub fn pipeline_async_handoff_for(style: HandoffStyle, target: Option<Arch>) -> 
         None => builder,
     };
     let kernel = builder.build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(PA_ITEMS * 32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
-        let trace = param_tensor::<i32>("trace", Layout::row_major((2 * PA_ITEMS, 3)));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(PA_ITEMS * 32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+        let trace = global_parameter_tensor::<i32>("trace", Layout::row_major((2 * PA_ITEMS, 3)));
         let lane = lane_idx();
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let pipeline = PipelineAsync::create(PA_STAGES, warp, warp, PipelineAsyncOptions::default());
-        let data = make_smem_tensor::<u32>(Layout::col_major(PA_STAGES * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(PA_STAGES * 32));
         let record = |row: Int32, s: &PipelineState| {
             if_(lane.eq(0), || {
                 trace.store((row, 0), s.index());
@@ -195,7 +195,7 @@ pub const PM_STAGES: usize = 2;
 /// lane 0 records the index, phase and count of every round.
 pub fn pipeline_async_cluster_masks() -> Case {
     let kernel = Kernel::builder("pipeline_async_cluster_masks").block_dim([64, 1, 1]).build(|| {
-        let trace = param_tensor::<i32>("trace", Layout::row_major((4 * PM_ROUNDS, 3)));
+        let trace = global_parameter_tensor::<i32>("trace", Layout::row_major((4 * PM_ROUNDS, 3)));
         let rank = block_idx_in_cluster();
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let options = PipelineAsyncOptions {

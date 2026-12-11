@@ -49,13 +49,15 @@ use crate::atom::copy::{CopyArgs, CopyAtom, CopyOp};
 use crate::builder::{self, user_panic};
 use crate::control::if_;
 use crate::cpasync::{
-    CtaGroup, ReductionKind, TmaAtomOptions, copy_tensormap, fence_tma_desc_acquire, fence_tma_desc_release,
-    tma_partition, update_tma_descriptor,
+    MmaNumberOfBlocksInvolved, ReductionKind, TmaAtomOptions, copy_tensormap, fence_tma_desc_acquire,
+    fence_tma_desc_release, tma_partition, update_tma_descriptor,
 };
 use crate::ir::{DType, MemSpace, Param};
 use crate::layout::{IndexExpr, Layout, StrideLeaf, Tree, make_composed_layout, make_layout_image_mask};
 use crate::nvgpu::tma_atom::{TmaTile, make_tma_atom_core};
-use crate::tensor::{AddressSpace, Engine, Ident, Ptr, Tensor, TensorInner, make_coord_tensor, make_tensor};
+use crate::tensor::{
+    AddressSpace, Ident, Ptr, SwizzlingOptions, Tensor, TensorStorageKind, make_coord_tensor, make_tensor,
+};
 use crate::value::{Int16, Numeric};
 
 /// The keyword arguments of [`tma_load_with`] (CuTe DSL's `tma_load(...,
@@ -198,10 +200,10 @@ pub fn tma_load_with<T: Numeric>(src: &Tensor<T>, dst: &Tensor<T>, mbar: &Ptr<u6
         }
     };
     let (multicast, cta_group) = match op_type {
-        OperationType::Sm90TmaLoad => (false, CtaGroup::ONE),
-        OperationType::Sm90TmaLoadMulticast => (true, CtaGroup::ONE),
-        OperationType::Sm100TmaLoad2Sm => (false, CtaGroup::TWO),
-        OperationType::Sm100TmaLoad2SmMulticast => (true, CtaGroup::TWO),
+        OperationType::Sm90TmaLoad => (false, MmaNumberOfBlocksInvolved::ONE),
+        OperationType::Sm90TmaLoadMulticast => (true, MmaNumberOfBlocksInvolved::ONE),
+        OperationType::Sm100TmaLoad2Sm => (false, MmaNumberOfBlocksInvolved::TWO),
+        OperationType::Sm100TmaLoad2SmMulticast => (true, MmaNumberOfBlocksInvolved::TWO),
         other => fail(format!(
             "{other} is not a tile load; tma_operation_type is SM90_TMA_LOAD, SM90_TMA_LOAD_MULTICAST, \
              SM100_TMA_LOAD_2SM or SM100_TMA_LOAD_2SM_MULTICAST"
@@ -247,7 +249,7 @@ pub fn tma_load_with<T: Numeric>(src: &Tensor<T>, dst: &Tensor<T>, mbar: &Ptr<u6
     }
     issue(&plan, args, |args| {
         if opts.update_expect_tx {
-            if cta_group == CtaGroup::TWO {
+            if cta_group == MmaNumberOfBlocksInvolved::TWO {
                 // A 2SM load completes on the pair's leader
                 // (even cluster rank), which receives both CTAs' tiles: the leader
                 // alone arms its barrier, for the pair's bytes, so that its phase
@@ -453,14 +455,14 @@ fn plan_copy<T: Numeric>(
     f: Fail,
 ) -> CopyPlan<T> {
     let fail = |m: String| -> ! { f.fail(m) };
-    let buffer = match g.engine {
-        Engine::Memory { buffer, space: MemSpace::Global | MemSpace::Raw(AddressSpace::Gmem), .. } => buffer,
+    let buffer = match g.tensor_storage_kind {
+        TensorStorageKind::Memory { buffer, space: MemSpace::Global | MemSpace::Raw(AddressSpace::Gmem), .. } => buffer,
         _ => fail(format!("the global operand {g:?} is not in global memory")),
     };
-    if !matches!(s.engine, Engine::Memory { space: MemSpace::Shared, .. }) {
+    if !matches!(s.tensor_storage_kind, TensorStorageKind::Memory { space: MemSpace::Shared, .. }) {
         fail(format!("the buffer {s:?} is not in shared memory: TMA copies between global and shared memory"));
     }
-    if matches!(s.inner, TensorInner::Layout { .. }) {
+    if matches!(s.swizzling_options, SwizzlingOptions::Layout { .. }) {
         fail("the shared buffer's layout has a layout inner; TMA writes plain or swizzled shared memory".to_string());
     }
     if g.size() != s.size() {
@@ -476,7 +478,7 @@ fn plan_copy<T: Numeric>(
              with experimental::predicated_tensor_origin"
         ))
     };
-    if !matches!(root.inner, TensorInner::Identity) {
+    if !matches!(root.swizzling_options, SwizzlingOptions::Identity_NoSwizzle) {
         fail("the global tensor is swizzled or composed; TMA describes a plain strided tensor".to_string());
     }
     let map = match cta_v_map {

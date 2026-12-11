@@ -12,9 +12,9 @@
 
 use cute_rs::prelude::*;
 use cute_rs::tcgen05::{
-    SmemDescriptor, SmemLayoutAtomKind, SmemLayoutAtomKind::*, UmmaDescEncoding, UmmaLayoutType, UmmaOperandMap,
-    make_smem_layout_atom, make_smem_layout_atom_dtype, make_sparse_smem_layout_atom_dtype, make_umma_smem_desc,
-    tile_to_mma_shape, umma_desc_fields,
+    MmaSharedMemoryLayoutPattern, MmaSharedMemoryLayoutPattern::*, SmemDescriptor, UmmaDescEncoding, UmmaLayoutType,
+    UmmaOperandMap, make_smem_layout_atom, make_smem_layout_atom_dtype, make_sparse_smem_layout_atom_dtype,
+    make_umma_smem_desc, tile_to_mma_shape, umma_desc_fields,
 };
 use cute_rs::utils::sm100::{compute_acc_tmem_cols_per_stage, compute_epilogue_tile_size};
 use cute_rs::utils::{
@@ -36,14 +36,14 @@ fn byte_swizzle(b: u32, m: u32, s: u32, addr: usize) -> usize {
 /// `(B, M, S)` of each kind's byte swizzle and its rows, contiguous bits and
 /// MN-majorness, as CuTe C++ defines the atoms (`GMMA::Layout_*_Atom`,
 /// `UMMA::Layout_MN_SW128_32B_Atom`).
-fn cpp_atom(kind: SmemLayoutAtomKind) -> ((u32, u32, u32), usize, bool) {
+fn cpp_atom(kind: MmaSharedMemoryLayoutPattern) -> ((u32, u32, u32), usize, bool) {
     match kind {
-        MN_INTER => ((0, 4, 3), 128, true),
+        MN_NO_SW_INTERLEAVED => ((0, 4, 3), 128, true),
         MN_SW32 => ((1, 4, 3), 256, true),
         MN_SW64 => ((2, 4, 3), 512, true),
         MN_SW128 => ((3, 4, 3), 1024, true),
         MN_SW128_32B => ((2, 5, 2), 1024, true),
-        K_INTER => ((0, 4, 3), 128, false),
+        K_NO_SW_INTERLEAVED => ((0, 4, 3), 128, false),
         K_SW32 => ((1, 4, 3), 256, false),
         K_SW64 => ((2, 4, 3), 512, false),
         K_SW128 => ((3, 4, 3), 1024, false),
@@ -54,7 +54,7 @@ fn cpp_atom(kind: SmemLayoutAtomKind) -> ((u32, u32, u32), usize, bool) {
 /// `bits` bits, from the C++ definition: `(c,8):(1,c)` (MN) or
 /// `(8,c):(c,1)` (K) in elements, `c = contiguous bits / bits`, then the
 /// byte swizzle on the byte address.
-fn cpp_atom_bit(kind: SmemLayoutAtomKind, bits: usize, i: usize, j: usize) -> usize {
+fn cpp_atom_bit(kind: MmaSharedMemoryLayoutPattern, bits: usize, i: usize, j: usize) -> usize {
     let ((b, m, s), cbits, mn) = cpp_atom(kind);
     let c = cbits / bits;
     let elem = if mn { i + j * c } else { i * c + j };
@@ -68,10 +68,11 @@ fn cpp_atom_bit(kind: SmemLayoutAtomKind, bits: usize, i: usize, j: usize) -> us
 fn atoms_match_the_cpp_definitions() {
     for dtype in [DType::F4E2M1FN, DType::I8, DType::F8E4M3FN, DType::F16, DType::BF16, DType::TF32, DType::F32] {
         let bits = dtype.bits();
-        for kind in SmemLayoutAtomKind::ALL {
+        for kind in MmaSharedMemoryLayoutPattern::ALL {
             let atom = make_smem_layout_atom_dtype(kind, dtype);
             let c = kind.contiguous_bits() / bits;
-            let (rows, cols) = if kind.major_mode() == OperandMajorMode::MN { (c, kind.rows()) } else { (8, c) };
+            let (rows, cols) =
+                if kind.major_mode() == MN_Major_Or_K_Major::MN_Major { (c, kind.rows()) } else { (8, c) };
             assert_eq!(atom.size(), rows * cols, "{kind:?} {dtype:?}");
             for j in 0..cols {
                 for i in 0..rows {
@@ -119,7 +120,7 @@ fn sparse_atoms_match_the_cpp_aliases() {
     for (dtype, s) in [(DType::I8, 2), (DType::F16, 2), (DType::F32, 2), (DType::F32, 4)] {
         let bits = dtype.bits();
         let unit = bits / s;
-        for kind in SmemLayoutAtomKind::ALL {
+        for kind in MmaSharedMemoryLayoutPattern::ALL {
             let atom = make_sparse_smem_layout_atom_dtype(kind, dtype, s);
             let ((b, m, sh), cbits, mn) = cpp_atom(kind);
             let c = cbits / bits;
@@ -195,7 +196,7 @@ fn tile_to_mma_shape_tiles_then_divides() {
         (K_SW32, [1, 0, 2]),
         (MN_SW128, [1, 0, 2]),
         (MN_SW128_32B, [1, 0, 2]),
-        (MN_INTER, [0, 1, 2]),
+        (MN_NO_SW_INTERLEAVED, [0, 1, 2]),
     ] {
         let atom = make_smem_layout_atom::<F16>(kind);
         let a = (atom.outer().mode(0).size(), atom.outer().mode(1).size());
@@ -285,7 +286,7 @@ fn descriptor_fields_round_trip() {
 /// tiles of `tile_to_shape(atom, (128, 64))`, one 128 x 16 MMA tile.
 #[test]
 fn descriptors_match_hand_computed_values() {
-    let fields = |kind: SmemLayoutAtomKind, ty: UmmaLayoutType| {
+    let fields = |kind: MmaSharedMemoryLayoutPattern, ty: UmmaLayoutType| {
         let atom = make_smem_layout_atom::<F16>(kind);
         let tiled = tile_to_shape(atom.outer(), (128, 64));
         let tile = tiled_divide(&tiled, (128, 16)).mode(0);
@@ -296,7 +297,7 @@ fn descriptors_match_hand_computed_values() {
     // K-major SW128: rows of 8 units, 8-row groups 1024 bytes apart (SBO 64), LBO 1.
     assert_eq!(fields(K_SW128, UmmaLayoutType::Swizzle128B), 1 << 16 | 64 << 32 | 1 << 46 | 2 << 61);
     // K-major INTER: 8-row groups 128 bytes apart (SBO 8), K halves 2048 bytes apart (LBO 128).
-    assert_eq!(fields(K_INTER, UmmaLayoutType::SwizzleNone), 128 << 16 | 8 << 32 | 1 << 46);
+    assert_eq!(fields(K_NO_SW_INTERLEAVED, UmmaLayoutType::SwizzleNone), 128 << 16 | 8 << 32 | 1 << 46);
     // MN-major SW128: 64-element MN blocks 1024 bytes apart (LBO 64), 8-row K blocks 2048 (SBO 128).
     assert_eq!(fields(MN_SW128, UmmaLayoutType::Swizzle128B), 64 << 16 | 128 << 32 | 1 << 46 | 2 << 61);
     // MN-major SW128 with 32-byte atomicity is for 32-bit elements (the hardware reads other
@@ -307,17 +308,17 @@ fn descriptors_match_hand_computed_values() {
         let tiled = tile_to_shape(atom.outer(), (128, 64));
         let tile = tiled_divide(&tiled, (128, 8)).mode(0);
         let ty = UmmaLayoutType::Swizzle128BBase32B;
-        umma_desc_fields(&tile, OperandMajorMode::MN, ty, 32, UmmaDescEncoding::Sm100)
+        umma_desc_fields(&tile, MN_Major_Or_K_Major::MN_Major, ty, 32, UmmaDescEncoding::Sm100)
             .unwrap_or_else(|e| panic!("MN_SW128_32B TF32: {e}"))
             .encode(UmmaDescEncoding::Sm100)
     };
     assert_eq!(tf32, 32 << 16 | 128 << 32 | 1 << 46 | 1 << 61);
     // The pairings the hardware does not take are refused.
-    let refused = |kind: SmemLayoutAtomKind, ty: UmmaLayoutType, dtype: DType| {
+    let refused = |kind: MmaSharedMemoryLayoutPattern, ty: UmmaLayoutType, dtype: DType| {
         let atom = make_smem_layout_atom_dtype(kind, dtype);
         let tiled = tile_to_shape(atom.outer(), (128, 64));
         let tile = tiled_divide(&tiled, (128, 256 / dtype.bits())).mode(0);
-        umma_desc_fields(&tile, OperandMajorMode::MN, ty, dtype.bits(), UmmaDescEncoding::Sm100).unwrap_err()
+        umma_desc_fields(&tile, MN_Major_Or_K_Major::MN_Major, ty, dtype.bits(), UmmaDescEncoding::Sm100).unwrap_err()
     };
     let e = refused(MN_SW128_32B, UmmaLayoutType::Swizzle128BBase32B, DType::F16);
     assert!(e.contains("32-bit elements, and these are 16-bit"), "{e}");
@@ -328,20 +329,20 @@ fn descriptors_match_hand_computed_values() {
 }
 
 /// Which descriptor swizzle and atom go together.
-fn kinds_for(ty: UmmaLayoutType, major: OperandMajorMode) -> Option<SmemLayoutAtomKind> {
-    use OperandMajorMode::*;
+fn kinds_for(ty: UmmaLayoutType, major: MN_Major_Or_K_Major) -> Option<MmaSharedMemoryLayoutPattern> {
+    use MN_Major_Or_K_Major::*;
     use UmmaLayoutType::*;
     Some(match (ty, major) {
-        (SwizzleNone, MN) => MN_INTER,
-        (Swizzle32B, MN) => MN_SW32,
-        (Swizzle64B, MN) => MN_SW64,
-        (Swizzle128B, MN) => MN_SW128,
-        (Swizzle128BBase32B, MN) => MN_SW128_32B,
-        (SwizzleNone, K) => K_INTER,
-        (Swizzle32B, K) => K_SW32,
-        (Swizzle64B, K) => K_SW64,
-        (Swizzle128B, K) => K_SW128,
-        (Swizzle128BBase32B, K) => return None,
+        (SwizzleNone, MN_Major) => MN_NO_SW_INTERLEAVED,
+        (Swizzle32B, MN_Major) => MN_SW32,
+        (Swizzle64B, MN_Major) => MN_SW64,
+        (Swizzle128B, MN_Major) => MN_SW128,
+        (Swizzle128BBase32B, MN_Major) => MN_SW128_32B,
+        (SwizzleNone, K_Major) => K_NO_SW_INTERLEAVED,
+        (Swizzle32B, K_Major) => K_SW32,
+        (Swizzle64B, K_Major) => K_SW64,
+        (Swizzle128B, K_Major) => K_SW128,
+        (Swizzle128BBase32B, K_Major) => return None,
     })
 }
 
@@ -354,23 +355,24 @@ fn decoded_descriptors_visit_the_swizzled_layouts_bytes() {
     let base = 0x2400usize; // 1024-byte aligned
     let mut checked = 0;
     for ty in UmmaLayoutType::ALL {
-        for major in [OperandMajorMode::K, OperandMajorMode::MN] {
+        for major in [MN_Major_Or_K_Major::K_Major, MN_Major_Or_K_Major::MN_Major] {
             let Some(kind) = kinds_for(ty, major) else { continue };
             for dtype in [DType::I8, DType::F16, DType::TF32] {
                 let bits = dtype.bits();
                 // An MN-major operand takes the 32-byte-atomicity swizzle exactly when its
                 // elements are 32 bits wide (`umma_desc_fields` refuses the other pairings).
-                if major == OperandMajorMode::MN && (ty == UmmaLayoutType::Swizzle128BBase32B) != (bits == 32) {
+                if major == MN_Major_Or_K_Major::MN_Major && (ty == UmmaLayoutType::Swizzle128BBase32B) != (bits == 32)
+                {
                     continue;
                 }
                 let mma_k = 256 / bits;
                 for mn in [64usize, 128, 256] {
                     let atom = make_smem_layout_atom_dtype(kind, dtype);
-                    let block = if major == OperandMajorMode::MN { atom.outer().mode(0).size() } else { 8 };
+                    let block = if major == MN_Major_Or_K_Major::MN_Major { atom.outer().mode(0).size() } else { 8 };
                     if mn % block != 0 {
                         continue;
                     }
-                    let order: &[usize] = if major == OperandMajorMode::MN { &[1, 0, 2] } else { &[0, 1, 2] };
+                    let order: &[usize] = if major == MN_Major_Or_K_Major::MN_Major { &[1, 0, 2] } else { &[0, 1, 2] };
                     let staged = tile_to_mma_shape(&atom, Shape::from(((mn, mma_k), 2, 4, 2)), Some(order));
                     let sw = staged.swizzle().unwrap_or(Swizzle::identity());
                     let outer = staged.outer();
@@ -412,17 +414,29 @@ fn decoded_descriptors_visit_the_swizzled_layouts_bytes() {
 fn non_canonical_tiles_are_refused() {
     let k_major = Layout::new((128, 16), (16, 1));
     // A K-major layout read as MN-major.
-    let e = umma_desc_fields(&k_major, OperandMajorMode::MN, UmmaLayoutType::Swizzle128B, 16, UmmaDescEncoding::Sm100)
-        .unwrap_err();
+    let e = umma_desc_fields(
+        &k_major,
+        MN_Major_Or_K_Major::MN_Major,
+        UmmaLayoutType::Swizzle128B,
+        16,
+        UmmaDescEncoding::Sm100,
+    )
+    .unwrap_err();
     assert!(e.contains("expected ((8,8,2),(8,2))"), "{e}");
     // Rows 32 bytes apart are not the 128-byte swizzle's.
-    let e = umma_desc_fields(&k_major, OperandMajorMode::K, UmmaLayoutType::Swizzle128B, 16, UmmaDescEncoding::Sm100)
-        .unwrap_err();
+    let e = umma_desc_fields(
+        &k_major,
+        MN_Major_Or_K_Major::K_Major,
+        UmmaLayoutType::Swizzle128B,
+        16,
+        UmmaDescEncoding::Sm100,
+    )
+    .unwrap_err();
     assert!(e.contains("expected ((8,16),(8,2)):((64,"), "{e}");
     // K-major tiles cover 32 bytes of K.
     let e = umma_desc_fields(
         &Layout::new((128, 32), (32, 1)),
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
         UmmaLayoutType::SwizzleNone,
         16,
         UmmaDescEncoding::Sm100,
@@ -431,7 +445,7 @@ fn non_canonical_tiles_are_refused() {
     assert!(e.contains("32 bytes of K"), "{e}");
     let e = umma_desc_fields(
         &Layout::new((128, 16), (64, 1)),
-        OperandMajorMode::K,
+        MN_Major_Or_K_Major::K_Major,
         UmmaLayoutType::Swizzle128BBase32B,
         16,
         UmmaDescEncoding::Sm100,
@@ -451,15 +465,15 @@ fn make_umma_smem_desc_in_a_kernel() {
         let staged = staged.clone();
         let tile = tile.clone();
         move || {
-            let out = param_tensor::<u64>("out", Layout::col_major((2,)));
+            let out = global_parameter_tensor::<u64>("out", Layout::col_major((2,)));
             let _pad = alloc_smem::<u8>(1024, 1024);
             let smem = alloc_smem::<F16>(staged.cosize(), 1024);
             let src = recast_ptr::<F16, F16>(&smem, Some(Swizzle::new(3, 4, 3)));
             let t = thread_idx().x;
             if_(t.eq(0), || {
-                out.store(0, make_umma_smem_desc(&src, &tile, OperandMajorMode::K, None));
+                out.store(0, make_umma_smem_desc(&src, &tile, MN_Major_Or_K_Major::K_Major, None));
                 // The second k-block: 32 bytes on.
-                out.store(1, make_umma_smem_desc(&src.offset(16), &tile, OperandMajorMode::K, None));
+                out.store(1, make_umma_smem_desc(&src.offset(16), &tile, MN_Major_Or_K_Major::K_Major, None));
             });
         }
     });
@@ -467,7 +481,8 @@ fn make_umma_smem_desc_in_a_kernel() {
     kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_or_else(|e| panic!("{e}"));
     let got = args[0].to_vec::<u64>();
     let fields =
-        umma_desc_fields(&tile, OperandMajorMode::K, UmmaLayoutType::Swizzle128B, 16, UmmaDescEncoding::Sm100).unwrap();
+        umma_desc_fields(&tile, MN_Major_Or_K_Major::K_Major, UmmaLayoutType::Swizzle128B, 16, UmmaDescEncoding::Sm100)
+            .unwrap();
     let start = kernel.ir().shared_memory_layout().starts.iter().flatten().copied().max().unwrap() as u32;
     assert_eq!(got[0], fields.with_start_address(start).encode(UmmaDescEncoding::Sm100));
     assert_eq!(got[1], fields.with_start_address(start + 32).encode(UmmaDescEncoding::Sm100));
@@ -478,14 +493,15 @@ fn make_umma_smem_desc_in_a_kernel() {
         drop(Kernel::builder("bad").build(|| {
             let smem = alloc_smem::<F16>(2048, 1024);
             let src = recast_ptr::<F16, F16>(&smem, Some(Swizzle::new(3, 3, 3)));
-            let _ = make_umma_smem_desc(&src, &Layout::new((128, 16), (64, 1)), OperandMajorMode::K, None);
+            let _ = make_umma_smem_desc(&src, &Layout::new((128, 16), (64, 1)), MN_Major_Or_K_Major::K_Major, None);
         }))
     });
     assert!(text.contains("none of UMMA's"), "{text}");
     let text = panic_text(|| {
         drop(Kernel::builder("next").build(|| {
             let smem = alloc_smem::<F16>(2048, 1024);
-            let _ = make_umma_smem_desc(&smem, &Layout::new((128, 16), (16, 1)), OperandMajorMode::K, Some(&smem));
+            let _ =
+                make_umma_smem_desc(&smem, &Layout::new((128, 16), (16, 1)), MN_Major_Or_K_Major::K_Major, Some(&smem));
         }))
     });
     assert!(text.contains("next_src"), "{text}");
@@ -508,14 +524,14 @@ fn sf_offset(mn: usize, k: usize, l: usize, (mn_total, k_total): (usize, usize),
 #[test]
 fn scale_factor_layouts() {
     for vec in [16, 32] {
-        let k = BlockScaledBasicChunk::new(vec, OperandMajorMode::K);
+        let k = BlockScaledBasicChunk::new(vec, MN_Major_Or_K_Major::K_Major);
         assert_eq!(k.layout().to_string(), format!("((32,4),({vec},4)):((16,4),(0,1))"));
-        let m = BlockScaledBasicChunk::new(vec, OperandMajorMode::MN);
+        let m = BlockScaledBasicChunk::new(vec, MN_Major_Or_K_Major::MN_Major);
         assert_eq!(m.layout().to_string(), format!("(({vec},4),(32,4)):((0,1),(16,4))"));
         assert_eq!(k.layout().cosize(), 512);
-        let s = Sm103BlockScaledBasicChunk::new(vec, OperandMajorMode::K);
+        let s = Sm103BlockScaledBasicChunk::new(vec, MN_Major_Or_K_Major::K_Major);
         assert_eq!(s.layout().to_string(), format!("((8,4,4),({vec},4)):((16,128,4),(0,1))"));
-        let s = Sm103BlockScaledBasicChunk::new(vec, OperandMajorMode::MN);
+        let s = Sm103BlockScaledBasicChunk::new(vec, MN_Major_Or_K_Major::MN_Major);
         assert_eq!(s.layout().to_string(), format!("(({vec},4),(8,4,4)):((0,1),(16,128,4))"));
 
         let (mn_total, k_total, l_total) = (256, 8 * vec, 2);

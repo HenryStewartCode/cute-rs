@@ -58,8 +58,8 @@ fn tc_fields() -> Tcgen05SmemDescFields {
 
 fn descriptor_kernel(arch: Arch) -> Kernel {
     Kernel::builder("prims_descriptors").block_dim([32, 1, 1]).target(arch).build(|| {
-        let out = param_tensor::<u64>("out", Layout::col_major((6,)));
-        let out32 = param_tensor::<i32>("out32", Layout::col_major((2,)));
+        let out = global_parameter_tensor::<u64>("out", Layout::col_major((6,)));
+        let out32 = global_parameter_tensor::<i32>("out32", Layout::col_major((2,)));
         let _pad = alloc_smem::<u8>(1024, 1024);
         let smem = alloc_smem::<F16>(4096, 1024);
         let t = thread_idx().x;
@@ -79,9 +79,9 @@ fn descriptor_kernel(arch: Arch) -> Kernel {
                 DType::F16,
                 DType::F32,
                 (128, 256),
-                cpasync::CtaGroup::ONE,
-                OperandMajorMode::K,
-                OperandMajorMode::K,
+                cpasync::MmaNumberOfBlocksInvolved::ONE,
+                MN_Major_Or_K_Major::K_Major,
+                MN_Major_Or_K_Major::K_Major,
             )
             .unwrap();
             out.store(5, i.value().to::<u64>());
@@ -205,9 +205,9 @@ fn swizzle_kernel(count: Option<usize>, copy_raw: bool) -> Kernel {
         Some(c) => format!("swizzled_x{c}"),
     };
     Kernel::builder(name).block_dim([threads as u32, 1, 1]).build(move || {
-        let src = param_tensor::<F16>("src", Layout::col_major((N,)));
-        let raw = param_tensor::<F16>("raw", Layout::col_major((N,)));
-        let dst = param_tensor::<F16>("dst", Layout::col_major((N,)));
+        let src = global_parameter_tensor::<F16>("src", Layout::col_major((N,)));
+        let raw = global_parameter_tensor::<F16>("raw", Layout::col_major((N,)));
+        let dst = global_parameter_tensor::<F16>("dst", Layout::col_major((N,)));
         let smem = alloc_smem::<F16>(N, 1024);
         let plain = make_tensor(&smem, Layout::col_major((N,)));
         let sw = ByteSwizzle::S128B;

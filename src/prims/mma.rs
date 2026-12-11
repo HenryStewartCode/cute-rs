@@ -45,7 +45,7 @@ use super::descriptors::{
 use crate::builder;
 use crate::ir::{DType, Op, SpBlockScaledMmaKind, UmmaDataKind, UmmaKind, UmmaPrims, UmmaScale, ValueId};
 use crate::layout::Layout;
-use crate::nvgpu::cpasync::CtaGroup;
+use crate::nvgpu::cpasync::MmaNumberOfBlocksInvolved;
 use crate::tensor::{AddressSpace, Ptr};
 use crate::value::{IntoValue, Numeric, Value};
 
@@ -301,7 +301,7 @@ fn decode(
     what: &str,
     kind: UmmaDataKind,
     bits: Bits<u32>,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     a_tmem: bool,
     sparse: bool,
     scale: Option<(Tcgen05MmaScaleVec, usize)>,
@@ -374,7 +374,7 @@ fn decode(
                             acc,
                             trans_a: ta,
                             trans_b: tb,
-                            two_cta: cta_group == CtaGroup::TWO,
+                            two_cta: cta_group == MmaNumberOfBlocksInvolved::TWO,
                             a_tmem,
                             scale: scale.map(|(_, vec)| UmmaScale { sf, vec: vec as u32, k96: false }),
                             sparse,
@@ -454,7 +454,7 @@ fn issue(
 #[track_caller]
 pub fn tcgen05_mma(
     mma_kind: Tcgen05MmaKind,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     d: impl Into<TmemOperand>,
     a: impl Into<MmaOperandA>,
     b: impl Into<SmemDescOperand>,
@@ -587,8 +587,16 @@ fn ws_common(
     options: Tcgen05MmaWsOptions,
 ) {
     let a_tmem = matches!(a, MmaOperandA::Tmem(_));
-    let kind =
-        decode(what, mma_kind.data_kind(), idesc.0, CtaGroup::ONE, a_tmem, meta.is_some(), None, ws_prims(&options));
+    let kind = decode(
+        what,
+        mma_kind.data_kind(),
+        idesc.0,
+        MmaNumberOfBlocksInvolved::ONE,
+        a_tmem,
+        meta.is_some(),
+        None,
+        ws_prims(&options),
+    );
     let zcm = options.col_b_zero_mask.map(|v| v.checked());
     issue(
         what,
@@ -620,7 +628,7 @@ fn ws_common(
 #[track_caller]
 pub fn tcgen05_mma_sp_block_scale(
     mma_kind: Tcgen05MmaKind,
-    cta_group: CtaGroup,
+    cta_group: MmaNumberOfBlocksInvolved,
     d: impl Into<TmemOperand>,
     a: impl Into<MmaOperandA>,
     b: impl Into<SmemDescOperand>,

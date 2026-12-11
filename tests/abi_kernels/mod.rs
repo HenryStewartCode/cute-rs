@@ -34,8 +34,8 @@ pub const STRUCT_C: i64 = -(1 << 40) - 7;
 pub fn struct_kernel() -> Kernel {
     Kernel::builder("byval_struct").block_dim([32, 1, 1]).build(|| {
         let s = param_struct("s", &struct_layout());
-        let ints = param_tensor::<i64>("ints", Layout::col_major((3,)));
-        let floats = param_tensor::<f64>("floats", Layout::col_major((2,)));
+        let ints = global_parameter_tensor::<i64>("ints", Layout::col_major((3,)));
+        let floats = global_parameter_tensor::<f64>("floats", Layout::col_major((2,)));
         if_(thread_idx().x.eq(0), || {
             ints.store(0, s.field::<i8>("a").to::<i64>());
             ints.store(1, s.field::<i32>("b").to::<i64>());
@@ -73,7 +73,7 @@ pub fn check_struct(args: &[KernelArg]) {
 pub fn grid_constant_kernel() -> Kernel {
     Kernel::builder("grid_constant_desc").block_dim([32, 1, 1]).build(|| {
         let desc = param_bytes("desc", 128, 64, true);
-        let out = param_tensor::<u64>("out", Layout::col_major((2,)));
+        let out = global_parameter_tensor::<u64>("out", Layout::col_major((2,)));
         if_(thread_idx().x.eq(0), || {
             out.store(0, desc.load::<u64>(0));
             out.store(1, desc.load::<u64>(120));
@@ -85,9 +85,9 @@ pub fn grid_constant_kernel() -> Kernel {
 /// and thread 0 bumps `run_count`, which persists across launches, and reports it in `seen`.
 pub fn globals_kernel() -> Kernel {
     Kernel::builder("scale_kernel").block_dim([4, 1, 1]).build(|| {
-        let inp = param_tensor::<f32>("inp", Layout::col_major((4,)));
-        let out = param_tensor::<f32>("out", Layout::col_major((4,)));
-        let seen = param_tensor::<i32>("seen", Layout::col_major((1,)));
+        let inp = global_parameter_tensor::<f32>("inp", Layout::col_major((4,)));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major((4,)));
+        let seen = global_parameter_tensor::<i32>("seen", Layout::col_major((1,)));
         let gamma = module_global::<f32>(Some("gamma"), 4, AddressSpace::Cmem, Some(&[1.0, 1.5, 2.0, 2.5]), false);
         let run_count = module_global::<i32>(Some("run_count"), 1, AddressSpace::Gmem, None, false);
         let i = thread_idx().x;
@@ -106,7 +106,7 @@ pub fn globals_args() -> Vec<KernelArg> {
 /// A read-only global (an LLVM constant) added to the input.
 pub fn readonly_kernel() -> Kernel {
     Kernel::builder("readonly_global").block_dim([4, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((4,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((4,)));
         let offset = module_global::<i32>(Some("offset"), 4, AddressSpace::Gmem, Some(&[10, 20, 30, 40]), true);
         let i = thread_idx().x;
         out.store(i, offset.load(i) + i);
@@ -118,7 +118,7 @@ pub fn readonly_kernel() -> Kernel {
 /// dynamic shared memory reported in `out`.
 pub fn static_smem_kernel() -> Kernel {
     Kernel::builder("kernel_static").build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((1,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((1,)));
         let values = make_smem_tensor_aligned::<f32>(Layout::col_major((64,)), 4);
         let counter = make_smem_tensor_aligned::<i32>(Layout::col_major((1,)), 4);
         let flag = make_smem_tensor_aligned::<i8>(Layout::col_major((1,)), 1);
@@ -143,7 +143,7 @@ pub const REGION_START: u32 = 160;
 /// (`dynamic_smem_size`: the launch's dynamic shared memory less the buffer in front).
 pub fn region_kernel() -> Kernel {
     Kernel::builder("region_kernel").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((65,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((65,)));
         let fixed = make_smem_tensor_aligned::<f32>(Layout::col_major((40,)), 16);
         let region = get_dyn_smem::<i32>(Some(16));
         let i = thread_idx().x;
@@ -160,11 +160,11 @@ pub fn region_kernel() -> Kernel {
 /// barrier between the phases (or without one, `racy`).
 pub fn overlay_kernel(racy: bool) -> Kernel {
     Kernel::builder(if racy { "overlay_racy" } else { "overlay" }).block_dim([64, 1, 1]).build(|| {
-        let out_f = param_tensor::<f32>("out_f", Layout::col_major((64,)));
-        let out_i = param_tensor::<i32>("out_i", Layout::col_major((32,)));
+        let out_f = global_parameter_tensor::<f32>("out_f", Layout::col_major((64,)));
+        let out_i = global_parameter_tensor::<i32>("out_i", Layout::col_major((32,)));
         let (a, b) = smem_overlay(
-            || make_smem_tensor::<f32>(Layout::col_major((64,))),
-            || make_smem_tensor::<i32>(Layout::col_major((32,))),
+            || make_shared_memory_tensor::<f32>(Layout::col_major((64,))),
+            || make_shared_memory_tensor::<i32>(Layout::col_major((32,))),
         );
         let i = thread_idx().x;
         a.store(i, i.to::<f32>());
@@ -183,7 +183,7 @@ pub fn overlay_kernel(racy: bool) -> Kernel {
 /// cluster size, along x.
 pub fn cluster_kernel() -> Kernel {
     Kernel::builder("cluster_shapes").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((24,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((24,)));
         let b = block_idx().x;
         if_(thread_idx().x.eq(0), || {
             out.store(b * 3, cluster_idx().x);
@@ -204,7 +204,7 @@ pub fn bounds_kernel(max_threads: Option<[u32; 3]>, min_blocks: Option<u32>) -> 
         options = options.min_blocks_per_sm(n);
     }
     options.build(|| {
-        let out = param_tensor::<i32>("out", Layout::col_major((128,)));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major((128,)));
         let i = thread_idx().x;
         out.store(i, i * 2);
     })

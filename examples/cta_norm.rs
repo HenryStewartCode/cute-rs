@@ -141,26 +141,26 @@ where
     let name =
         format!("cta_{}norm_{}_n{n}_t{threads}", if norm == Norm::Layer { "layer" } else { "rms" }, T::DTYPE.mlir());
     Kernel::builder(&name).block_dim([threads as u32, 1, 1]).build(|| {
-        let mx = param_tensor::<T>("x", Layout::row_major((M, n)));
-        let mw = param_tensor::<T>("weight", Layout::col_major(n));
-        let mb = (norm == Norm::Layer).then(|| param_tensor::<T>("bias", Layout::col_major(n)));
-        let my = param_tensor::<T>("y", Layout::row_major((M, n)));
+        let mx = global_parameter_tensor::<T>("x", Layout::row_major((M, n)));
+        let mw = global_parameter_tensor::<T>("weight", Layout::col_major(n));
+        let mb = (norm == Norm::Layer).then(|| global_parameter_tensor::<T>("bias", Layout::col_major(n)));
+        let my = global_parameter_tensor::<T>("y", Layout::row_major((M, n)));
         let tidx = thread_idx().x;
         let bidx = block_idx().x;
 
         let atom = make_copy_atom::<T>(CopyOp::Universal { bits: 128 });
         let tiled_copy = make_tiled_copy_tv(&atom, &Layout::col_major(threads), &Layout::col_major(ELEMS_PER_THREAD));
-        let thr_copy = tiled_copy.get_slice(tidx);
+        let thr_copy = tiled_copy.copy_thread_view(tidx);
 
         let gy = local_tile(&my, (1, n), (bidx, 0)).slice((0, ..));
         let gx = local_tile(&mx, (1, n), (bidx, 0)).slice((0, ..));
-        let tygy = thr_copy.partition_s(&gy);
+        let tygy = thr_copy.create_source_view_for_thread(&gy);
         let chunks = size(&tygy, &[1]).as_static().expect("a static row");
         let pred: Vec<Boolean> =
             (0..chunks).map(|i| ((tidx + (i * threads) as i32) * ELEMS_PER_THREAD as i32).lt(n as i32)).collect();
-        let txgx = thr_copy.partition_s(&gx);
-        let twgw = thr_copy.partition_s(&mw);
-        let tbgb = mb.as_ref().map(|b| thr_copy.partition_s(b));
+        let txgx = thr_copy.create_source_view_for_thread(&gx);
+        let twgw = thr_copy.create_source_view_for_thread(&mw);
+        let tbgb = mb.as_ref().map(|b| thr_copy.create_source_view_for_thread(b));
 
         // The fragments, zero where a chunk's predicate is off (CuTe DSL fills
         // x's with 0 and copies each chunk under `if pred[i]`; a register
@@ -181,7 +181,7 @@ where
             }
         }
 
-        let acc = make_smem_tensor::<f32>(Layout::col_major(warps + 1));
+        let acc = make_shared_memory_tensor::<f32>(Layout::col_major(warps + 1));
         let per_chunk = size(&txrx, &[0]).as_static().expect("static");
         let xs: Vec<Vec<Float32>> =
             (0..chunks).map(|i| (0..per_chunk).map(|k| txrx.slice((.., i)).load(k).to::<f32>()).collect()).collect();

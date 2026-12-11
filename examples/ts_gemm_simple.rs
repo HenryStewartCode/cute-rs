@@ -72,7 +72,7 @@ use cute_rs::prims::{
     Tcgen05SmemSwizzle,
 };
 use cute_rs::task_scheduling::*;
-use cute_rs::tcgen05::{self, CtaGroup, Ld32x32bOp, Repetition, SmemLayoutAtomKind};
+use cute_rs::tcgen05::{self, Ld32x32bOp, MmaNumberOfBlocksInvolved, MmaSharedMemoryLayoutPattern, Repetition};
 
 /// The per-instruction tcgen05 MMA shape (`mma_inst_shape_mnk`).
 pub const MMA_INST_SHAPE_MNK: (usize, usize, usize) = (128, 256, 16);
@@ -100,7 +100,7 @@ pub const MNK: (usize, usize, usize) = (256, 512, 256);
 /// The swizzled K-major shared-memory layout of one stage of an `(mn, 64)`
 /// operand tile: 8-row atoms of 1024 bytes, rows of 128 bytes.
 fn smem_layout<T: Numeric>(mn: usize) -> ComposedLayout {
-    let atom = tcgen05::make_smem_layout_atom::<T>(SmemLayoutAtomKind::K_SW128);
+    let atom = tcgen05::make_smem_layout_atom::<T>(MmaSharedMemoryLayoutPattern::K_SW128);
     tile_to_shape_swizzled(&atom, (mn, MMA_TILER_MNK.2))
 }
 
@@ -294,9 +294,9 @@ pub fn build<T: IoDtype>(m: usize, n: usize, k: usize, iket: Option<IketOptions>
             T::DTYPE,
             DType::F32,
             (MMA_INST_SHAPE_MNK.0 as u32, MMA_INST_SHAPE_MNK.1 as u32),
-            CtaGroup::ONE,
-            OperandMajorMode::K,
-            OperandMajorMode::K,
+            MmaNumberOfBlocksInvolved::ONE,
+            MN_Major_Or_K_Major::K_Major,
+            MN_Major_Or_K_Major::K_Major,
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let tmem_base: Cell<Ptr<f32>> = Rc::default();
@@ -358,7 +358,7 @@ pub fn build<T: IoDtype>(m: usize, n: usize, k: usize, iket: Option<IketOptions>
                         if_(prims::elect_sync(u32::MAX), || {
                             prims::tcgen05_mma(
                                 Tcgen05MmaKind::F16,
-                                CtaGroup::ONE,
+                                MmaNumberOfBlocksInvolved::ONE,
                                 &d,
                                 desc_a,
                                 desc_b,

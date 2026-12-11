@@ -16,14 +16,14 @@ fn panic_text(f: impl FnOnce()) -> String {
 
 #[test]
 fn operand_major_modes() {
-    assert_eq!("k".parse::<OperandMajorMode>(), Ok(OperandMajorMode::K));
-    assert_eq!("Mn".parse::<OperandMajorMode>(), Ok(OperandMajorMode::MN));
-    assert!("m".parse::<OperandMajorMode>().is_err());
-    assert_eq!(OperandMajorMode::K.to_string(), "OperandMajorMode.K");
+    assert_eq!("k".parse::<MN_Major_Or_K_Major>(), Ok(MN_Major_Or_K_Major::K_Major));
+    assert_eq!("Mn".parse::<MN_Major_Or_K_Major>(), Ok(MN_Major_Or_K_Major::MN_Major));
+    assert!("m".parse::<MN_Major_Or_K_Major>().is_err());
+    assert_eq!(MN_Major_Or_K_Major::K_Major.to_string(), "OperandMajorMode.K");
     assert_eq!("n".parse::<OutputMajorMode>(), Ok(OutputMajorMode::N));
     assert_eq!(OutputMajorMode::M.to_string(), "OutputMajorMode.M");
     // warpgroup's (deprecated) name is the same type.
-    let _: cute_rs::warpgroup::OperandMajorMode = cute_rs::nvgpu::OperandMajorMode::MN;
+    let _: cute_rs::warpgroup::MN_Major_Or_K_Major = cute_rs::nvgpu::MN_Major_Or_K_Major::MN_Major;
 }
 
 /// Every atom kind for every element width: `(c,8):(1,c)` (MN) or
@@ -115,7 +115,7 @@ fn atoms_for_every_width() {
     assert_eq!(make_smem_layout_atom::<f32>(K_SW64), make_smem_layout_atom_dtype(K_SW64, DType::TF32));
     assert_eq!(make_smem_layout_atom::<F8E5M2>(MN_SW32), make_smem_layout_atom_dtype(MN_SW32, DType::F8E4M3FN));
     assert_eq!(MN_SW128.byte_swizzle(), make_swizzle(3, 4, 3));
-    assert_eq!(K_INTER.major_mode(), OperandMajorMode::K);
+    assert_eq!(K_INTER.major_mode(), MN_Major_Or_K_Major::K_Major);
 }
 
 #[test]
@@ -137,15 +137,23 @@ fn atoms_refuse_widths_that_do_not_fit() {
 /// `((8,m),(T,2^B k)):((wT..,SBO),(1,T))`, written here as row `mn % 8` at
 /// `w` elements, groups of 8 rows at `sbo`, and `k < w` contiguous;
 /// MN-major: `((T,2^B,m),(8,k)):((1,T,LBO),(w,SBO))`.
-fn canonical_bytes(major: OperandMajorMode, b: u32, bits: usize, mn: usize, k: usize, lbo: usize, sbo: usize) -> usize {
+fn canonical_bytes(
+    major: MN_Major_Or_K_Major,
+    b: u32,
+    bits: usize,
+    mn: usize,
+    k: usize,
+    lbo: usize,
+    sbo: usize,
+) -> usize {
     let t = 128 / bits;
     let w = (1 << b) * t;
     let elems = match major {
-        OperandMajorMode::K => {
+        MN_Major_Or_K_Major::K_Major => {
             assert!(k < w);
             (mn % 8) * w + (mn / 8) * sbo + k
         }
-        OperandMajorMode::MN => (mn % w) + (mn / w) * lbo + (k % 8) * w + (k / 8) * sbo,
+        MN_Major_Or_K_Major::MN_Major => (mn % w) + (mn / w) * lbo + (k % 8) * w + (k / 8) * sbo,
     };
     make_swizzle(b, 4, 3).apply(elems * bits / 8)
 }
@@ -172,7 +180,7 @@ fn tiled_atoms_are_canonical_wgmma_layouts() {
             for k in 0..w {
                 let ours = tile.call(m + 128 * k) * bytes;
                 // SBO: 8 rows of `w` elements, 1024 bytes for SW128.
-                let want = canonical_bytes(OperandMajorMode::K, b, dtype.bits(), m, k, 0, 8 * w);
+                let want = canonical_bytes(MN_Major_Or_K_Major::K_Major, b, dtype.bits(), m, k, 0, 8 * w);
                 assert_eq!(ours, want, "{kind:?} {dtype:?} at ({m},{k})");
             }
         }
@@ -191,7 +199,7 @@ fn tiled_atoms_are_canonical_wgmma_layouts() {
         for m in 0..128 {
             for k in 0..64 {
                 let ours = tile.call(m + 128 * k) * bytes;
-                assert_eq!(ours, canonical_bytes(OperandMajorMode::MN, b, dtype.bits(), m, k, lbo, sbo));
+                assert_eq!(ours, canonical_bytes(MN_Major_Or_K_Major::MN_Major, b, dtype.bits(), m, k, lbo, sbo));
             }
         }
     }
@@ -201,8 +209,8 @@ fn tiled_atoms_are_canonical_wgmma_layouts() {
 fn layout_enum() {
     use LayoutEnum::*;
     assert_eq!(ROW_MAJOR.value(), "row_major");
-    assert_eq!(ROW_MAJOR.mma_major_mode(), OperandMajorMode::K);
-    assert_eq!(COL_MAJOR.sm90_mma_major_mode(), OperandMajorMode::MN);
+    assert_eq!(ROW_MAJOR.mma_major_mode(), MN_Major_Or_K_Major::K_Major);
+    assert_eq!(COL_MAJOR.sm90_mma_major_mode(), MN_Major_Or_K_Major::MN_Major);
     assert!(ROW_MAJOR.is_k_major_a() && ROW_MAJOR.is_k_major_b() && ROW_MAJOR.is_n_major_c());
     assert!(!ROW_MAJOR.is_m_major_a() && !ROW_MAJOR.is_n_major_b() && !ROW_MAJOR.is_m_major_c());
     assert!(COL_MAJOR.is_m_major_a() && COL_MAJOR.is_n_major_b() && COL_MAJOR.is_m_major_c());
@@ -212,8 +220,8 @@ fn layout_enum() {
     // A batched (M, K, L) layout: the first entry of the leading dimension.
     assert_eq!(LayoutEnum::from_layout(&make_layout(((4, 2), 8, 3), ((8, 32), 1, 64))), ROW_MAJOR);
     let _ = Kernel::builder("layout_enum").block_dim([32, 1, 1]).build(|| {
-        let a = param_tensor::<F16>("a", Layout::row_major((128, 64)));
-        let b = param_tensor::<F16>("b", Layout::col_major((128, 64)));
+        let a = global_parameter_tensor::<F16>("a", Layout::row_major((128, 64)));
+        let b = global_parameter_tensor::<F16>("b", Layout::col_major((128, 64)));
         assert_eq!(LayoutEnum::from_tensor(&a), ROW_MAJOR);
         assert_eq!(LayoutEnum::from_tensor(&b), COL_MAJOR);
     });

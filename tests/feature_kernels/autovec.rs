@@ -33,8 +33,8 @@ fn check_bumped(name: &str, x: &[f32], y: &[f32], at: impl Iterator<Item = usize
 pub fn autovec_row_major() -> Case {
     let kernel = Kernel::builder("autovec_row_major").block_dim([THREADS as u32, 1, 1]).build(|| {
         let shape = (THREADS * AUTOVEC_ROWS, AUTOVEC_COLS);
-        let x = param_tensor::<f32>("x", Layout::row_major(shape));
-        let y = param_tensor::<f32>("y", Layout::row_major(shape));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major(shape));
+        let y = global_parameter_tensor::<f32>("y", Layout::row_major(shape));
         let t = thread_idx().x;
         let tile = |g: &Tensor<f32>| local_tile(g, (AUTOVEC_ROWS, AUTOVEC_COLS), (t, 0));
         let frag = make_fragment_like::<f32, f32>(&tile(&x));
@@ -58,8 +58,8 @@ pub fn autovec_runtime_stride() -> Case {
     let kernel = Kernel::builder("autovec_runtime_stride").block_dim([ROWS as u32, 1, 1]).build(|| {
         let k = param_extent("k", 8);
         let layout = Layout::with_strides((ROWS * ROWS, AUTOVEC_COLS), (k, 1));
-        let x = param_tensor::<f32>("x", layout.clone());
-        let y = param_tensor::<f32>("y", layout);
+        let x = global_parameter_tensor::<f32>("x", layout.clone());
+        let y = global_parameter_tensor::<f32>("y", layout);
         let t = thread_idx().x;
         let tile = |g: &Tensor<f32>| local_tile(g, (ROWS, AUTOVEC_COLS), (t, 0));
         let frag = make_fragment_like::<f32, f32>(&tile(&x));
@@ -87,9 +87,10 @@ pub const SWIZZLED_COLS: usize = 32;
 pub fn autovec_swizzled() -> Case {
     let kernel = Kernel::builder("autovec_swizzled").block_dim([THREADS as u32, 1, 1]).build(|| {
         let shape = (THREADS, SWIZZLED_COLS);
-        let x = param_tensor::<f32>("x", Layout::row_major(shape));
-        let y = param_tensor::<f32>("y", Layout::row_major(shape));
-        let smem = make_smem_tensor::<f32>(make_composed_layout(make_swizzle(3, 2, 3), 0, Layout::row_major(shape)));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major(shape));
+        let y = global_parameter_tensor::<f32>("y", Layout::row_major(shape));
+        let smem =
+            make_shared_memory_tensor::<f32>(make_composed_layout(make_swizzle(3, 2, 3), 0, Layout::row_major(shape)));
         let t = thread_idx().x;
         // Fill the tile column by column, so that a thread writes other rows.
         for c in 0..SWIZZLED_COLS {
@@ -116,8 +117,8 @@ pub fn autovec_swizzled() -> Case {
 pub fn autovec_evict() -> Case {
     let kernel = Kernel::builder("autovec_evict").block_dim([THREADS as u32, 1, 1]).build(|| {
         let shape = (THREADS * AUTOVEC_ROWS, AUTOVEC_COLS);
-        let x = param_tensor::<f32>("x", Layout::row_major(shape));
-        let y = param_tensor::<f32>("y", Layout::row_major(shape));
+        let x = global_parameter_tensor::<f32>("x", Layout::row_major(shape));
+        let y = global_parameter_tensor::<f32>("y", Layout::row_major(shape));
         let t = thread_idx().x;
         let tile = |g: &Tensor<f32>| local_tile(g, (AUTOVEC_ROWS, AUTOVEC_COLS), (t, 0));
         let frag = make_fragment_like::<f32, f32>(&tile(&x));

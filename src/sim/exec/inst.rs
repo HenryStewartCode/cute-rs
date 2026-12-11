@@ -1933,7 +1933,7 @@ impl<'a> Machine<'a> {
 
     pub(super) fn mma(
         &mut self,
-        kind: MmaKind,
+        kind: PreHopperMmaKind,
         d: &[ValueId],
         a: &[ValueId],
         b: &[ValueId],
@@ -2052,7 +2052,7 @@ impl<'a> Machine<'a> {
 
 /// How the tensor cores of `model` sum an `mma.sync` of `kind`, or `None` for Float64 (and
 /// for [`MmaModel::Sequential`]), from the fits [`MmaModel`] describes.
-fn mma_rule(model: MmaModel, kind: MmaKind) -> Option<float::BlockSum> {
+fn mma_rule(model: MmaModel, kind: PreHopperMmaKind) -> Option<float::BlockSum> {
     let (ab, _, acc) = kind.dtypes();
     // A B200's `mma.sync` gives the H100's results.
     let hopper = matches!(model, MmaModel::Hopper | MmaModel::Blackwell);

@@ -120,7 +120,7 @@ pub fn get_num_tmem_alloc_cols(tmem_tensors: &[&dyn crate::memory::TmemColumns],
 use std::fmt;
 
 use crate::layout::Layout;
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::tensor::Tensor;
 
 /// The majorness of a GEMM operand or output as a matrix (CuTe DSL's
@@ -146,16 +146,16 @@ impl LayoutEnum {
     }
 
     /// The MMA operand major mode: `K` for row-major, `MN` for column-major.
-    pub fn mma_major_mode(self) -> OperandMajorMode {
+    pub fn mma_major_mode(self) -> MN_Major_Or_K_Major {
         match self {
-            LayoutEnum::ROW_MAJOR => OperandMajorMode::K,
-            LayoutEnum::COL_MAJOR => OperandMajorMode::MN,
+            LayoutEnum::ROW_MAJOR => MN_Major_Or_K_Major::K_Major,
+            LayoutEnum::COL_MAJOR => MN_Major_Or_K_Major::MN_Major,
         }
     }
 
     /// The SM90 (WGMMA) operand major mode, the same as
     /// [`mma_major_mode`](LayoutEnum::mma_major_mode).
-    pub fn sm90_mma_major_mode(self) -> OperandMajorMode {
+    pub fn sm90_mma_major_mode(self) -> MN_Major_Or_K_Major {
         self.mma_major_mode()
     }
 

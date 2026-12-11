@@ -66,11 +66,11 @@ fn load_one_tile(
 fn single_tile(name: &'static str, kind: SmemLayoutAtomKind) -> Case {
     const N: usize = 128;
     const B: usize = 64;
-    let k_major = kind.major_mode() == cute_rs::OperandMajorMode::K;
+    let k_major = kind.major_mode() == cute_rs::MN_Major_Or_K_Major::K_Major;
     let kernel = Kernel::builder(name).block_dim([THREADS as u32, 1, 1]).build(move || {
         let layout = if k_major { Layout::new((N, N), (N, 1)) } else { Layout::new((N, N), (1, N)) };
         let a = param_tensor_aligned::<F16>("a", layout.clone(), 16);
-        let out = param_tensor::<F16>("out", layout);
+        let out = global_parameter_tensor::<F16>("out", layout);
         let atom = make_smem_layout_atom::<F16>(kind);
         let smem = if k_major {
             tile_to_shape_swizzled(&atom, (B, B))
@@ -120,7 +120,7 @@ const EDGE_K: usize = 72;
 pub fn tma_edge_tiles() -> Case {
     let kernel = Kernel::builder("tma_edge_tiles").block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((EDGE_M, EDGE_K), (EDGE_K, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((128, 128), (128, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((128, 128), (128, 1)));
         let smem = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (64, 64));
         load_one_tile(&a, &out, &smem, (64, 64), 64, 64);
     });
@@ -143,7 +143,7 @@ pub fn tma_batched() -> Case {
     const L: usize = 3;
     let kernel = Kernel::builder("tma_batched").block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, 64, L), (64, 1, 64 * 64)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((64, 64, L), (64, 1, 64 * 64)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, 64, L), (64, 1, 64 * 64)));
         let smem = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW64), (64, 64));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
         let (atom, tma_tensor) = cpasync::make_tiled_tma_atom(g2s, &a, smem.clone(), (64, 64), 1).into();
@@ -188,7 +188,7 @@ pub fn tma_runtime_extents() -> Case {
         let k = param_extent("k", 1);
         let ld = param_extent("ld", 8);
         let a = param_tensor_aligned::<F16>("a", Layout::new((m, k), (ld, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((16, 16), (16, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((16, 16), (16, 1)));
         let smem = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW32), (16, 16));
         load_one_tile(&a, &out, &smem, (16, 16), 16, 16);
     });
@@ -222,8 +222,8 @@ const LOOP_K: usize = 512;
 pub fn tma_k_loop() -> Case {
     let kernel = Kernel::builder("tma_k_loop").block_dim([64, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((64, LOOP_K), (LOOP_K, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((64, LOOP_K), (LOOP_K, 1)));
-        let sums = param_tensor::<f32>("sums", Layout::col_major(32));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((64, LOOP_K), (LOOP_K, 1)));
+        let sums = global_parameter_tensor::<f32>("sums", Layout::col_major(32));
         let atom_layout = make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128);
         let staged = tile_to_shape_swizzled(&atom_layout, (64, 64, 2));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
@@ -307,7 +307,7 @@ const STAGED_K: usize = 256;
 pub fn tma_unrolled_stages() -> Case {
     let kernel = Kernel::builder("tma_unrolled_stages").block_dim([THREADS as u32, 1, 1]).build(|| {
         let a = param_tensor_aligned::<F16>("a", Layout::new((128, STAGED_K), (STAGED_K, 1)), 16);
-        let out = param_tensor::<F16>("out", Layout::new((128, STAGED_K), (STAGED_K, 1)));
+        let out = global_parameter_tensor::<F16>("out", Layout::new((128, STAGED_K), (STAGED_K, 1)));
         let staged = tile_to_shape_swizzled(&make_smem_layout_atom::<F16>(SmemLayoutAtomKind::K_SW128), (128, 64, 4));
         let g2s = cpasync::CopyBulkTensorTileG2SOp::default();
         let (atom, tma_tensor) = cpasync::make_tiled_tma_atom(g2s, &a, staged.clone(), (128, 64), 1).into();

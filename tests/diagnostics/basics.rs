@@ -19,8 +19,8 @@ fn missing_cp_async_wait() {
 /// Warp 0 writes shared memory and warp 1 reads it.
 fn producer_consumer(barrier: bool) -> Kernel {
     Kernel::builder("producer_consumer").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(64));
-        let smem = make_smem_tensor::<f32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major(32));
         let t = thread_idx().x;
         if_(t.lt(32), || smem.store(t, t.to::<f32>()));
         if barrier {
@@ -50,8 +50,8 @@ fn read_after_write_race() {
 #[test]
 fn write_after_read_race() {
     let kernel = Kernel::builder("war").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(64));
-        let smem = make_smem_tensor::<f32>(Layout::col_major(64));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(64));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major(64));
         let t = thread_idx().x;
         smem.store(t, 1.0f32);
         sync_threads();
@@ -67,8 +67,8 @@ fn write_after_read_race() {
 #[test]
 fn uninitialised_shared_memory() {
     let kernel = Kernel::builder("uninit").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<f32>("out", Layout::col_major(32));
-        let smem = make_smem_tensor::<f32>(Layout::col_major(32));
+        let out = global_parameter_tensor::<f32>("out", Layout::col_major(32));
+        let smem = make_shared_memory_tensor::<f32>(Layout::col_major(32));
         out.store(thread_idx().x, smem.load(thread_idx().x));
     });
     let e = simulate_err(&kernel, 32, &mut [KernelArg::f32(vec![0.0; 32])]);
@@ -78,7 +78,7 @@ fn uninitialised_shared_memory() {
 #[test]
 fn out_of_bounds_global_access() {
     let kernel = Kernel::build("oob", || {
-        let x = param_tensor::<f32>("x", Layout::col_major(32));
+        let x = global_parameter_tensor::<f32>("x", Layout::col_major(32));
         let t = thread_idx().x;
         x.store(t + 1, 0.0f32);
     });
@@ -100,7 +100,7 @@ fn barrier_in_divergent_code() {
 #[test]
 fn integer_division_by_zero() {
     let kernel = Kernel::build("div0", || {
-        let out = param_tensor::<i32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
         let t = thread_idx().x;
         out.store(t, 100 / (t - 3));
     });
@@ -119,7 +119,7 @@ fn wrong_launch_configuration() {
 #[test]
 fn wrong_arguments() {
     let kernel = Kernel::build("args", || {
-        param_tensor::<f32>("x", Layout::col_major(64));
+        global_parameter_tensor::<f32>("x", Layout::col_major(64));
     });
     let e =
         kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut [KernelArg::f32(vec![0.0; 10])]).unwrap_err();
@@ -132,7 +132,7 @@ fn wrong_arguments() {
 fn value_escaping_its_region_is_rejected() {
     let msg = build_panic(|| {
         Kernel::build("escape", || {
-            let out = param_tensor::<i32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<i32>("out", Layout::col_major(32));
             let t = thread_idx().x;
             let mut leaked = None;
             if_(t.lt(4), || leaked = Some(t * 2));
@@ -146,7 +146,7 @@ fn value_escaping_its_region_is_rejected() {
 fn unprovable_vector_alignment_is_rejected() {
     let msg = build_panic(|| {
         Kernel::build("misaligned", || {
-            let x = param_tensor::<f32>("x", Layout::col_major(128));
+            let x = global_parameter_tensor::<f32>("x", Layout::col_major(128));
             let frag = make_fragment::<f32>(4);
             let t = thread_idx().x;
             // Overlapping windows: thread t reads elements t..t+4, which is
@@ -162,7 +162,7 @@ fn unprovable_vector_alignment_is_rejected() {
 fn non_contiguous_vector_copy_is_rejected() {
     let msg = build_panic(|| {
         Kernel::build("strided", || {
-            let x = param_tensor::<f32>("x", Layout::new(4, 2));
+            let x = global_parameter_tensor::<f32>("x", Layout::new(4, 2));
             let frag = make_fragment::<f32>(4);
             copy(&make_copy_atom::<f32>(CopyOp::Universal { bits: 128 }), &x, &frag);
         });
@@ -186,7 +186,7 @@ fn register_tensors_need_static_indices() {
 fn too_much_shared_memory() {
     let msg = build_panic(|| {
         Kernel::build("big_smem", || {
-            let s = make_smem_tensor::<f32>(Layout::col_major(128 * 1024));
+            let s = make_shared_memory_tensor::<f32>(Layout::col_major(128 * 1024));
             s.store(0, 0.0f32);
         });
     });
@@ -204,28 +204,37 @@ fn races_can_be_ignored() {
 /// combinations PTX does not have.
 #[test]
 fn warp_mma_constructors() {
-    assert_eq!(MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 16)).kind(), MmaKind::M16N8K16F32BF16);
-    assert_eq!(MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)).kind(), MmaKind::M16N8K8F32BF16);
-    assert_eq!(MmaF16BF16Op::new(DType::F16, DType::F16, (16, 8, 8)).kind(), MmaKind::M16N8K8F16F16);
-    assert_eq!(MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)).kind(), MmaKind::M16N8K16F32F16);
-    assert_eq!(MmaTF32Op::new((16, 8, 8)).kind(), MmaKind::M16N8K8Tf32);
-    assert_eq!(MmaTF32Op::new((16, 8, 4)).kind(), MmaKind::M16N8K4Tf32);
-    assert_eq!(MmaOp::from(MmaTF32Op::new((16, 8, 4))), MmaOp::Sm80(MmaKind::M16N8K4Tf32));
+    assert_eq!(
+        PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 16)).kind(),
+        PreHopperMmaKind::M16N8K16F32BF16
+    );
+    assert_eq!(
+        PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 8)).kind(),
+        PreHopperMmaKind::M16N8K8F32BF16
+    );
+    assert_eq!(PreHopperMmaF16BF16Op::new(DType::F16, DType::F16, (16, 8, 8)).kind(), PreHopperMmaKind::M16N8K8F16F16);
+    assert_eq!(
+        PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 16)).kind(),
+        PreHopperMmaKind::M16N8K16F32F16
+    );
+    assert_eq!(MmaTF32Op::new((16, 8, 8)).kind(), PreHopperMmaKind::M16N8K8Tf32);
+    assert_eq!(MmaTF32Op::new((16, 8, 4)).kind(), PreHopperMmaKind::M16N8K4Tf32);
+    assert_eq!(MmaOp::from(MmaTF32Op::new((16, 8, 4))), MmaOp::Sm80_Pre_Hopper(PreHopperMmaKind::M16N8K4Tf32));
 
     let msg = build_panic(|| {
-        MmaF16BF16Op::new(DType::BF16, DType::F16, (16, 8, 16));
+        PreHopperMmaF16BF16Op::new(DType::BF16, DType::F16, (16, 8, 16));
     });
     assert!(msg.contains("'acc_dtype'") && msg.contains("BFloat16 operands") && msg.contains("Float32 only"), "{msg}");
     let msg = build_panic(|| {
-        MmaF16BF16Op::new(DType::F32, DType::F32, (16, 8, 16));
+        PreHopperMmaF16BF16Op::new(DType::F32, DType::F32, (16, 8, 16));
     });
     assert!(msg.contains("'ab_dtype'"), "{msg}");
     let msg = build_panic(|| {
-        MmaF16BF16Op::new(DType::F16, DType::F64, (16, 8, 16));
+        PreHopperMmaF16BF16Op::new(DType::F16, DType::F64, (16, 8, 16));
     });
     assert!(msg.contains("'acc_dtype'"), "{msg}");
     let msg = build_panic(|| {
-        MmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 32));
+        PreHopperMmaF16BF16Op::new(DType::F16, DType::F32, (16, 8, 32));
     });
     assert!(msg.contains("'shape_mnk'"), "{msg}");
     let msg = build_panic(|| {
@@ -239,9 +248,10 @@ fn warp_mma_constructors() {
 fn bf16_fragments_hold_bf16() {
     let msg = build_panic(|| {
         Kernel::builder("wrong_fragment").block_dim([32, 1, 1]).build(|| {
-            let a = param_tensor::<F16>("a", Layout::col_major((16, 16)));
-            let mma = make_tiled_mma(MmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 16)), Layout::col_major(1));
-            let _ = mma.get_slice(lane_idx()).partition_fragment_a::<F16, _>(&a);
+            let a = global_parameter_tensor::<F16>("a", Layout::col_major((16, 16)));
+            let mma =
+                make_tiled_mma(PreHopperMmaF16BF16Op::new(DType::BF16, DType::F32, (16, 8, 16)), Layout::col_major(1));
+            let _ = mma.create_mma_thread_view(lane_idx()).create_fragment_tensor_for_a::<F16, _>(&a);
         });
     });
     assert!(msg.contains("hold bf16, not f16"), "{msg}");

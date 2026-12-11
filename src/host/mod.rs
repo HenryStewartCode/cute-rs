@@ -42,7 +42,7 @@ pub use interop::{describe_dtype, dl_data_type, dtype_from_dl, dtype_from_torch_
 use crate::ir::DType;
 use crate::layout::{IntTuple, Layout};
 use crate::numeric::{NarrowRounding, decode, encode, tf32_rna_bits};
-use crate::nvgpu::OperandMajorMode;
+use crate::nvgpu::MN_Major_Or_K_Major;
 use crate::params::HostTensor as ParamTensor;
 use crate::sim::KernelArg;
 use crate::testing::ConvertError;
@@ -525,10 +525,10 @@ pub fn prepare_tensors_for_gemm(
 
 /// The majorness of a GEMM operand `(mn, k, l)` a layout has: [`OperandMajorMode::K`] when
 /// mode 1 has stride 1, `MN` when mode 0 does.
-pub fn operand_major_mode(layout: &Layout) -> Option<OperandMajorMode> {
+pub fn operand_major_mode(layout: &Layout) -> Option<MN_Major_Or_K_Major> {
     match get_leading_dim(&layout.static_shape().flat_leaves(), &layout.static_stride().flat_leaves())? {
-        0 => Some(OperandMajorMode::MN),
-        1 => Some(OperandMajorMode::K),
+        0 => Some(MN_Major_Or_K_Major::MN_Major),
+        1 => Some(MN_Major_Or_K_Major::K_Major),
         _ => None,
     }
 }

@@ -19,7 +19,7 @@ fn one_block(threads: u32) -> LaunchConfig {
 #[test]
 fn a_seed_replays_its_run() {
     let k = Kernel::builder("replay").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(4));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(4));
         let t = thread_idx().x;
         if_(lane_idx().eq(0), || {
             let old = atomic_add(&out.ptr(), 1u32);
@@ -48,7 +48,7 @@ fn a_seed_replays_its_run() {
 #[test]
 fn atomic_cas_race_is_schedule_dependent() {
     let k = Kernel::builder("cas_race").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(2));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(2));
         let me = warp_idx().to::<u32>() + 1u32;
         if_(lane_idx().eq(0), || {
             let old = atomic_cas(&out.ptr(), 0u32, me);
@@ -74,8 +74,8 @@ fn atomic_cas_race_is_schedule_dependent() {
 #[test]
 fn schedule_dependence_names_the_first_element_that_differs() {
     let k = Kernel::builder("cas_race_elem").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(3));
-        let lock = make_smem_tensor::<u32>(Layout::col_major(1));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(3));
+        let lock = make_shared_memory_tensor::<u32>(Layout::col_major(1));
         let me = warp_idx().to::<u32>() + 1u32;
         if_(thread_idx().x.eq(0), || {
             lock.store(0, 0u32);
@@ -113,9 +113,9 @@ fn a_failure_under_another_schedule_names_it() {
 /// aliasing (the README's three hand-offs that deadlocked on an SM89 GPU).
 fn no_back_pressure() -> Kernel {
     Kernel::builder("no_back_pressure").block_dim([64, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(3 * 32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(3 * 32));
         let bar = alloc_smem::<u64>(1, 8);
-        let data = make_smem_tensor::<u32>(Layout::col_major(3 * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(3 * 32));
         let lane = lane_idx();
         if_(thread_idx().x.eq(0), || mbarrier_init(&bar, 32));
         sync_threads();
@@ -159,10 +159,10 @@ fn phase_aliasing_is_reported() {
 /// completion shows the copies still in flight.
 fn polls_once(check_result: bool) -> Kernel {
     Kernel::builder("polls_once").block_dim([64, 1, 1]).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(128));
-        let out = param_tensor::<u32>("out", Layout::col_major(128));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(128));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(128));
         let bar = alloc_smem::<u64>(1, 8);
-        let stage = make_smem_tensor::<u32>(Layout::col_major(128));
+        let stage = make_shared_memory_tensor::<u32>(Layout::col_major(128));
         let t = thread_idx().x;
         let lane = lane_idx();
         if_(t.eq(0), || mbarrier_init(&bar, 32));
@@ -170,8 +170,8 @@ fn polls_once(check_result: bool) -> Kernel {
         if_(warp_idx().eq(0), || {
             let atom = make_copy_atom::<u32>(CopyOp::CpAsync { bytes: 16, bypass_l1: true });
             let tiled = make_tiled_copy_tv(&atom, &Layout::col_major(32), &Layout::col_major(4));
-            let thr = tiled.get_slice(lane);
-            copy(&tiled, &thr.partition_s(&src), &thr.partition_d(&stage));
+            let thr = tiled.copy_thread_view(lane);
+            copy(&tiled, &thr.create_source_view_for_thread(&src), &thr.create_destination_view_for_thread(&stage));
             cp_async_mbarrier_arrive_noinc(&bar);
         });
         sync_threads();
@@ -232,9 +232,9 @@ fn premature_read_is_caught_only_by_random_completion() {
 fn a_lane_waits_for_lanes_of_its_own_warp() {
     for spin in [false, true] {
         let k = Kernel::builder("its_mbarrier").block_dim([32, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(32));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
             let bar = alloc_smem::<u64>(1, 8);
-            let data = make_smem_tensor::<u32>(Layout::col_major(32));
+            let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
             let lane = lane_idx();
             if_(lane.eq(0), || mbarrier_init(&bar, 31));
             sync_warp();
@@ -269,7 +269,7 @@ fn a_lane_waits_for_lanes_of_its_own_warp() {
 #[test]
 fn nested_divergence_with_waits_in_both_directions() {
     let k = Kernel::builder("its_nested").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let bars = alloc_smem::<u64>(2, 8);
         let (inner, outer) = (bars.clone(), bars.offset(1usize));
         let lane = lane_idx();
@@ -320,8 +320,8 @@ fn nested_divergence_with_waits_in_both_directions() {
 fn divergent_unaligned_arrivals_complete() {
     let build = |all: bool| {
         Kernel::builder("unaligned").block_dim([64, 1, 1]).build(move || {
-            let out = param_tensor::<u32>("out", Layout::col_major(32));
-            let data = make_smem_tensor::<u32>(Layout::col_major(32));
+            let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
+            let data = make_shared_memory_tensor::<u32>(Layout::col_major(32));
             let lane = lane_idx();
             if_else(
                 warp_idx().eq(0),
@@ -368,8 +368,8 @@ fn partial_unaligned_arrivals_do_not_outlive_their_block() {
 #[test]
 fn shuffle_rendezvous_across_groups() {
     let k = Kernel::builder("rendezvous").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let lane = lane_idx();
         let v = x.load(lane);
         let r = if_else_yield(lane.lt(16), || shuffle_sync_bfly(v, 16) + 100u32, || shuffle_sync_bfly(v, 16));
@@ -388,8 +388,8 @@ fn shuffle_rendezvous_across_groups() {
 #[test]
 fn rendezvous_keeps_each_branchs_operands() {
     let k = Kernel::builder("rendezvous_operands").block_dim([32, 1, 1]).build(|| {
-        let x = param_tensor::<u32>("x", Layout::col_major(32));
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let x = global_parameter_tensor::<u32>("x", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let lane = lane_idx();
         let a = x.load(lane);
         let b = a + 1000u32;
@@ -415,7 +415,7 @@ fn rendezvous_keeps_each_branchs_operands() {
 #[test]
 fn collective_after_lanes_leave_a_loop_is_reported() {
     let k = Kernel::builder("loop_vote").block_dim([32, 1, 1]).build(|| {
-        let out = param_tensor::<u32>("out", Layout::col_major(32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(32));
         let lane = lane_idx();
         for_range(0, lane + 1, 1, |i| out.store(lane, vote_ballot_sync(lane.eq(i))));
     });
@@ -429,14 +429,17 @@ fn collective_after_lanes_leave_a_loop_is_reported() {
 #[test]
 fn divergent_mma_sync_is_reported() {
     let k = Kernel::builder("divergent_mma").block_dim([32, 1, 1]).build(|| {
-        let d = param_tensor::<f32>("d", Layout::row_major((16, 8)));
-        let mma = make_tiled_mma(make_mma_atom(MmaOp::Sm80(MmaKind::M16N8K16F32F16)), Layout::col_major((1, 1, 1)));
-        let thr = mma.get_slice(lane_idx());
-        let a = make_smem_tensor::<F16>(Layout::row_major((16, 16)));
-        let b = make_smem_tensor::<F16>(Layout::col_major((8, 16)));
-        let fa = thr.partition_fragment_a::<F16, _>(&a);
-        let fb = thr.partition_fragment_b::<F16, _>(&b);
-        let acc = thr.partition_fragment_c::<f32, _>(&d);
+        let d = global_parameter_tensor::<f32>("d", Layout::row_major((16, 8)));
+        let mma = make_tiled_mma(
+            make_mma_atom(MmaOp::Sm80_Pre_Hopper(PreHopperMmaKind::M16N8K16F32F16)),
+            Layout::col_major((1, 1, 1)),
+        );
+        let thr = mma.create_mma_thread_view(lane_idx());
+        let a = make_shared_memory_tensor::<F16>(Layout::row_major((16, 16)));
+        let b = make_shared_memory_tensor::<F16>(Layout::col_major((8, 16)));
+        let fa = thr.create_fragment_tensor_for_a::<F16, _>(&a);
+        let fb = thr.create_fragment_tensor_for_b::<F16, _>(&b);
+        let acc = thr.create_fragment_c::<f32, _>(&d);
         fa.fill(F16::from_f32(1.0));
         fb.fill(F16::from_f32(1.0));
         acc.fill(0.0);
@@ -482,9 +485,9 @@ enum Mistake {
 fn pipeline(mistake: Mistake) -> Kernel {
     const STAGES: i32 = 2;
     Kernel::builder("pipeline").block_dim([64, 1, 1]).build(move || {
-        let src = param_tensor::<u32>("src", Layout::col_major(4 * 32));
-        let dst = param_tensor::<u32>("dst", Layout::col_major(4 * 32));
-        let buf = make_smem_tensor::<u32>(Layout::col_major(2 * 32));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(4 * 32));
+        let dst = global_parameter_tensor::<u32>("dst", Layout::col_major(4 * 32));
+        let buf = make_shared_memory_tensor::<u32>(Layout::col_major(2 * 32));
         let mbar = alloc_smem::<u64>(4, 8);
         let flag = alloc_smem::<u32>(1, 4);
         let (full, empty) = (|s: Int32| mbar.offset(s), |s: Int32| mbar.offset(s + STAGES));

@@ -24,13 +24,13 @@ pub const TOKEN_ITEMS: usize = 24;
 /// (producer true, producer false, consumer true, consumer false).
 pub fn token_kernel() -> Kernel {
     Kernel::builder("pipeline_tokens").block_dim([64, 1, 1]).target(Arch::Sm89).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(TOKEN_ITEMS * 32));
-        let sums = param_tensor::<u32>("sums", Layout::col_major(32));
-        let counts = param_tensor::<u32>("counts", Layout::col_major(4));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(TOKEN_ITEMS * 32));
+        let sums = global_parameter_tensor::<u32>("sums", Layout::col_major(32));
+        let counts = global_parameter_tensor::<u32>("counts", Layout::col_major(4));
         let lane = lane_idx();
         let warp = CooperativeGroup::new(Agent::Warp, 1);
         let pipeline = PipelineAsync::create(TOKEN_STAGES, warp, warp, PipelineAsyncOptions::default());
-        let data = make_smem_tensor::<u32>(Layout::col_major(TOKEN_STAGES * 32));
+        let data = make_shared_memory_tensor::<u32>(Layout::col_major(TOKEN_STAGES * 32));
         let (producer, consumer) = pipeline.make_participants();
         let items = TOKEN_ITEMS as i32;
         let zero = || Uint32::from(0u32);
@@ -109,7 +109,7 @@ pub const GENERIC_ITEMS: usize = 9;
 /// hand-off.
 pub fn generic_body<P: Pipeline>(pipeline: &P, src: &Tensor<u32>, out: &Tensor<u32>) {
     let lane = lane_idx();
-    let data = make_smem_tensor::<u32>(Layout::col_major(pipeline.num_stages() * 32));
+    let data = make_shared_memory_tensor::<u32>(Layout::col_major(pipeline.num_stages() * 32));
     let (producer, consumer) = pipeline.make_participants();
     let (mut p, _) = for_range_carry(0, GENERIC_ITEMS as i32, 1, (producer, consumer), |k, (mut p, mut c)| {
         let token = p.try_acquire();
@@ -130,8 +130,8 @@ pub fn generic_body<P: Pipeline>(pipeline: &P, src: &Tensor<u32>, out: &Tensor<u
 pub fn generic_kernel(empty: bool) -> Kernel {
     let name = if empty { "generic_pipeline_empty" } else { "generic_pipeline_async" };
     Kernel::builder(name).block_dim([32, 1, 1]).target(Arch::Sm89).build(|| {
-        let src = param_tensor::<u32>("src", Layout::col_major(GENERIC_ITEMS * 32));
-        let out = param_tensor::<u32>("out", Layout::col_major(GENERIC_ITEMS * 32));
+        let src = global_parameter_tensor::<u32>("src", Layout::col_major(GENERIC_ITEMS * 32));
+        let out = global_parameter_tensor::<u32>("out", Layout::col_major(GENERIC_ITEMS * 32));
         if empty {
             generic_body(&PipelineEmpty::create(), &src, &out);
         } else {

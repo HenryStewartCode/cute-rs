@@ -492,11 +492,11 @@ impl RawPipeline {
     }
 
     /// The CTA group of the UMMA side's commits.
-    fn cta_group(ops: &OperationTypes) -> crate::nvgpu::tcgen05::CtaGroup {
+    fn cta_group(ops: &OperationTypes) -> crate::nvgpu::tcgen05::MmaNumberOfBlocksInvolved {
         if ops.ops().iter().any(|&op| is_2sm(op)) {
-            crate::nvgpu::tcgen05::CtaGroup::TWO
+            crate::nvgpu::tcgen05::MmaNumberOfBlocksInvolved::TWO
         } else {
-            crate::nvgpu::tcgen05::CtaGroup::ONE
+            crate::nvgpu::tcgen05::MmaNumberOfBlocksInvolved::ONE
         }
     }
 

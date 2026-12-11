@@ -4,7 +4,7 @@
 use super::core::OperationType;
 use super::memory::auto_predicate;
 use crate::arch::{lane_idx, shuffle_sync_bfly};
-use crate::atom::copy::{CopyAtom, CopyOp, ThrCopy, autovec_plan};
+use crate::atom::copy::{CopyAtom, CopyOp, CopyThreadView, autovec_plan};
 use crate::builder;
 use crate::ir::MemSpace;
 use crate::layout::{IndexExpr, Layout, Tileable, Tiler, Tree, zipped_divide};
@@ -63,7 +63,7 @@ fn is_registers<T>(t: &Tensor<T>) -> bool {
 ///
 /// Every path predicates automatically, as [`copy`](super::copy) does.
 #[track_caller]
-pub fn partition_and_copy<T: Numeric>(thr_copy: &ThrCopy<T>, src: &Tensor<T>, dst: &Tensor<T>) {
+pub fn partition_and_copy<T: Numeric>(thr_copy: &CopyThreadView<T>, src: &Tensor<T>, dst: &Tensor<T>) {
     let _at = builder::LocationScope::new();
     let tiled = thr_copy.tiled_copy();
     let op = tiled.atom().op();
@@ -84,14 +84,14 @@ pub fn partition_and_copy<T: Numeric>(thr_copy: &ThrCopy<T>, src: &Tensor<T>, ds
     } else if is_registers(&src) {
         src.clone()
     } else {
-        thr_copy.partition_s(&src)
+        thr_copy.create_source_view_for_thread(&src)
     };
     let d = if is_registers(dst) && !tmem_ld {
         tiled.retile(dst)
     } else if is_registers(dst) {
         dst.clone()
     } else {
-        thr_copy.partition_d(dst)
+        thr_copy.create_destination_view_for_thread(dst)
     };
     let memory = |t: &Tensor<T>| matches!(t.memory_space(), Some(MemSpace::Shared | MemSpace::Global));
     let matrix = matches!(
