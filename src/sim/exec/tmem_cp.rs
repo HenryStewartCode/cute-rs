@@ -29,6 +29,7 @@
 //!   CTA issues it, and each CTA of the pair copies from its own shared
 //!   memory into its own TMEM.
 
+use crate::diagnostics::ShownFile;
 use std::ops::Range;
 
 use super::tmem::TMEM_COLUMNS;
@@ -151,7 +152,7 @@ impl<'a> Machine<'a> {
                         cols.start,
                         cols.end - 1,
                         warp % self.warps_per_block,
-                        loc.file(),
+                        loc.shown_file(),
                         loc.line()
                     ),
                     Some(base),

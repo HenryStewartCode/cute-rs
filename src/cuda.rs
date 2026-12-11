@@ -1,7 +1,7 @@
 //! Running kernels on an NVIDIA GPU through the CUDA driver API
 //! (cargo feature `cuda`).
 //!
-//! The driver library (`libcuda.so.1`) is loaded at runtime with `dlopen`, so
+//! The driver library (`libcuda.so.1` on Linux, `nvcuda.dll` on Windows) is loaded at runtime, so
 //! building needs no CUDA installation; creating a [`CudaContext`] fails with
 //! a descriptive error on machines without an NVIDIA driver. Kernels are
 //! compiled to PTX with [`Kernel::compile_with`] and JIT-compiled by the
@@ -180,6 +180,70 @@ mod dl {
         pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         pub fn dlerror() -> *const c_char;
     }
+
+    /// The driver library's names, most specific first.
+    pub const DRIVER: [&std::ffi::CStr; 2] = [c"libcuda.so.1", c"libcuda.so"];
+}
+
+/// The few `dlfcn.h` calls cute-rs makes, over `LoadLibraryA` and `GetProcAddress`, so the
+/// loaders below are the same code on Windows.
+#[cfg(windows)]
+mod dl {
+    use std::cell::RefCell;
+    use std::ffi::{CString, c_char, c_int, c_void};
+
+    pub const RTLD_NOW: c_int = 2;
+
+    /// `nvcuda.dll`, which the display driver installs in System32.
+    pub const DRIVER: [&std::ffi::CStr; 1] = [c"nvcuda.dll"];
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+
+    thread_local! {
+        static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+    }
+
+    /// `LoadLibraryA(filename)`; `flags` has no meaning on Windows. A null `filename` is not
+    /// supported (returns null).
+    ///
+    /// # Safety
+    /// `filename` is null or NUL-terminated.
+    pub unsafe fn dlopen(filename: *const c_char, _flags: c_int) -> *mut c_void {
+        if filename.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: a NUL-terminated name, as the caller guarantees.
+        let handle = unsafe { LoadLibraryA(filename) };
+        if handle.is_null() {
+            // SAFETY: as above.
+            let name = unsafe { std::ffi::CStr::from_ptr(filename) }.to_string_lossy();
+            let message = format!("LoadLibrary({name}) failed with Windows error {}", unsafe { GetLastError() });
+            LAST_ERROR.with(|e| *e.borrow_mut() = CString::new(message).unwrap_or_default());
+        }
+        handle
+    }
+
+    /// `GetProcAddress(handle, symbol)`.
+    ///
+    /// # Safety
+    /// `handle` came from [`dlopen`] and `symbol` is NUL-terminated.
+    pub unsafe fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void {
+        // SAFETY: as the caller guarantees.
+        unsafe { GetProcAddress(handle, symbol) }
+    }
+
+    /// The last [`dlopen`] failure on this thread, valid until the next one.
+    ///
+    /// # Safety
+    /// Always safe; `unsafe` to match `dlfcn.h`.
+    pub unsafe fn dlerror() -> *const c_char {
+        LAST_ERROR.with(|e| e.borrow().as_ptr())
+    }
 }
 
 /// Driver entry points, resolved once per context.
@@ -284,17 +348,22 @@ struct Api {
         Option<unsafe extern "C" fn(*mut c_int, CuFunction, *const LaunchExConfig) -> CuResult>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn load_api() -> Result<Api, CudaError> {
     // SAFETY: dlopen with a valid NUL-terminated name.
-    let mut handle = unsafe { dl::dlopen(c"libcuda.so.1".as_ptr(), dl::RTLD_NOW) };
+    let mut handle = unsafe { dl::dlopen(dl::DRIVER[0].as_ptr(), dl::RTLD_NOW) };
     if handle.is_null() {
         // SAFETY: dlerror returns null or a NUL-terminated string.
         let why = unsafe { dl::dlerror() };
         let why =
             if why.is_null() { String::new() } else { unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned() };
-        // SAFETY: as above.
-        handle = unsafe { dl::dlopen(c"libcuda.so".as_ptr(), dl::RTLD_NOW) };
+        for name in &dl::DRIVER[1..] {
+            // SAFETY: as above.
+            handle = unsafe { dl::dlopen(name.as_ptr(), dl::RTLD_NOW) };
+            if !handle.is_null() {
+                break;
+            }
+        }
         if handle.is_null() {
             if cfg!(target_os = "macos") {
                 return Err(err(
@@ -388,9 +457,9 @@ fn load_api() -> Result<Api, CudaError> {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn load_api() -> Result<Api, CudaError> {
-    Err(err("the CUDA launcher currently supports Unix-like systems (Linux) only"))
+    Err(err("the CUDA launcher supports Linux and Windows only"))
 }
 
 /// A CUDA device's primary context.

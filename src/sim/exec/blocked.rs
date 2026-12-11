@@ -3,11 +3,12 @@
 //! Reports on blocked and exited threads: where each warp is, and the deadlock and hang errors built from them.
 
 use super::*;
+use crate::diagnostics::ShownFile;
 
 impl<'a> Machine<'a> {
     /// `file:line` of an instruction.
     pub(super) fn at(inst: &Inst) -> String {
-        format!("{}:{}", inst.loc.file(), inst.loc.line())
+        format!("{}:{}", inst.loc.shown_file(), inst.loc.line())
     }
 
     /// `block (x,y,z)` for block rank `block`.
@@ -179,7 +180,7 @@ impl<'a> Machine<'a> {
         match &self.warps[k].status {
             Status::Exited => match self.exit_sites.get(&k) {
                 Some(at) => {
-                    let site = format!("at the exit at {}:{}", at.file(), at.line());
+                    let site = format!("at the exit at {}:{}", at.shown_file(), at.line());
                     (format!("has exited {site}"), format!("have exited {site}"))
                 }
                 None => ("has exited".into(), "have exited".into()),
@@ -437,7 +438,7 @@ impl<'a> Machine<'a> {
                     "warp {} of {} exited at the exit at {}:{}: the arrivals and stores after it never happen",
                     k % w,
                     self.block_name(k / w),
-                    at.file(),
+                    at.shown_file(),
                     at.line()
                 )
             })

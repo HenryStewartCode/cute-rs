@@ -79,6 +79,11 @@ impl CudaTools {
     }
 }
 
+/// `name` as an executable's file name on this system: `name.exe` on Windows, `name` elsewhere.
+pub(crate) fn exe_name(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// The CUDA release in `ptxas --version`'s text (`Cuda compilation tools, release 12.8, V12.8.93`).
 pub fn parse_release(text: &str) -> Option<(u32, u32)> {
     let rest = &text[text.find("release ")? + "release ".len()..];
@@ -130,6 +135,7 @@ impl TempDir {
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

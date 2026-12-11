@@ -108,10 +108,13 @@ fn memory_cache_hits_and_misses() {
     assert!(runs(&tc, &k, &opts().opt_level(1)).0 > 0, "another opt level");
     assert!(runs(&tc, &k, &opts().gpu_arch(Arch::Sm80)).0 > 0, "another target");
     let dir = TempDir::new("toolchain");
-    let link = dir.0.join("mlir-opt");
+    let link = dir.0.join(format!("mlir-opt{}", std::env::consts::EXE_SUFFIX));
     #[cfg(unix)]
     std::os::unix::fs::symlink(&tc.mlir_opt, &link).unwrap();
-    #[cfg(unix)]
+    // Making a symbolic link on Windows needs a privilege most users lack; a copy is another
+    // mlir-opt just as well.
+    #[cfg(not(unix))]
+    std::fs::copy(&tc.mlir_opt, &link).unwrap();
     assert!(runs(&Toolchain::new(link), &k, &opts()).0 > 0, "another mlir-opt");
     // no_cache and CUTE_RS_NO_CACHE bypass.
     assert!(runs(&tc, &k, &opts().no_cache(true)).0 > 0);

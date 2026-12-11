@@ -7,6 +7,7 @@
 //! operators like `a + b` record IR. Plain Rust control flow runs at build
 //! time: a Rust `for` loop unrolls, a Rust `if` specialises.
 
+use crate::diagnostics::ShownFile;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -355,7 +356,7 @@ pub(crate) fn value_dtype(v: ValueId) -> Option<DType> {
 /// (`file:line:col: msg`), for misuse found inside the DSL's internals,
 /// where the panic's own location would name cute-rs.
 pub(crate) fn user_panic(loc: Loc, msg: impl std::fmt::Display) -> ! {
-    panic!("{}:{}:{}: {msg}", loc.file(), loc.line(), loc.column())
+    panic!("{}:{}:{}: {msg}", loc.shown_file(), loc.line(), loc.column())
 }
 
 pub(crate) struct LocationScope(bool);
@@ -436,7 +437,8 @@ pub(crate) fn var_value_note(e: &IndexExpr) -> String {
     format!(
         "; {v} is the value of the Var created at {created}, which a runtime loop carries (a loop carries every \
          Var it touches, even one it only reads), so what is known about the Var's value outside the loop does \
-         not hold inside it: read the Var before the loop and use that value"
+         not hold inside it: read the Var before the loop and use that value",
+        created = created.shown()
     )
 }
 
@@ -632,7 +634,7 @@ impl BuilderState {
                     "cute: {what} takes a pointer into a buffer, not a raw pointer (make_ptr, inttoptr, tospace, \
                      Ptr::align or a masked pointer) [{}:{}]: raw pointers are for loads, stores, atomics and the copies \
                      built on them",
-                    loc.file(),
+                    loc.shown_file(),
                     loc.line()
                 )
             }
@@ -699,7 +701,7 @@ impl BuilderState {
             panic!(
                 "cute: tensor memory is not read or written by loads, stores or atomics: TMEM tensors are accessed \
                  only by tcgen05 copies and MMAs (sm_100) [{}:{}]",
-                loc.file(),
+                loc.shown_file(),
                 loc.line()
             );
         }
@@ -1065,7 +1067,9 @@ impl BuilderState {
                      register fragments are build-time arrays of SSA values, which a runtime loop does not carry \
                      by itself. Keep the fragment in a Var and change it with Var::update, or carry it with \
                      for_range_carry",
-                    slot.1
+                    slot.1,
+                    read = read.shown(),
+                    loc = loc.shown()
                 );
             }
             r.fragment_writes.insert(slot);
@@ -1137,7 +1141,8 @@ impl BuilderState {
             alive,
             "cute: the Var created at {} is used at {loc} outside the region it was created in (a Var created \
              inside an if_/for_range/while_carry body is local to it)",
-            info.loc
+            info.loc.shown(),
+            loc = loc.shown()
         );
     }
 
@@ -1178,7 +1183,7 @@ impl BuilderState {
                 loc,
                 format!(
                     "cute: the Var created at {} holds {}, but is set to {}; a Var's type cannot change",
-                    info.loc,
+                    info.loc.shown(),
                     type_list(&info.types),
                     type_list(&types)
                 ),
@@ -1190,7 +1195,7 @@ impl BuilderState {
                 format!(
                     "cute: the Var created at {} is set to a value of another structure ({mismatch}); a Var's type \
                      cannot change, and a register tensor's layout is part of its type",
-                    info.loc
+                    info.loc.shown()
                 ),
             );
         }
@@ -1200,7 +1205,8 @@ impl BuilderState {
             !in_condition,
             "cute: the Var created at {} is set at {loc} inside a while_carry condition, which can only read the \
              Vars created outside it; set it in the loop body",
-            info.loc
+            info.loc.shown(),
+            loc = loc.shown()
         );
         // Touch it first, so that the loops around carry it.
         let _ = self.var_lookup(var, depth);

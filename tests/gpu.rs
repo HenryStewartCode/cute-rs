@@ -1916,7 +1916,7 @@ fn ptxas_diagnostics() {
     let w = &c.diagnostics()[0];
     assert_eq!((w.severity, w.category.as_str()), (Severity::Warning, "ptx"), "{w}");
     let at = w.loc.as_ref().unwrap();
-    assert_eq!((at.file.as_str(), at.line), (file!(), line), "{w}");
+    assert_eq!((at.file.as_str(), at.line), (file!().replace('\\', "/").as_str(), line), "{w}");
     // Without warnings asked for, none are reported.
     assert!(spill.compile_with(&tc, &opts).unwrap().diagnostics().is_empty());
     let e = spill.compile_with(&tc, &opts.clone().warnings(&[]).warnings_as_errors(true)).unwrap_err();

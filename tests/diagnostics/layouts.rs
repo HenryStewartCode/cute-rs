@@ -415,7 +415,7 @@ fn panic_location(f: impl FnOnce()) -> (String, String) {
     HOOK.call_once(|| {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
+            let at = info.location().map(|l| format!("{}:{}", l.file().replace('\\', "/"), l.line()));
             PANIC_AT.with(|p| *p.borrow_mut() = at);
             default(info);
         }));
@@ -1002,7 +1002,11 @@ fn coordinate_tensor_misuse() {
     let e = simulate_err(&kernel, 32, &mut args);
     assert!(e.message.contains("out of bounds for `x` (64 elements)"), "{e}");
     let loc = e.loc.expect("the load's location");
-    assert_eq!((loc.file(), loc.line()), ("tests/diagnostics/layouts.rs", line.get()), "{e}");
+    assert_eq!(
+        (loc.file().replace('\\', "/").as_str(), loc.line()),
+        ("tests/diagnostics/layouts.rs", line.get()),
+        "{e}"
+    );
     let mut args = vec![KernelArg::f32(vec![1.0; 64]), KernelArg::f32(vec![0.0; 32]), KernelArg::ScalarI32(3)];
     kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_or_else(|e| panic!("{e}"));
     // cp.async before the origin: zero-filled when predicated off, reported
@@ -1124,7 +1128,11 @@ fn overruns_of_runtime_extents_are_reported() {
     let e = simulate_err(&kernel, 32, &mut args);
     assert!(e.message.contains("out of bounds for `x` (20 elements)"), "{e}");
     let loc = e.loc.expect("the store's location");
-    assert_eq!((loc.file(), loc.line()), ("tests/diagnostics/layouts.rs", line.get()), "{e}");
+    assert_eq!(
+        (loc.file().replace('\\', "/").as_str(), loc.line()),
+        ("tests/diagnostics/layouts.rs", line.get()),
+        "{e}"
+    );
     // In bounds, it runs.
     let mut args = vec![KernelArg::ScalarI32(32), KernelArg::f32(vec![0.0; 32])];
     kernel.simulate(LaunchConfig::new([1, 1, 1], [32, 1, 1]), &mut args).unwrap_or_else(|e| panic!("{e}"));

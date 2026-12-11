@@ -56,6 +56,7 @@
 //!   hardware's pipelines; the backend places them around thread
 //!   synchronisations by itself, and the simulator ignores them.
 
+use crate::diagnostics::ShownFile;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -242,7 +243,7 @@ impl State<'_> {
 }
 
 fn at(loc: Loc) -> String {
-    format!("{}:{}", loc.file(), loc.line())
+    format!("{}:{}", loc.shown_file(), loc.line())
 }
 
 impl<'a> Machine<'a> {

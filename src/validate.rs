@@ -2,6 +2,7 @@
 //! constraints. Every kernel is validated when it is built, so backends and
 //! the simulator can rely on well-formed IR.
 
+use crate::diagnostics::ShownFile;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -44,7 +45,7 @@ pub struct ValidationError {
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.loc {
-            Some(loc) => write!(f, "{}:{}:{}: {}", loc.file(), loc.line(), loc.column(), self.message),
+            Some(loc) => write!(f, "{}:{}:{}: {}", loc.shown_file(), loc.line(), loc.column(), self.message),
             None => f.write_str(&self.message),
         }
     }
@@ -3342,7 +3343,7 @@ fn borrows(name: &str) -> bool {
 
 /// `file:line:column`, for messages.
 fn at(loc: Loc) -> String {
-    format!("{}:{}:{}", loc.file(), loc.line(), loc.column())
+    format!("{}:{}:{}", loc.shown_file(), loc.line(), loc.column())
 }
 
 /// What a [`CarryFn`] needs beyond sm_80 and PTX 7.0: nothing. The 32-bit

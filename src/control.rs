@@ -19,6 +19,7 @@
 //! the loop read it panics, because the next iteration would read the value
 //! from before the loop. Keep the fragment in a [`Var`] instead.
 
+use crate::diagnostics::ShownFile;
 use std::fmt;
 use std::panic::Location;
 
@@ -379,7 +380,10 @@ fn flatten_with_types<C: Carry>(c: &C) -> (Vec<ValueId>, Vec<DType>) {
 /// `loc`) differs in structure from `expected`.
 fn check_structure<C: Carry>(expected: &C, produced: &C, op: &str, what: &str, loc: Loc) {
     if let Some(mismatch) = expected.structure_mismatch(produced) {
-        panic!("cute: {op} at {loc}: {what} ({mismatch}); a register tensor's layout is part of its type");
+        panic!(
+            "cute: {op} at {loc}: {what} ({mismatch}); a register tensor's layout is part of its type",
+            loc = loc.shown()
+        );
     }
 }
 

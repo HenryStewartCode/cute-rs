@@ -3,6 +3,7 @@
 //! Asynchronous copies: cp.async, bulk copies, TMA loads and stores, and the checks on their in-flight reads and writes.
 
 use super::*;
+use crate::diagnostics::ShownFile;
 
 impl<'a> Machine<'a> {
     /// Whether no asynchronous operation reads memory in the background
@@ -574,7 +575,7 @@ impl<'a> Machine<'a> {
                     "{what} reports to the mbarrier {place} before its initialisation ({}:{}) was published to the \
                      async proxy: call mbarrier_init_fence() (fence.mbarrier_init) after mbarrier_init, ordered before \
                      the copy (by a barrier)",
-                    loc.file(),
+                    loc.shown_file(),
                     loc.line()
                 ),
                 Some(t),
@@ -1368,7 +1369,7 @@ impl<'a> Machine<'a> {
                  mbarrier_init_fence() followed by a cluster barrier, cluster_arrive or cluster_arrive_relaxed then \
                  cluster_wait, or a release/acquire chain)",
                 init_key % w,
-                loc.file(),
+                loc.shown_file(),
                 loc.line()
             ),
             Some(t),

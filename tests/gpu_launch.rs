@@ -89,12 +89,28 @@ fn launches_on_two_streams_match_the_simulator() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod raw_driver {
     use std::ffi::{c_char, c_int, c_void};
+    #[cfg(unix)]
     unsafe extern "C" {
         fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
         fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        #[link_name = "GetProcAddress"]
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    /// The CUDA driver library.
+    unsafe fn driver() -> *mut c_void {
+        // SAFETY: NUL-terminated names.
+        #[cfg(unix)]
+        return unsafe { dlopen(c"libcuda.so.1".as_ptr(), 2) };
+        #[cfg(windows)]
+        return unsafe { LoadLibraryA(c"nvcuda.dll".as_ptr()) };
     }
     pub type Create = unsafe extern "C" fn(*mut *mut c_void, u32) -> c_int;
     pub type Destroy = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -102,7 +118,7 @@ mod raw_driver {
     pub fn stream_api() -> (Create, Destroy) {
         // SAFETY: the driver library and two entry points with these signatures (cuda.h).
         unsafe {
-            let h = dlopen(c"libcuda.so.1".as_ptr(), 2);
+            let h = driver();
             assert!(!h.is_null());
             let create = dlsym(h, c"cuStreamCreate".as_ptr());
             let destroy = dlsym(h, c"cuStreamDestroy_v2".as_ptr());
@@ -112,7 +128,7 @@ mod raw_driver {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_stream_from_the_raw_driver_api() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
