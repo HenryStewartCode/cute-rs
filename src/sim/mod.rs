@@ -59,6 +59,7 @@ pub(crate) fn exec_sparse_metadata_slot(k: usize, row: usize, chunk: usize) -> (
     exec::sparse_metadata_slot(k, 0, row, chunk)
 }
 
+use crate::diagnostics::ShownFile;
 use std::fmt;
 
 use crate::builder::Kernel;
@@ -880,7 +881,7 @@ impl SimError {
 impl fmt::Display for SimError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(loc) = self.loc {
-            write!(f, "{}:{}:{}: ", loc.file(), loc.line(), loc.column())?;
+            write!(f, "{}:{}:{}: ", loc.shown_file(), loc.line(), loc.column())?;
         }
         let [x, y, z] = self.block;
         write!(f, "block ({x},{y},{z})")?;

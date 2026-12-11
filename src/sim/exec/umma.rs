@@ -86,6 +86,7 @@
 //!   pairs (a metadata field per eight K elements naming two of four
 //!   pairs), then scale as the block-scaled kinds do.
 
+use crate::diagnostics::ShownFile;
 use std::ops::Range;
 
 use super::tmem::{TMEM_COLUMNS, TmemWriter};
@@ -244,7 +245,7 @@ pub(crate) fn sparse_meta_place(eight_bit: bool, row: usize, g: usize) -> (usize
 }
 
 fn at(loc: Loc) -> String {
-    format!("{}:{}", loc.file(), loc.line())
+    format!("{}:{}", loc.shown_file(), loc.line())
 }
 
 impl<'a> Machine<'a> {

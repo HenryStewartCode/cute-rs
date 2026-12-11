@@ -44,6 +44,7 @@
 //! makes a parity wait meaningful whatever order the warps would run in on
 //! hardware.
 
+use crate::diagnostics::ShownFile;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -290,7 +291,7 @@ fn peer_release_note(loc: crate::ir::Loc, rank: usize) -> String {
          CuTe DSL and CUTLASS kernels release a peer CTA's stage this way, and it runs correctly on hardware. \
          PipelineTmaAsyncOptions::peer_release_cta_scope = false (the default) gives the cluster-scope arrival; \
          the Hopper GEMM examples take it with peer_release_cluster_scope = true (docs/limitations.md).",
-        loc.file(),
+        loc.shown_file(),
         loc.line()
     )
 }

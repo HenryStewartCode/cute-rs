@@ -169,11 +169,11 @@ struct VmmApi {
     mem_set_access: unsafe extern "C" fn(CuDevicePtr, usize, *const MemAccessDesc, usize) -> CuResult,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn load_vmm() -> Result<VmmApi, CudaError> {
     // SAFETY: dlopen with a valid NUL-terminated name; the driver is already loaded by the
     // contexts, so this only takes another reference.
-    let handle = unsafe { super::dl::dlopen(c"libcuda.so.1".as_ptr(), super::dl::RTLD_NOW) };
+    let handle = unsafe { super::dl::dlopen(super::dl::DRIVER[0].as_ptr(), super::dl::RTLD_NOW) };
     if handle.is_null() {
         return Err(err("could not load the CUDA driver library for multicast memory"));
     }
@@ -211,9 +211,9 @@ fn load_vmm() -> Result<VmmApi, CudaError> {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn load_vmm() -> Result<VmmApi, CudaError> {
-    Err(err("multicast memory needs the CUDA driver on a Unix-like system"))
+    Err(err("multicast memory needs the CUDA driver on Linux or Windows"))
 }
 
 /// One device's part of a [`MulticastGroup`].

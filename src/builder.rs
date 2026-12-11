@@ -7,6 +7,7 @@
 //! operators like `a + b` record IR. Plain Rust control flow runs at build
 //! time: a Rust `for` loop unrolls, a Rust `if` specialises.
 
+use crate::diagnostics::ShownFile;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -355,7 +356,7 @@ pub(crate) fn value_dtype(v: ValueId) -> Option<DType> {
 /// (`file:line:col: msg`), for misuse found inside the DSL's internals,
 /// where the panic's own location would name cute-rs.
 pub(crate) fn user_panic(loc: Loc, msg: impl std::fmt::Display) -> ! {
-    panic!("{}:{}:{}: {msg}", loc.file(), loc.line(), loc.column())
+    panic!("{}:{}:{}: {msg}", loc.shown_file(), loc.line(), loc.column())
 }
 
 pub(crate) struct LocationScope(bool);
@@ -632,7 +633,7 @@ impl BuilderState {
                     "cute: {what} takes a pointer into a buffer, not a raw pointer (make_ptr, inttoptr, tospace, \
                      Ptr::align or a masked pointer) [{}:{}]: raw pointers are for loads, stores, atomics and the copies \
                      built on them",
-                    loc.file(),
+                    loc.shown_file(),
                     loc.line()
                 )
             }
@@ -699,7 +700,7 @@ impl BuilderState {
             panic!(
                 "cute: tensor memory is not read or written by loads, stores or atomics: TMEM tensors are accessed \
                  only by tcgen05 copies and MMAs (sm_100) [{}:{}]",
-                loc.file(),
+                loc.shown_file(),
                 loc.line()
             );
         }

@@ -3,6 +3,7 @@
 //! The instruction interpreter: `inst`, the big `inst_exec` match on `Op`, and `mma`.
 
 use super::*;
+use crate::diagnostics::ShownFile;
 use crate::sim::MmaModel;
 
 impl<'a> Machine<'a> {
@@ -864,7 +865,7 @@ impl<'a> Machine<'a> {
                                 "mbarrier.arrive while this warp's tcgen05.ld ({}:{}) has not completed: wait for the \
                                  loads (tcgen05.wait::ld, fence_view_async_tmem_load) before releasing the TMEM they \
                                  read",
-                                at.file(),
+                                at.shown_file(),
                                 at.line()
                             ),
                             Some(t),

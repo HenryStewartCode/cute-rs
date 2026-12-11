@@ -200,7 +200,9 @@ fn golden(name: &str, text: &str) {
         std::fs::write(&path, text).unwrap();
         return;
     }
-    let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    // A checkout on Windows may have turned the file's line ends into CRLF (core.autocrlf).
+    let want =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).replace("\r\n", "\n");
     assert!(text == want, "{name} differs from the golden file; CUTE_RS_BLESS=1 rewrites it:\n{text}");
 }
 

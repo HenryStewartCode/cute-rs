@@ -12,6 +12,7 @@
 //! single commutative operation put in a canonical order. [`Terms::sop`] reads a term as a
 //! real-number polynomial instead: a sum of products with integer coefficients.
 
+use crate::diagnostics::ShownFile;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -458,7 +459,7 @@ impl Terms {
                 let (what, loc) = self.fresh[*i as usize];
                 match loc {
                     Some(l) => {
-                        let _ = write!(out, "?({what} at {}:{})", l.file(), l.line());
+                        let _ = write!(out, "?({what} at {}:{})", l.shown_file(), l.line());
                     }
                     None => {
                         let _ = write!(out, "?({what})");

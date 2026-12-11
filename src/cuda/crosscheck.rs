@@ -73,6 +73,7 @@
 //!   seen, each a `toolchain:` class), such as `abs.f32` followed by `cvt.f64.f32`, where the
 //!   device's NaN keeps its sign and payload.
 
+use crate::diagnostics::ShownFile;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::Write;
@@ -175,7 +176,7 @@ thread_local! {
 /// its buffers compare with `sim` (the arguments after it).
 pub(crate) fn run(kernel: &Kernel, cfg: LaunchConfig, before: Vec<KernelArg>, sim: &[KernelArg], at: &Location<'_>) {
     let thread = std::thread::current();
-    let tag = format!("{} [{}] {}:{}", kernel.name(), thread.name().unwrap_or("?"), at.file(), at.line());
+    let tag = format!("{} [{}] {}:{}", kernel.name(), thread.name().unwrap_or("?"), at.shown_file(), at.line());
     if let Some(dir) = replay_dir() {
         return replay(dir, kernel.name(), &tag, &before, sim);
     }

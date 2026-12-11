@@ -61,6 +61,7 @@
 //! operation builds inside the body of an [`if_`](crate::if_) or a loop
 //! record their own lines.
 
+use crate::diagnostics::ShownFile;
 use std::marker::PhantomData;
 use std::panic::Location;
 
@@ -149,7 +150,7 @@ asm_push!(A, B, C, D, E, F, G, H, I, J, K);
 
 /// Panic with a message about the statement built at `loc`.
 fn misuse(loc: Loc, what: &str, message: String) -> ! {
-    panic!("cute: {}:{}:{}: {what}: {message}", loc.file(), loc.line(), loc.column())
+    panic!("cute: {}:{}:{}: {what}: {message}", loc.shown_file(), loc.line(), loc.column())
 }
 
 /// The kind of a named operand of [`InlinePtx`].

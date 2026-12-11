@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
-use super::cudatools::CudaTools;
+use super::cudatools::{CudaTools, exe_name};
 use super::options::{OptionError, StageHook};
 use super::passes::{self, LoweringPipeline};
 use super::stage::LoweredModule;
@@ -650,7 +650,7 @@ impl Toolchain {
     pub fn targets(&self) -> Option<&TargetSupport> {
         self.targets
             .get_or_init(|| {
-                let llc = self.mlir_opt.with_file_name("llc");
+                let llc = self.mlir_opt.with_file_name(exe_name("llc"));
                 if llc.is_file()
                     && let Ok(out) = Command::new(&llc).args(["-march=nvptx64", "-mcpu=help"]).output()
                 {
@@ -738,10 +738,10 @@ impl Toolchain {
             candidates.push(p.into());
         }
         if let Some(dir) = std::env::var_os("LLVM_DIR") {
-            candidates.push(Path::new(&dir).join("bin").join("mlir-opt"));
+            candidates.push(Path::new(&dir).join("bin").join(exe_name("mlir-opt")));
         }
         if let Some(path) = std::env::var_os("PATH") {
-            candidates.extend(std::env::split_paths(&path).map(|d| d.join("mlir-opt")));
+            candidates.extend(std::env::split_paths(&path).map(|d| d.join(exe_name("mlir-opt"))));
         }
         for root in ["/opt/homebrew/opt", "/usr/local/opt"] {
             if let Ok(entries) = std::fs::read_dir(root) {
@@ -751,7 +751,7 @@ impl Toolchain {
                     .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("llvm")))
                     .collect();
                 dirs.sort();
-                candidates.extend(dirs.into_iter().rev().map(|d| d.join("bin").join("mlir-opt")));
+                candidates.extend(dirs.into_iter().rev().map(|d| d.join("bin").join(exe_name("mlir-opt"))));
             }
         }
         for v in (17..=30).rev() {

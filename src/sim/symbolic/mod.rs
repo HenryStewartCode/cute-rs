@@ -69,6 +69,7 @@
 
 pub(in crate::sim) mod term;
 
+use crate::diagnostics::ShownFile;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -201,7 +202,7 @@ impl Kernel {
             let found = finished
                 .unsupported
                 .iter()
-                .map(|(l, why)| format!("{}:{}:{}: {why}", l.file(), l.line(), l.column()))
+                .map(|(l, why)| format!("{}:{}:{}: {why}", l.shown_file(), l.line(), l.column()))
                 .collect();
             return Err(ProveError::Unsupported(found));
         }
@@ -320,7 +321,7 @@ pub struct DataDependence {
 impl DataDependence {
     fn new(terms: &Terms, v: &Violation) -> DataDependence {
         let unmodelled = terms.unmodelled_in(v.term).map(|(what, loc)| match loc {
-            Some(l) => format!("{what} at {}:{}", l.file(), l.line()),
+            Some(l) => format!("{what} at {}:{}", l.shown_file(), l.line()),
             None => what.to_string(),
         });
         DataDependence {
@@ -340,7 +341,7 @@ impl DataDependence {
 impl fmt::Display for DataDependence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(l) = self.loc {
-            write!(f, "{}:{}:{}: ", l.file(), l.line(), l.column())?;
+            write!(f, "{}:{}:{}: ", l.shown_file(), l.line(), l.column())?;
         }
         let [x, y, z] = self.block;
         write!(f, "block ({x},{y},{z})")?;
@@ -619,7 +620,7 @@ impl Proof {
     fn describe_write(&self, r: &WriteRec) -> String {
         let mut s = format!("`{}`", r.what);
         if let Some(l) = r.loc {
-            s.push_str(&format!(" at {}:{}:{}", l.file(), l.line(), l.column()));
+            s.push_str(&format!(" at {}:{}:{}", l.shown_file(), l.line(), l.column()));
         }
         let [x, y, z] = r.block;
         s.push_str(&format!(", block ({x},{y},{z})"));

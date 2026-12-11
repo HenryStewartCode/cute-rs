@@ -37,12 +37,28 @@ fn load<'c>(ctx: &'c CudaContext, tc: &Toolchain, k: &Kernel) -> CudaFunction<'c
 
 /// `cuMemAlloc_v2`, `cuMemcpyHtoD_v2`, `cuMemcpyDtoH_v2` and `cuMemFree_v2`, called directly
 /// (signatures from cuda.h), as another library allocating device memory would.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod raw_driver {
     use std::ffi::{c_char, c_int, c_void};
+    #[cfg(unix)]
     unsafe extern "C" {
         fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
         fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        #[link_name = "GetProcAddress"]
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    /// The CUDA driver library.
+    unsafe fn driver() -> *mut c_void {
+        // SAFETY: NUL-terminated names.
+        #[cfg(unix)]
+        return unsafe { dlopen(c"libcuda.so.1".as_ptr(), 2) };
+        #[cfg(windows)]
+        return unsafe { LoadLibraryA(c"nvcuda.dll".as_ptr()) };
     }
     type Alloc = unsafe extern "C" fn(*mut u64, usize) -> c_int;
     type HtoD = unsafe extern "C" fn(u64, *const c_void, usize) -> c_int;
@@ -59,7 +75,7 @@ mod raw_driver {
 
     fn sym(name: &std::ffi::CStr) -> *mut c_void {
         // SAFETY: the driver library and a NUL-terminated name.
-        let p = unsafe { dlsym(dlopen(c"libcuda.so.1".as_ptr(), 2), name.as_ptr()) };
+        let p = unsafe { dlsym(driver(), name.as_ptr()) };
         assert!(!p.is_null(), "{name:?}");
         p
     }

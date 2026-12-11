@@ -18,6 +18,7 @@
 //! built in another file than the kernel's are given a
 //! `#llvm.di_lexical_block_file` scope for that file.
 
+use crate::diagnostics::ShownFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -287,7 +288,7 @@ impl Emitter<'_> {
     }
 
     fn file_line_col(loc: Loc) -> String {
-        format!("\"{}\":{}:{}", escape(loc.file()), loc.line(), loc.column())
+        format!("\"{}\":{}:{}", escape(&loc.shown_file()), loc.line(), loc.column())
     }
 
     /// The location of the kernel function: its `Kernel::build` call, with

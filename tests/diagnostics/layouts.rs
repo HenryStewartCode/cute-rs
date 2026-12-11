@@ -415,7 +415,7 @@ fn panic_location(f: impl FnOnce()) -> (String, String) {
     HOOK.call_once(|| {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
+            let at = info.location().map(|l| format!("{}:{}", l.file().replace('\\', "/"), l.line()));
             PANIC_AT.with(|p| *p.borrow_mut() = at);
             default(info);
         }));

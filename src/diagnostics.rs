@@ -20,6 +20,20 @@ use crate::ir::Loc;
 use crate::sim::SimError;
 use crate::validate::ValidationError;
 
+/// The file of a Rust [`Location`](std::panic::Location) as messages show it: with `/` between
+/// directories on every system (Rust writes `\` on Windows), so a report reads the same
+/// everywhere and names a path that opens on any of them.
+pub(crate) trait ShownFile {
+    fn shown_file(&self) -> std::borrow::Cow<'_, str>;
+}
+
+impl ShownFile for std::panic::Location<'_> {
+    fn shown_file(&self) -> std::borrow::Cow<'_, str> {
+        let file = self.file();
+        if cfg!(windows) && file.contains('\\') { file.replace('\\', "/").into() } else { file.into() }
+    }
+}
+
 /// A source location, owned: from a Rust [`Location`](std::panic::Location)
 /// or parsed out of a tool's output.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,7 +45,7 @@ pub struct SourceLoc {
 
 impl From<Loc> for SourceLoc {
     fn from(loc: Loc) -> SourceLoc {
-        SourceLoc { file: loc.file().to_string(), line: loc.line(), column: loc.column() }
+        SourceLoc { file: loc.shown_file().to_string(), line: loc.line(), column: loc.column() }
     }
 }
 

@@ -3,6 +3,7 @@
 //! Barriers: block and cluster barriers, rendezvous of warp collectives, mbarrier extensions, setmaxnreg and warp exit.
 
 use super::*;
+use crate::diagnostics::ShownFile;
 
 impl<'a> Machine<'a> {
     /// Group `k`'s turn at `.sync` warp collective `inst` (member mask
@@ -134,7 +135,7 @@ impl<'a> Machine<'a> {
                              ordered before the exit): CUDA requires a cluster barrier (cluster_arrive, cluster_wait) \
                              before a CTA whose shared memory other CTAs use exits",
                             self.slot_name(slot, block),
-                            loc.file(),
+                            loc.shown_file(),
                             loc.line()
                         ),
                         None,
@@ -870,7 +871,7 @@ impl<'a> Machine<'a> {
                             self.threads_in(&warps),
                             self.threads_per_block,
                             warp_list(&state.waiting),
-                            site.loc.file(),
+                            site.loc.shown_file(),
                             site.loc.line()
                         ),
                         None,
@@ -971,7 +972,7 @@ impl<'a> Machine<'a> {
             format!(
                 "{what} on an mbarrier that mbarrier_inval invalidated at {}:{}: after an inval only mbarrier_init \
                  may use its memory as an mbarrier again",
-                at.file(),
+                at.shown_file(),
                 at.line()
             ),
             Some(t),
